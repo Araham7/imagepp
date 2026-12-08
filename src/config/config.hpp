@@ -1,0 +1,36 @@
+#pragma once
+// All imagepp settings in one typed place. Read from .env / the environment once at startup.
+#include <string>
+
+namespace imagepp::config {
+
+struct Config {
+    std::string nodeEnv = "development";
+    int port = 4000;
+    std::string host = "0.0.0.0";
+    std::string clientUrl = "*";   // CORS origin of the website that uses imagepp
+    bool behindProxy = false;      // true behind Nginx/Cloudflare (real client IP for logs + rate limits)
+
+    // storage: where the image bytes live
+    std::string storageDriver = "local";        // "local" now; "s3" in Stage 7
+    std::string storageRoot = "./data/storage";  // local driver: folder for all files
+    std::string tmpDir = "./data/tmp";           // Drogon's temp files for big request bodies
+
+    // metadata: what we know about each image
+    std::string metadataDriver = "sqlite";       // "sqlite" now; more drivers later
+    std::string dbPath = "./data/imagepp.db";    // sqlite driver: database file
+
+    // uploads
+    std::string maxUploadSize = "5mb";           // biggest file POST /api/v1/upload accepts
+    int maxDimension = 8000;                     // reject images wider/taller than this (pixel bombs)
+
+    // public base URL for links in API responses ("https://img.example.com"); empty = from the request
+    std::string publicUrl;
+
+    bool isProduction() const { return nodeEnv == "production"; }
+};
+
+const Config &load(const std::string &envFile = ".env");  // call once at startup
+const Config &get();                                       // after load()
+
+}  // namespace imagepp::config

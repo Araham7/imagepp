@@ -1,0 +1,7 @@
+build/
+build-*/
+data/
+.env
+.expresspp/
+compile_commands.json
+.cache/

@@ -1,0 +1,27 @@
+{
+  "name": "imagepp",
+  "version": "0.2.0",
+  "description": "Self-hosted image service (Cloudinary-style uploads + URL transforms) on Express++ (C++20 / Drogon)",
+  "main": "src/main.cc",
+  "scripts": {
+    "configure": "cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug",
+    "build": "cmake --build build -j",
+    "start": "./build/imagepp",
+    "dev": "nodemonpp",
+    "test": "cmake --build build -j && ctest --test-dir build --output-on-failure",
+    "release": "cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DIMAGEPP_BUILD_TESTS=OFF && cmake --build build-release -j"
+  },
+  "dependencies": {
+    "expresspp": "^0.5.0"
+  },
+  "devDependencies": {
+    "nodemonpp": "^0.1.1"
+  },
+  "nodemonpp": {
+    "watch": ["src", "CMakeLists.txt", ".env"],
+    "ext": ["cc", "hpp", "h", "txt"],
+    "restartOnly": [".env"],
+    "exec": "./build/imagepp",
+    "delay": 300
+  }
+}
