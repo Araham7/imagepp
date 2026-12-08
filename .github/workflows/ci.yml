@@ -1,0 +1,46 @@
+# Build + test on every push and pull request
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config \
+            libdrogon-dev libtrantor-dev libjsoncpp-dev uuid-dev zlib1g-dev libbrotli-dev libc-ares-dev \
+            libssl-dev libsodium-dev libcrypt-dev libhiredis-dev libsqlite3-dev libpq-dev libmariadb-dev \
+            libyaml-cpp-dev
+
+      - name: Install Express++
+        run: |
+          git clone --depth 1 https://github.com/Araham7/expresspp /tmp/expresspp
+          cmake -S /tmp/expresspp -B /tmp/expresspp/build -DCMAKE_BUILD_TYPE=Release \
+            -DEXPRESSPP_BUILD_TESTS=OFF -DEXPRESSPP_BUILD_EXAMPLES=OFF
+          cmake --build /tmp/expresspp/build -j"$(nproc)"
+          sudo cmake --install /tmp/expresspp/build
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build -j"$(nproc)"
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Smoke test (start server, upload, fetch)
+        run: |
+          PORT=4000 ./build/imagepp &
+          for i in $(seq 1 20); do curl -fs localhost:4000/health && break; sleep 0.5; done
+          ID=$(curl -fs -F file=@tests/fixtures/photo.png localhost:4000/api/v1/upload | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
+          curl -fs -o /tmp/got.png localhost:4000/img/$ID
+          cmp /tmp/got.png tests/fixtures/photo.png
+          kill %1
