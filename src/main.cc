@@ -1,0 +1,37 @@
+/* imagepp entry point (like server.js): load config, open storage, start listening.
+     ./build/imagepp              or   nodemonpp   (rebuild + restart on every save)                 */
+#include <drogon/HttpAppFramework.h>
+
+#include <cstdio>
+#include <exception>
+
+#include "app.hpp"
+#include "config/config.hpp"
+
+int main() {
+    try {
+        const auto &c = imagepp::config::load();
+
+        imagepp::Services services;
+        services.storage = imagepp::storage::make(c);
+        services.storage->healthCheck();  // fail fast: no point starting if we cannot store images
+        std::printf("🗄️  Storage: %s (%s)\n", services.storage->driver().c_str(), c.storageRoot.c_str());
+        services.metadata = imagepp::metadata::make(c);
+        std::printf("📇 Metadata: %s (%s)\n", services.metadata->driver().c_str(), c.dbPath.c_str());
+
+        // Drogon parks big request bodies in <upload path>/tmp; keep that inside data/, not in the repo root
+        drogon::app().setUploadPath(c.tmpDir);
+
+        express::App app;
+        imagepp::buildApp(app, services);
+
+        app.listen(c.port, c.host, [&c] {
+            std::printf("🖼️  imagepp %s (%s) on http://localhost:%d  —  health: /health\n", IMAGEPP_VERSION,
+                        c.nodeEnv.c_str(), c.port);
+        });  // blocks until Ctrl+C / SIGTERM
+        std::printf("👋 bye\n");
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "❌ imagepp could not start: %s\n", e.what());
+        return 1;
+    }
+}
