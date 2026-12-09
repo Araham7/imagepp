@@ -12,5 +12,7 @@ express::Router delivery(const Services &services);  // /img/<id> and /img/<tran
 
 // {"id", "url", "format", "width", ...} for API responses; url = PUBLIC_URL (or this request's host) + /img/<id>
 express::Json imageJson(const metadata::ImageRecord &r, const express::Req &req);
+// cache statistics for /api/v1/cache/stats and /health
+express::Json cacheJson(const cache::CacheStats &s);
 
 }  // namespace imagepp::routes

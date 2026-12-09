@@ -1,6 +1,7 @@
 #include <vipspp/vipspp.hpp>
 
 #include <chrono>
+#include <tuple>
 
 #include "routes/routes.hpp"
 
@@ -11,6 +12,7 @@ static const auto gStarted = std::chrono::steady_clock::now();
 express::Router health(const Services &services) {
     auto store = services.storage;
     auto meta = services.metadata;
+    auto cache = services.cache;
     express::Router r;
 
     r.get("/", [](express::Req, express::Res res) {
@@ -18,9 +20,10 @@ express::Router health(const Services &services) {
     });
 
     // 200 when imagepp can store and serve images, 503 when storage or database is broken (Docker / uptime checks)
-    r.get("/health", [store, meta](express::Req, express::Res res) -> express::Task<> {
-        auto [storageError, dbError] = co_await express::offload([store, meta] {  // disk IO off the event loop
+    r.get("/health", [store, meta, cache](express::Req, express::Res res) -> express::Task<> {
+        auto [storageError, dbError, cacheStats] = co_await express::offload([store, meta, cache] {  // disk IO off the loop
             std::string s, d;
+            cache::CacheStats cs;
             try {
                 store->healthCheck();
             } catch (const std::exception &e) {
@@ -28,10 +31,11 @@ express::Router health(const Services &services) {
             }
             try {
                 meta->healthCheck();
+                cs = cache->stats();
             } catch (const std::exception &e) {
                 d = e.what();
             }
-            return std::make_pair(s, d);
+            return std::make_tuple(s, d, cs);
         });
         auto part = [](const std::string &driver, const std::string &err) {
             express::Json j = express::obj("driver", driver, "ok", err.empty());
@@ -45,7 +49,8 @@ express::Router health(const Services &services) {
                                static_cast<int64_t>(up), "storage", part(store->driver(), storageError), "metadata",
                                part(meta->driver(), dbError), "transform",
                                express::obj("engine", "libvips " + vipspp::libvipsVersion(), "avif",
-                                            vipspp::supports(vipspp::Format::Avif))));
+                                            vipspp::supports(vipspp::Format::Avif)),
+                               "cache", cacheJson(cacheStats)));
     });
 
     return r;

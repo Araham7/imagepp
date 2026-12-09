@@ -3,6 +3,9 @@
      GET    /api/v1/images        ?limit=20&offset=0       -> {total, count, images: [...]}
      GET    /api/v1/images/:id                             -> {id, url, ...}            404 if unknown
      DELETE /api/v1/images/:id                             -> 204                      404 if unknown
+     DELETE /api/v1/images/:id/cache                       -> 200 {removed}  this image's cached transforms
+     DELETE /api/v1/cache                                  -> 200 {removed}  every cached transform
+     GET    /api/v1/cache/stats                            -> {entries, bytes, hitRate, ...}
    Every route needs the admin key (Authorization: Bearer <API_KEY>) and is rate limited per IP.
    Stage 4 replaces the single key with per-app keys and signed uploads.                              */
 #include <chrono>
@@ -43,6 +46,7 @@ express::Json imageJson(const metadata::ImageRecord &r, const express::Req &req)
 express::Router api(const Services &services) {
     auto store = services.storage;
     auto meta = services.metadata;
+    auto cache = services.cache;
     const auto &c = config::get();
     express::Router r;
 
@@ -112,21 +116,50 @@ express::Router api(const Services &services) {
         res.json(imageJson(*rec, req));
     });
 
-    r.del("/images/:id", [store, meta](express::Req req, express::Res res) -> express::Task<> {
+    r.del("/images/:id", [store, meta, cache](express::Req req, express::Res res) -> express::Task<> {
         std::string id = req.param("id");
         if (!isImageId(id)) throw express::HttpError(404, "Image not found");
-        bool found = co_await express::offload([store, meta, id] {
+        bool found = co_await express::offload([store, meta, cache, id] {
             auto rec = meta->find(id);
             if (!rec) return false;
-            meta->remove(id);  // row first: from now on nobody gets a link to it
+            meta->remove(id);  // row first: from now on nobody gets a link to it (derived rows go with it)
             store->remove(rec->storageKey);
+            cache->purgeImage(id);  // and every resized copy
             return true;
         });
         if (!found) throw express::HttpError(404, "Image not found");
         res.sendStatus(204);
     });
 
+    r.del("/images/:id/cache", [meta, cache](express::Req req, express::Res res) -> express::Task<> {
+        std::string id = req.param("id");
+        if (!isImageId(id)) throw express::HttpError(404, "Image not found");
+        auto removed = co_await express::offload([meta, cache, id]() -> std::optional<std::int64_t> {
+            if (!meta->find(id)) return std::nullopt;
+            return cache->purgeImage(id);
+        });
+        if (!removed) throw express::HttpError(404, "Image not found");
+        res.json(express::obj("removed", static_cast<int64_t>(*removed)));
+    });
+
+    r.del("/cache", [cache](express::Req, express::Res res) -> express::Task<> {
+        auto removed = co_await express::offload([cache] { return cache->purgeAll(); });
+        res.json(express::obj("removed", static_cast<int64_t>(removed)));
+    });
+
+    r.get("/cache/stats", [cache](express::Req, express::Res res) -> express::Task<> {
+        auto s = co_await express::offload([cache] { return cache->stats(); });
+        res.json(cacheJson(s));
+    });
+
     return r;
+}
+
+express::Json cacheJson(const cache::CacheStats &s) {
+    return express::obj("enabled", s.enabled, "entries", static_cast<int64_t>(s.entries), "bytes", static_cast<int64_t>(s.bytes),
+                        "maxBytes", static_cast<uint64_t>(s.maxBytes), "hits", static_cast<uint64_t>(s.hits), "misses",
+                        static_cast<uint64_t>(s.misses), "renders", static_cast<uint64_t>(s.renders), "shared",
+                        static_cast<uint64_t>(s.shared), "hitRate", s.hitRate);
 }
 
 }  // namespace imagepp::routes

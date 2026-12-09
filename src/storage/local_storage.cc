@@ -81,6 +81,18 @@ bool LocalStorage::remove(const std::string &key) {
     return removed;
 }
 
+std::size_t LocalStorage::removePrefix(const std::string &prefix) {
+    fs::path dir = pathFor(prefix);  // same key rules: the folder can't be outside root_
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return 0;
+    std::size_t files = 0;
+    for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        if (it->is_regular_file(ec)) files++;
+    fs::remove_all(dir, ec);
+    if (ec) throw StorageError("cannot delete '" + prefix + "/': " + ec.message());
+    return files;
+}
+
 std::optional<std::string> LocalStorage::localPath(const std::string &key) const {
     fs::path p = pathFor(key);
     std::error_code ec;

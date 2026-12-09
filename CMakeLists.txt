@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(imagepp VERSION 0.4.0 LANGUAGES CXX)
+project(imagepp VERSION 0.5.0 LANGUAGES CXX)
 include(${CMAKE_SOURCE_DIR}/.expresspp/deps.cmake OPTIONAL)  # packages from `expresspp install` (if you use the CLI)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -10,9 +10,9 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(expresspp CONFIG REQUIRED)  # Express++ (+ dotenv, morgan, cors, helmet, multer, crypto ...)
+find_package(vipspp CONFIG REQUIRED)     # image transforms on libvips (github.com/Araham7/vipspp)
 # metadata database (apt: libsqlite3-dev). pkg-config, not find_package(SQLite3): Drogon ships its own
 # FindSQLite3.cmake, and loading both clashes ("SQLite3_lib already exists")
-find_package(vipspp CONFIG REQUIRED)     # image transforms on libvips (github.com/Araham7/vipspp)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
 
@@ -31,7 +31,7 @@ target_link_libraries(imagepp PRIVATE imagepp_core)
 option(IMAGEPP_BUILD_TESTS "Build the imagepp tests" ON)
 if(IMAGEPP_BUILD_TESTS)
   enable_testing()
-  foreach(t storage image_info metadata auth transform)
+  foreach(t storage image_info metadata auth transform cache)
     add_executable(${t}_test tests/${t}.test.cc)
     target_link_libraries(${t}_test PRIVATE imagepp_core)
     target_compile_definitions(${t}_test PRIVATE IMAGEPP_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")

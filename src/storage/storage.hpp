@@ -13,6 +13,7 @@
    The methods block (disk / network). Inside a handler, run them with express::offload():
      auto data = co_await express::offload([store, key] { return store->get(key); });            */
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -53,6 +54,8 @@ class Storage {
     virtual std::optional<std::string> get(const std::string &key) const = 0;
     virtual std::optional<ObjectInfo> stat(const std::string &key) const = 0;
     virtual bool remove(const std::string &key) = 0;  // false if it did not exist
+    // delete every object whose key starts with `prefix` + "/" (a "folder"); returns how many went
+    virtual std::size_t removePrefix(const std::string &prefix) = 0;
 
     // a file path on this machine for the object, if the driver has one (lets routes use sendFile)
     virtual std::optional<std::string> localPath(const std::string &) const { return std::nullopt; }

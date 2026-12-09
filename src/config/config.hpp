@@ -26,7 +26,13 @@ struct Config {
 
     // transforms (Stage 2): /img/w_200,h_200,c_fill/<id>
     int maxTransformDimension = 2500;  // largest w_ / h_ and largest result side
-    int transformConcurrency = 0;      // transforms running at once (more -> 503); 0 = number of CPU cores
+    int transformConcurrency = 0;      // transforms running at once; 0 = number of CPU cores
+    int transformQueueTimeoutMs = 2000;  // how long a request waits for a free slot before 503
+
+    // transform cache (Stage 3)
+    bool cacheEnabled = true;
+    std::string cacheMaxSize = "2gb";    // least recently used results are deleted above this
+    int cacheSweepInterval = 300;        // seconds between size checks
 
     // security (Stage 1.5): one admin key for /api/v1, and per-IP rate limits (requests per 15 minutes)
     std::string apiKey;             // empty = API open (development only; production refuses to start)
