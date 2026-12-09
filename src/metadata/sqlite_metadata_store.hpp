@@ -22,6 +22,16 @@ class SqliteMetadataStore : public MetadataStore {
     bool remove(const std::string &id) override;
     std::vector<ImageRecord> list(int limit, int offset) const override;
     std::int64_t count() const override;
+    std::optional<ImageRecord> findAny(const std::string &id) const override;
+    bool setDeleted(const std::string &id, std::int64_t when) override;
+    std::vector<ImageRecord> listTrash(int limit, int offset) const override;
+    std::int64_t countTrash() const override;
+    std::vector<ImageRecord> trashedBefore(std::int64_t before, int limit) const override;
+    void replaceCurrent(const ImageRecord &current, const VersionRecord &previous) override;
+    std::vector<VersionRecord> versions(const std::string &id) const override;
+    std::optional<VersionRecord> findVersion(const std::string &id, int version) const override;
+    bool removeVersion(const std::string &id, int version) override;
+    bool rename(const std::string &from, const std::string &to) override;
     void upsertDerived(const DerivedRecord &r) override;
     void touchDerived(const std::vector<std::string> &keys, std::int64_t when) override;
     DerivedStats derivedStats() const override;
@@ -33,6 +43,8 @@ class SqliteMetadataStore : public MetadataStore {
 
   private:
     void exec(const char *sql) const;
+    bool hasColumn(const char *table, const char *column) const;
+    std::optional<ImageRecord> findWhere(const std::string &id, const char *extra) const;
     sqlite3 *db_ = nullptr;
     mutable std::mutex m_;
 };

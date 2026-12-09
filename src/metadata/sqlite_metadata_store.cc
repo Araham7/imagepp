@@ -47,7 +47,9 @@ class Stmt {
     sqlite3_stmt *s_ = nullptr;
 };
 
-const char *COLUMNS = "id, format, mime, width, height, bytes, storage_key, original_name, created_at";
+const char *COLUMNS =
+    "id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, updated_at, deleted_at";
+const char *VCOLUMNS = "image_id, version, format, mime, width, height, bytes, storage_key, original_name, created_at";
 
 ImageRecord readRow(const Stmt &s) {
     ImageRecord r;
@@ -60,7 +62,46 @@ ImageRecord readRow(const Stmt &s) {
     r.storageKey = s.text(6);
     r.originalName = s.text(7);
     r.createdAt = s.int64(8);
+    r.version = static_cast<int>(s.int64(9));
+    r.updatedAt = s.int64(10);
+    r.deletedAt = s.int64(11);
     return r;
+}
+
+VersionRecord readVersion(const Stmt &s) {
+    VersionRecord v;
+    v.imageId = s.text(0);
+    v.version = static_cast<int>(s.int64(1));
+    v.format = s.text(2);
+    v.mime = s.text(3);
+    v.width = static_cast<int>(s.int64(4));
+    v.height = static_cast<int>(s.int64(5));
+    v.bytes = static_cast<std::uint64_t>(s.int64(6));
+    v.storageKey = s.text(7);
+    v.originalName = s.text(8);
+    v.createdAt = s.int64(9);
+    return v;
+}
+
+// BEGIN IMMEDIATE ... COMMIT, rolled back if anything throws
+template <class F>
+void transaction(sqlite3 *db, F &&f) {
+    auto run = [db](const char *sql) {
+        char *err = nullptr;
+        if (sqlite3_exec(db, sql, nullptr, nullptr, &err) != SQLITE_OK) {
+            std::string msg = err ? err : "unknown error";
+            sqlite3_free(err);
+            throw MetadataError("sqlite: " + msg);
+        }
+    };
+    run("BEGIN IMMEDIATE");
+    try {
+        f();
+        run("COMMIT");
+    } catch (...) {
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        throw;
+    }
 }
 
 }  // namespace
@@ -106,6 +147,34 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) {
          ")");
     exec("CREATE INDEX IF NOT EXISTS derived_last_access ON derived(last_access)");
     exec("CREATE INDEX IF NOT EXISTS derived_image ON derived(image_id)");
+
+    // Stage 3.5: versions + trash. Older databases get the new columns added in place.
+    if (!hasColumn("images", "version")) exec("ALTER TABLE images ADD COLUMN version INTEGER NOT NULL DEFAULT 1");
+    if (!hasColumn("images", "updated_at")) {
+        exec("ALTER TABLE images ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0");
+        exec("UPDATE images SET updated_at = created_at");
+    }
+    if (!hasColumn("images", "deleted_at")) exec("ALTER TABLE images ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0");
+    exec("CREATE INDEX IF NOT EXISTS images_deleted_at ON images(deleted_at)");
+    exec("CREATE TABLE IF NOT EXISTS image_versions ("
+         "  image_id      TEXT NOT NULL REFERENCES images(id) ON DELETE CASCADE ON UPDATE CASCADE,"
+         "  version       INTEGER NOT NULL,"
+         "  format        TEXT NOT NULL,"
+         "  mime          TEXT NOT NULL,"
+         "  width         INTEGER NOT NULL,"
+         "  height        INTEGER NOT NULL,"
+         "  bytes         INTEGER NOT NULL,"
+         "  storage_key   TEXT NOT NULL,"
+         "  original_name TEXT NOT NULL DEFAULT '',"
+         "  created_at    INTEGER NOT NULL,"
+         "  PRIMARY KEY (image_id, version)"
+         ")");
+}
+
+bool SqliteMetadataStore::hasColumn(const char *table, const char *column) const {
+    Stmt s(db_, (std::string("SELECT 1 FROM pragma_table_info('") + table + "') WHERE name = ?").c_str());
+    s.bind(1, std::string(column));
+    return s.step();
 }
 
 SqliteMetadataStore::~SqliteMetadataStore() {
@@ -124,20 +193,27 @@ void SqliteMetadataStore::exec(const char *sql) const {
 void SqliteMetadataStore::insert(const ImageRecord &r) {
     std::lock_guard<std::mutex> lk(m_);
     Stmt s(db_,
-           "INSERT INTO images (id, format, mime, width, height, bytes, storage_key, original_name, created_at) "
-           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+           "INSERT INTO images (id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, "
+           "updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     s.bind(1, r.id).bind(2, r.format).bind(3, r.mime).bind(4, std::int64_t{r.width}).bind(5, std::int64_t{r.height});
     s.bind(6, static_cast<std::int64_t>(r.bytes)).bind(7, r.storageKey).bind(8, r.originalName).bind(9, r.createdAt);
+    s.bind(10, std::int64_t{r.version}).bind(11, r.updatedAt ? r.updatedAt : r.createdAt).bind(12, r.deletedAt);
     s.step();
 }
 
-std::optional<ImageRecord> SqliteMetadataStore::find(const std::string &id) const {
+std::optional<ImageRecord> SqliteMetadataStore::findWhere(const std::string &id, const char *extra) const {
     std::lock_guard<std::mutex> lk(m_);
-    Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images WHERE id = ?").c_str());
+    Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images WHERE id = ?" + extra).c_str());
     s.bind(1, id);
     if (!s.step()) return std::nullopt;
     return readRow(s);
 }
+
+std::optional<ImageRecord> SqliteMetadataStore::find(const std::string &id) const {
+    return findWhere(id, " AND deleted_at = 0");
+}
+
+std::optional<ImageRecord> SqliteMetadataStore::findAny(const std::string &id) const { return findWhere(id, ""); }
 
 bool SqliteMetadataStore::remove(const std::string &id) {
     std::lock_guard<std::mutex> lk(m_);
@@ -149,7 +225,7 @@ bool SqliteMetadataStore::remove(const std::string &id) {
 
 std::vector<ImageRecord> SqliteMetadataStore::list(int limit, int offset) const {
     std::lock_guard<std::mutex> lk(m_);
-    Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?").c_str());
+    Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images WHERE deleted_at = 0 ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?").c_str());
     s.bind(1, std::int64_t{limit}).bind(2, std::int64_t{offset});
     std::vector<ImageRecord> out;
     while (s.step()) out.push_back(readRow(s));
@@ -158,9 +234,111 @@ std::vector<ImageRecord> SqliteMetadataStore::list(int limit, int offset) const 
 
 std::int64_t SqliteMetadataStore::count() const {
     std::lock_guard<std::mutex> lk(m_);
-    Stmt s(db_, "SELECT COUNT(*) FROM images");
+    Stmt s(db_, "SELECT COUNT(*) FROM images WHERE deleted_at = 0");
     s.step();
     return s.int64(0);
+}
+
+bool SqliteMetadataStore::setDeleted(const std::string &id, std::int64_t when) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "UPDATE images SET deleted_at = ? WHERE id = ?");
+    s.bind(1, when).bind(2, id);
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
+std::vector<ImageRecord> SqliteMetadataStore::listTrash(int limit, int offset) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + COLUMNS +
+                 " FROM images WHERE deleted_at != 0 ORDER BY deleted_at DESC, id DESC LIMIT ? OFFSET ?")
+                    .c_str());
+    s.bind(1, std::int64_t{limit}).bind(2, std::int64_t{offset});
+    std::vector<ImageRecord> out;
+    while (s.step()) out.push_back(readRow(s));
+    return out;
+}
+
+std::int64_t SqliteMetadataStore::countTrash() const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "SELECT COUNT(*) FROM images WHERE deleted_at != 0");
+    s.step();
+    return s.int64(0);
+}
+
+std::vector<ImageRecord> SqliteMetadataStore::trashedBefore(std::int64_t before, int limit) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + COLUMNS +
+                 " FROM images WHERE deleted_at != 0 AND deleted_at < ? ORDER BY deleted_at ASC, id LIMIT ?")
+                    .c_str());
+    s.bind(1, before).bind(2, std::int64_t{limit});
+    std::vector<ImageRecord> out;
+    while (s.step()) out.push_back(readRow(s));
+    return out;
+}
+
+void SqliteMetadataStore::replaceCurrent(const ImageRecord &c, const VersionRecord &p) {
+    std::lock_guard<std::mutex> lk(m_);
+    transaction(db_, [&] {
+        Stmt v(db_, (std::string("INSERT INTO image_versions (") + VCOLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").c_str());
+        v.bind(1, p.imageId).bind(2, std::int64_t{p.version}).bind(3, p.format).bind(4, p.mime);
+        v.bind(5, std::int64_t{p.width}).bind(6, std::int64_t{p.height}).bind(7, static_cast<std::int64_t>(p.bytes));
+        v.bind(8, p.storageKey).bind(9, p.originalName).bind(10, p.createdAt);
+        v.step();
+        Stmt u(db_,
+               "UPDATE images SET format = ?, mime = ?, width = ?, height = ?, bytes = ?, storage_key = ?, "
+               "original_name = ?, version = ?, updated_at = ? WHERE id = ?");
+        u.bind(1, c.format).bind(2, c.mime).bind(3, std::int64_t{c.width}).bind(4, std::int64_t{c.height});
+        u.bind(5, static_cast<std::int64_t>(c.bytes)).bind(6, c.storageKey).bind(7, c.originalName);
+        u.bind(8, std::int64_t{c.version}).bind(9, c.updatedAt).bind(10, c.id);
+        u.step();
+        if (sqlite3_changes(db_) == 0) throw MetadataError("replace: image " + c.id + " does not exist");
+    });
+}
+
+std::vector<VersionRecord> SqliteMetadataStore::versions(const std::string &id) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + VCOLUMNS + " FROM image_versions WHERE image_id = ? ORDER BY version DESC").c_str());
+    s.bind(1, id);
+    std::vector<VersionRecord> out;
+    while (s.step()) out.push_back(readVersion(s));
+    return out;
+}
+
+std::optional<VersionRecord> SqliteMetadataStore::findVersion(const std::string &id, int version) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + VCOLUMNS + " FROM image_versions WHERE image_id = ? AND version = ?").c_str());
+    s.bind(1, id).bind(2, std::int64_t{version});
+    if (!s.step()) return std::nullopt;
+    return readVersion(s);
+}
+
+bool SqliteMetadataStore::removeVersion(const std::string &id, int version) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "DELETE FROM image_versions WHERE image_id = ? AND version = ?");
+    s.bind(1, id).bind(2, std::int64_t{version});
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
+bool SqliteMetadataStore::rename(const std::string &from, const std::string &to) {
+    std::lock_guard<std::mutex> lk(m_);
+    bool changed = false;
+    transaction(db_, [&] {
+        {
+            Stmt d(db_, "DELETE FROM derived WHERE image_id = ?");
+            d.bind(1, from);
+            d.step();
+        }
+        Stmt u(db_, "UPDATE images SET id = ? WHERE id = ?");  // image_versions follow (ON UPDATE CASCADE)
+        u.bind(1, to).bind(2, from);
+        try {
+            u.step();
+        } catch (const MetadataError &) {
+            throw MetadataError("an image with id '" + to + "' already exists");
+        }
+        changed = sqlite3_changes(db_) > 0;
+    });
+    return changed;
 }
 
 void SqliteMetadataStore::upsertDerived(const DerivedRecord &r) {
