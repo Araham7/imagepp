@@ -3,12 +3,14 @@
      GET    /api/v1/images        ?limit=20&offset=0       -> {total, count, images: [...]}
      GET    /api/v1/images/:id                             -> {id, url, ...}            404 if unknown
      DELETE /api/v1/images/:id                             -> 204                      404 if unknown
-   NOTE: no authentication yet (Stage 4 adds API keys). Don't expose this to the internet before that. */
+   Every route needs the admin key (Authorization: Bearer <API_KEY>) and is rate limited per IP.
+   Stage 4 replaces the single key with per-app keys and signed uploads.                              */
 #include <chrono>
 
 #include "config/config.hpp"
 #include "image/image_info.hpp"
 #include "routes/ids.hpp"
+#include "middlewares/api_key.middleware.hpp"
 #include "routes/routes.hpp"
 
 namespace imagepp::routes {
@@ -44,11 +46,18 @@ express::Router api(const Services &services) {
     const auto &c = config::get();
     express::Router r;
 
+    // every /api/v1 request: per-IP rate limit first (also slows down key guessing), then the API key
+    const long long fifteenMinutes = 15 * 60 * 1000;
+    r.use(express::rateLimit({.windowMs = fifteenMinutes, .limit = c.apiRateLimit}));
+    r.use(middlewares::requireApiKey(c.apiKey));
+    auto uploadLimit = express::rateLimit(
+        {.windowMs = fifteenMinutes, .limit = c.uploadRateLimit, .message = "Too many uploads, try again later"});
+
     // memory storage: the bytes go to our Storage, not to a temp folder
     auto upload = express::upload({.memory = true, .limits = {.fileSize = c.maxUploadSize, .files = 1, .fields = 20}});
     int maxDim = c.maxDimension;
 
-    r.post("/upload", upload.single("file"), [store, meta, maxDim](express::Req req, express::Res res) -> express::Task<> {
+    r.post("/upload", uploadLimit, upload.single("file"), [store, meta, maxDim](express::Req req, express::Res res) -> express::Task<> {
         const express::UploadedFile *f = express::file(req, "file");
         if (!f) throw express::HttpError(400, "Send the image as multipart/form-data in the 'file' field");
 

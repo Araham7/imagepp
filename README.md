@@ -6,23 +6,25 @@
 Self-hosted image service in C++20 — Cloudinary-style uploads and URL transforms, built on
 [Express++](https://github.com/Araham7/expresspp) (Drogon underneath).
 
-> Status: **Stage 1 — upload + serve originals**. Transforms (resize, crop, WebP/AVIF) come in Stage 2.
+> Status: **Stage 1.5 — upload + serve originals, protected by an admin API key**.
+> Transforms (resize, crop, WebP/AVIF) come in Stage 2.
 >
-> ⚠️ There is **no authentication yet** (API keys arrive in Stage 4): anybody who can reach the
-> server can upload and delete. Keep it on localhost / a private network until then.
+> 🔑 Set `API_KEY` before putting imagepp on the internet. Without it (development only) the
+> management API is open; with `NODE_ENV=production` the server refuses to start without one.
 
 ## Quick start
 
 ```bash
 # needs Express++ installed (see expresspp-starter/scripts/install-deps.sh) and libsqlite3-dev
 cp .env.example .env
+echo "API_KEY=$(openssl rand -hex 32)" >> .env
 cmake -S . -B build && cmake --build build -j
 ctest --test-dir build --output-on-failure
 ./build/imagepp                              # http://localhost:4000
 ```
 
 ```bash
-curl -F file=@avatar.jpg localhost:4000/api/v1/upload
+curl -H "Authorization: Bearer $API_KEY" -F file=@avatar.jpg localhost:4000/api/v1/upload
 ```
 
 ```json
@@ -30,18 +32,38 @@ curl -F file=@avatar.jpg localhost:4000/api/v1/upload
  "mime":"image/jpeg","width":400,"height":300,"bytes":2529,"originalName":"avatar.jpg","createdAt":1796751996}
 ```
 
-Open the `url` in a browser and the image shows up.
+Open the `url` in a browser and the image shows up. Image URLs are public (an `<img>` tag cannot
+send headers); everything under `/api/v1` needs the key.
+
+## Authentication
+
+Every `/api/v1` request needs the admin key from `API_KEY`, in either header:
+
+```
+Authorization: Bearer <API_KEY>
+X-API-Key: <API_KEY>
+```
+
+- No key or a wrong key: **401** with `WWW-Authenticate: Bearer`.
+- Keys are compared in constant time (SHA-256 digests), so response timing reveals nothing.
+- Rate limits per IP (15-minute window): `API_RATE_LIMIT` for all `/api/v1` requests and
+  `UPLOAD_RATE_LIMIT` for uploads. Over the limit: **429** with `Retry-After`.
+  Behind Nginx / Cloudflare set `BEHIND_PROXY=true`, or every client shares the proxy's IP.
+- Keep the key on your server. A browser app should upload through your own backend; direct
+  browser uploads with signed, short-lived tokens come in Stage 4.
 
 ## API
 
 | Method & path               | What it does                                   | Responses                         |
 |-----------------------------|------------------------------------------------|-----------------------------------|
-| `POST /api/v1/upload`       | upload one image, multipart field **`file`**   | 201 · 400 · 413 · 415 · 422       |
-| `GET /api/v1/images`        | list, newest first (`?limit=20&offset=0`)      | 200 `{total, count, images}`      |
-| `GET /api/v1/images/:id`    | one image's metadata                           | 200 · 404                         |
-| `DELETE /api/v1/images/:id` | delete metadata + file                         | 204 · 404                         |
-| `GET /img/:id`              | the image itself                               | 200 · 304 · 404                   |
-| `GET /health`               | storage + database check                       | 200 · 503                         |
+| `POST /api/v1/upload` 🔑     | upload one image, multipart field **`file`**   | 201 · 400 · 401 · 413 · 415 · 422 · 429 |
+| `GET /api/v1/images` 🔑      | list, newest first (`?limit=20&offset=0`)      | 200 `{total, count, images}` · 401 |
+| `GET /api/v1/images/:id` 🔑  | one image's metadata                           | 200 · 401 · 404                   |
+| `DELETE /api/v1/images/:id` 🔑 | delete metadata + file                       | 204 · 401 · 404                   |
+| `GET /img/:id`              | the image itself (public)                      | 200 · 304 · 404                   |
+| `GET /health`               | storage + database check (public)              | 200 · 503                         |
+
+🔑 = needs the API key.
 
 Upload errors:
 
@@ -73,6 +95,9 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `DB_PATH`         | `./data/imagepp.db`  | SQLite file (WAL mode)                            |
 | `MAX_UPLOAD_SIZE` | `5mb`                | biggest upload                                    |
 | `MAX_DIMENSION`   | `8000`               | biggest width / height in pixels                  |
+| `API_KEY`         | *(empty)*            | admin key for `/api/v1`; required in production (≥ 32 chars) |
+| `API_RATE_LIMIT`  | `600`                | `/api/v1` requests per IP per 15 minutes          |
+| `UPLOAD_RATE_LIMIT` | `60`               | uploads per IP per 15 minutes                     |
 | `PUBLIC_URL`      | *(empty)*            | base for `url` in responses; empty = request Host |
 
 ## Layout
@@ -91,8 +116,9 @@ src/
   routes/delivery.routes.cc      /img/:id
   routes/health.routes.cc        /  and  /health
   routes/ids.hpp                 random public ids
+  middlewares/api_key.*          admin API key check for /api/v1
   middlewares/error.*            404 + error JSON, imagepp errors -> HTTP status
-tests/                           storage, image_info, metadata  (+ fixtures/)
+tests/                           storage, image_info, metadata, auth  (+ fixtures/)
 ```
 
 ### Two interfaces, swappable backends
@@ -110,9 +136,10 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 
 0. **Foundation** ✅ config, storage interface, health, errors
 1. **Upload + serve originals** ✅ magic bytes, dimension limit, SQLite metadata, `/img/:id`
+   - **1.5 Admin API key** ✅ `API_KEY` for `/api/v1`, per-IP rate limits
 2. Transform engine on libvips, as its own package (`/img/w_200,h_200,c_fill,f_webp/<id>`)
 3. Derived-image cache, concurrency limit
-4. Security: API keys, signed uploads/URLs, rate limits, EXIF strip
+4. Security: per-app API keys, signed uploads/URLs, EXIF strip
 5. Avatar features: face crop, round avatars, initials avatars, versions
 6. SDKs (JS + upload widget, C++ client)
 7. S3 / MinIO storage, CDN, Docker

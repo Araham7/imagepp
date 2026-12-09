@@ -9,6 +9,7 @@
 #include "config/config.hpp"
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);  // line-buffered: startup lines show up in docker / systemd logs at once
     try {
         const auto &c = imagepp::config::load();
 
@@ -18,6 +19,11 @@ int main() {
         std::printf("🗄️  Storage: %s (%s)\n", services.storage->driver().c_str(), c.storageRoot.c_str());
         services.metadata = imagepp::metadata::make(c);
         std::printf("📇 Metadata: %s (%s)\n", services.metadata->driver().c_str(), c.dbPath.c_str());
+
+        if (c.apiKey.empty())
+            std::printf("⚠️  API_KEY is not set: /api/v1 is OPEN to anyone who can reach this server (development only)\n");
+        else
+            std::printf("🔑 /api/v1 needs the API key (Authorization: Bearer ...)\n");
 
         // Drogon parks big request bodies in <upload path>/tmp; keep that inside data/, not in the repo root
         drogon::app().setUploadPath(c.tmpDir);

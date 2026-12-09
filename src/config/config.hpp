@@ -24,6 +24,11 @@ struct Config {
     std::string maxUploadSize = "5mb";           // biggest file POST /api/v1/upload accepts
     int maxDimension = 8000;                     // reject images wider/taller than this (pixel bombs)
 
+    // security (Stage 1.5): one admin key for /api/v1, and per-IP rate limits (requests per 15 minutes)
+    std::string apiKey;             // empty = API open (development only; production refuses to start)
+    int apiRateLimit = 600;         // all /api/v1 requests
+    int uploadRateLimit = 60;       // POST /api/v1/upload
+
     // public base URL for links in API responses ("https://img.example.com"); empty = from the request
     std::string publicUrl;
 

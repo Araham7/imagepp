@@ -9,6 +9,21 @@ All notable changes to imagepp are listed here. The format follows
 ### Planned
 - Stage 2: URL transforms (`/img/w_200,h_200,c_fill,f_webp/<id>`) on libvips, via the separate `vipspp` package.
 
+## [0.3.0] - 2026-12-09 — Stage 1.5: admin API key
+
+### Added
+- `API_KEY`: every `/api/v1` request needs `Authorization: Bearer <key>` (or `X-API-Key`); 401 with
+  `WWW-Authenticate` otherwise. Keys are compared in constant time.
+- Per-IP rate limits: `API_RATE_LIMIT` (all `/api/v1`, default 600 / 15 min) and `UPLOAD_RATE_LIMIT`
+  (uploads, default 60 / 15 min); 429 with `Retry-After`.
+- Startup refuses to run with `NODE_ENV=production` and a missing, short (< 32 chars) or `change-me` key;
+  keys shorter than 16 characters are refused in every mode.
+- Startup log says whether the API is protected; stdout is line-buffered so the lines reach logs at once.
+- Tests for the key check and the production rules.
+
+### Unchanged
+- `/img/:id` and `/health` stay public.
+
 ## [0.2.0] - 2026-12-08 — Stage 1: upload + serve originals
 
 ### Added
@@ -32,5 +47,6 @@ All notable changes to imagepp are listed here. The format follows
 - `GET /` and `GET /health` (503 when storage is not writable).
 - Storage tests.
 
-[Unreleased]: https://github.com/Araham7/imagepp/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Araham7/imagepp/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Araham7/imagepp/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Araham7/imagepp/releases/tag/v0.2.0
