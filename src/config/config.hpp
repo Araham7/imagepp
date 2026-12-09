@@ -34,6 +34,13 @@ struct Config {
     std::string cacheMaxSize = "2gb";    // least recently used results are deleted above this
     int cacheSweepInterval = 300;        // seconds between size checks
 
+    // trash + versions (Stage 3.5)
+    int trashRetentionDays = 30;   // deleted images can be restored this long; 0 = delete for good at once
+    int trashSweepInterval = 3600; // seconds between checks for expired trash
+    int maxVersions = 10;          // older versions kept per image after a replace; 0 = none
+    int deliveryMaxAge = 300;      // Cache-Control max-age for /img/<id> (can change on replace);
+                                   // versioned URLs /img/v<n>/<id> never change: cached for a year
+
     // security (Stage 1.5): one admin key for /api/v1, and per-IP rate limits (requests per 15 minutes)
     std::string apiKey;             // empty = API open (development only; production refuses to start)
     int apiRateLimit = 600;         // all /api/v1 requests

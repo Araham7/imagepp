@@ -28,6 +28,16 @@ int main() {
                                          .maxBytes = express::parseBytes(c.cacheMaxSize),
                                          .sweepIntervalSeconds = c.cacheSweepInterval});
         services.cache->startSweeper();
+        services.images = std::make_shared<imagepp::images::ImageService>(
+            services.storage, services.metadata, services.cache,
+            imagepp::images::Options{.trashRetentionDays = c.trashRetentionDays, .maxVersions = c.maxVersions});
+        services.images->startJanitor(c.trashSweepInterval);
+        if (c.trashRetentionDays > 0)
+            std::printf("🗑️  Trash: deleted images can be restored for %d days; %d older versions kept per image\n",
+                        c.trashRetentionDays, c.maxVersions);
+        else
+            std::printf("🗑️  Trash: OFF (TRASH_RETENTION_DAYS=0): delete is for good; %d older versions kept per image\n",
+                        c.maxVersions);
         if (c.cacheEnabled)
             std::printf("🗃️  Cache: on, up to %s (checked every %d s)\n", c.cacheMaxSize.c_str(), c.cacheSweepInterval);
         else

@@ -68,4 +68,23 @@ jobs:
           grep -qi '^x-cache: HIT' /tmp/h2
           cmp /tmp/c1.webp /tmp/c2.webp
           curl -fs -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/cache/stats | grep -q '"entries"'
+          # Stage 3.5: latest URL short cache, versioned URL immutable
+          curl -fs -D - -o /dev/null localhost:4000/img/$ID | grep -qi '^cache-control: public, max-age=300'
+          curl -fs -D - -o /dev/null localhost:4000/img/v1/$ID | grep -qi 'immutable'
+          # replace -> v2 is the JPEG, v1 is still the PNG
+          curl -fs -X PUT -H "Authorization: Bearer $API_KEY" -F file=@tests/fixtures/photo.jpg localhost:4000/api/v1/images/$ID | grep -q '"version":2'
+          curl -fs -o /tmp/v2.jpg localhost:4000/img/$ID && cmp /tmp/v2.jpg tests/fixtures/photo.jpg
+          curl -fs -o /tmp/v1.png localhost:4000/img/v1/$ID && cmp /tmp/v1.png tests/fixtures/photo.png
+          # trash: delete -> 404 -> listed -> restore -> 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/images/$ID)" = 204
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:4000/img/$ID)" = 404
+          curl -fs -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/trash | grep -q "$ID"
+          curl -fs -X POST -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/images/$ID/restore >/dev/null
+          curl -fs -o /dev/null localhost:4000/img/$ID
+          # rename, then delete for good
+          curl -fs -X POST -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' -d '{"id":"ci-avatar"}' localhost:4000/api/v1/images/$ID/rename >/dev/null
+          curl -fs -o /dev/null localhost:4000/img/ci-avatar
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:4000/img/$ID)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $API_KEY" 'localhost:4000/api/v1/images/ci-avatar?permanent=true')" = 204
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/images/ci-avatar/restore)" = 404
           kill %1

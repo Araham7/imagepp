@@ -6,9 +6,10 @@
 Self-hosted image service in C++20 — Cloudinary-style uploads and URL transforms, built on
 [Express++](https://github.com/Araham7/expresspp) (Drogon underneath).
 
-> Status: **Stage 3 — cached on-the-fly transforms**: resize, crop, WebP / AVIF straight from the URL,
-> powered by [vipspp](https://github.com/Araham7/vipspp) (libvips); every result is made once and then served
-> from a disk cache in about a millisecond. Uploads are protected by an admin API key.
+> Status: **Stage 3.5 — trash, versions and rename** on top of cached on-the-fly transforms: resize, crop,
+> WebP / AVIF straight from the URL, powered by [vipspp](https://github.com/Araham7/vipspp) (libvips), served
+> from a disk cache in about a millisecond. Deleted images can be restored for 30 days (on by default),
+> and replacing an image keeps its old versions. Uploads are protected by an admin API key.
 >
 > 🔑 Set `API_KEY` before putting imagepp on the internet. Without it (development only) the
 > management API is open; with `NODE_ENV=production` the server refuses to start without one.
@@ -86,7 +87,8 @@ about 1 ms instead of 15–20 ms.
   written in batches, not once per hit.
 - **Self-healing**: a cached file whose first bytes don't match its format is deleted and made again.
   A full disk doesn't break delivery: the image is served, just not kept.
-- **Clean-up**: deleting an image deletes all its cached results.
+- **Clean-up**: deleting (or trashing) an image deletes all its cached results. Each version has its
+  own cached results, so `/img/v1/w_200/<id>` and `/img/v2/w_200/<id>` never mix.
 - Error responses (400 / 404 / 503) never carry caching headers.
 - `CACHE_ENABLED=false` turns it off (every request renders again; identical requests are still shared).
 
@@ -101,6 +103,42 @@ curl -X DELETE -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/cache  
 
 `hits`, `misses`, `renders` and `shared` count since the server started. `/health` shows the same numbers. Image URLs are public (an `<img>` tag cannot
 send headers); everything under `/api/v1` needs the key.
+
+## Trash, versions and rename
+
+**Trash (on by default).** `DELETE /api/v1/images/:id` moves the image to the trash: its URLs answer
+404 at once and its cached copies are freed, but the original is kept for `TRASH_RETENTION_DAYS`
+(30). `POST /api/v1/images/:id/restore` brings it back with the same id and the same URLs. After the
+retention a background job deletes it for good. `?permanent=true` skips the trash;
+`TRASH_RETENTION_DAYS=0` turns the trash off.
+
+```bash
+curl -X DELETE -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/images/<id>          # oops
+curl -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/trash                          # {total, images: [{id, deletedAt, purgeAt, ...}]}
+curl -X POST -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/images/<id>/restore    # back
+```
+
+**Versions.** `PUT /api/v1/images/:id` (multipart `file`) replaces the image and keeps the old one:
+the id stays, `version` goes up. Up to `MAX_VERSIONS` (10) older versions are kept.
+
+| URL | Serves | Browser cache |
+|-----|--------|---------------|
+| `/img/<id>` · `/img/w_200/<id>` | the current version | `max-age=DELIVERY_MAX_AGE` (300 s), then a cheap 304 check |
+| `/img/v3/<id>` · `/img/v3/w_200/<id>` | exactly version 3 | one year, `immutable` |
+
+API responses carry both: `url` (always the latest) and `versionUrl` (this exact version; store
+this one if you want perfect caching, and update it after a replace).
+
+```bash
+curl -X PUT -H "Authorization: Bearer $API_KEY" -F file=@new.jpg localhost:4000/api/v1/images/<id>  # {version: 2, ...}
+curl -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/images/<id>/versions                  # {current: 2, versions: [...]}
+curl -X POST -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/images/<id>/versions/1/restore # v1 back, as v3
+```
+
+**Rename.** `POST /api/v1/images/:id/rename` with `{"id": "user-42-avatar"}` gives an image a chosen
+id (1–64 letters, digits, `-`, `_`; not `v` + digits). Versions and history follow; the old URLs stop
+working. Files are stored under random keys, so a rename moves no bytes. (Moving into folders comes
+with folders in Stage 5.)
 
 ## Authentication
 
@@ -126,12 +164,21 @@ X-API-Key: <API_KEY>
 | `POST /api/v1/upload` 🔑     | upload one image, multipart field **`file`**   | 201 · 400 · 401 · 413 · 415 · 422 · 429 |
 | `GET /api/v1/images` 🔑      | list, newest first (`?limit=20&offset=0`)      | 200 `{total, count, images}` · 401 |
 | `GET /api/v1/images/:id` 🔑  | one image's metadata                           | 200 · 401 · 404                   |
-| `DELETE /api/v1/images/:id` 🔑 | delete metadata, file and cached results     | 204 · 401 · 404                   |
+| `DELETE /api/v1/images/:id` 🔑 | move to the trash (`?permanent=true`: delete for good) | 204 · 401 · 404           |
+| `POST /api/v1/images/:id/restore` 🔑 | take it out of the trash               | 200 · 401 · 404                   |
+| `GET /api/v1/trash` 🔑        | trashed images with `deletedAt`, `purgeAt`     | 200 · 401                         |
+| `DELETE /api/v1/trash` 🔑     | empty the trash now                            | 200 `{removed}` · 401             |
+| `PUT /api/v1/images/:id` 🔑   | replace with a new version (multipart `file`)  | 200 · 400 · 401 · 404 · 413 · 415 · 422 |
+| `GET /api/v1/images/:id/versions` 🔑 | current + older versions with URLs       | 200 · 401 · 404                   |
+| `POST /api/v1/images/:id/versions/:v/restore` 🔑 | make version `v` current again (as a new version) | 200 · 401 · 404 |
+| `DELETE /api/v1/images/:id/versions/:v` 🔑 | delete one older version           | 204 · 401 · 404 · 409             |
+| `POST /api/v1/images/:id/rename` 🔑 | new id, JSON `{"id": "..."}`             | 200 · 400 · 401 · 404 · 409 · 422 |
 | `DELETE /api/v1/images/:id/cache` 🔑 | delete this image's cached results     | 200 `{removed}` · 401 · 404       |
 | `DELETE /api/v1/cache` 🔑     | delete every cached result                     | 200 `{removed}` · 401             |
 | `GET /api/v1/cache/stats` 🔑  | cache size and hit counters                    | 200 · 401                         |
 | `GET /img/:id`              | the original image (public)                    | 200 · 304 · 404                   |
 | `GET /img/:transformation/:id` | resized / converted image (public)          | 200 · 304 · 400 · 404 · 422 · 503 |
+| `GET /img/v:n/:id` · `GET /img/v:n/:transformation/:id` | one exact version (public, immutable) | 200 · 304 · 400 · 404 · 422 · 503 |
 | `GET /health`               | storage + database check (public)              | 200 · 503                         |
 
 🔑 = needs the API key.
@@ -172,6 +219,10 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `CACHE_ENABLED`   | `true`               | keep transformation results                       |
 | `CACHE_MAX_SIZE`  | `2gb`                | cache size limit (least recently used go first)   |
 | `CACHE_SWEEP_INTERVAL` | `300`           | seconds between size checks                       |
+| `TRASH_RETENTION_DAYS` | `30`            | days a deleted image can be restored; `0` = no trash |
+| `TRASH_SWEEP_INTERVAL` | `3600`          | seconds between checks for expired trash          |
+| `MAX_VERSIONS`    | `10`                 | older versions kept per image; `0` = none         |
+| `DELIVERY_MAX_AGE` | `300`               | browser cache seconds for `/img/<id>` (versioned URLs: 1 year) |
 | `API_KEY`         | *(empty)*            | admin key for `/api/v1`; required in production (≥ 32 chars) |
 | `API_RATE_LIMIT`  | `600`                | `/api/v1` requests per IP per 15 minutes          |
 | `UPLOAD_RATE_LIMIT` | `60`               | uploads per IP per 15 minutes                     |
@@ -188,17 +239,18 @@ src/
   storage/local_storage.*        files under STORAGE_ROOT, atomic writes
   cache/transform_cache.*        derived results: lookup / store / LRU sweep / purge
   cache/single_flight.hpp        identical concurrent requests share one render (coroutines, no blocking)
+  images/image_service.*         trash, restore, versions, rename, expired-trash janitor
   metadata/metadata_store.hpp    MetadataStore interface (swap SQLite for another DB later)
   metadata/sqlite_metadata_store.*
   image/image_info.*             magic bytes + width/height from JPEG / PNG / WebP headers
   image/transform.*              parse w_/h_/c_/f_/q_ URL transformations
-  routes/api.routes.cc           /api/v1: upload, list, info, delete
-  routes/delivery.routes.cc      /img/:id and /img/:transformation/:id (vipspp)
+  routes/api.routes.cc           /api/v1: upload, list, info, delete, trash, versions, rename
+  routes/delivery.routes.cc      /img/[v<n>/][transformation/]:id (vipspp)
   routes/health.routes.cc        /  and  /health
-  routes/ids.hpp                 random public ids
+  routes/ids.hpp                 random public ids, chosen ids, v<n> tokens
   middlewares/api_key.*          admin API key check for /api/v1
   middlewares/error.*            404 + error JSON, imagepp errors -> HTTP status
-tests/                           storage, image_info, metadata, auth, transform, cache  (+ fixtures/)
+tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle  (+ fixtures/)
 ```
 
 ### Two interfaces, swappable backends
@@ -219,12 +271,15 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
    - **1.5 Admin API key** ✅ `API_KEY` for `/api/v1`, per-IP rate limits
 2. **Transforms** ✅ `w_ h_ c_ f_ q_` on [vipspp](https://github.com/Araham7/vipspp), `f_auto`, limits, concurrency cap
 3. **Cache** ✅ disk cache with LRU size limit, single-flight, queue before 503, purge endpoints
-4. Security: per-app API keys, signed uploads/URLs, EXIF strip
-5. Avatar features: face crop, round avatars, initials avatars, versions
-6. SDKs (JS + upload widget, C++ client)
-7. S3 / MinIO storage, CDN, Docker
-8. Dashboard (React media library, usage stats)
-9. Add-ons: blurhash, auto AVIF, NSFW check, webhooks, multi-tenant
+   - **3.5 Trash + versions** ✅ soft delete, restore, auto-purge, version history, versioned URLs, rename
+4. Security: per-app keys with permissions, signed uploads/URLs, private + expiring links, EXIF strip, audit log
+5. Organize: tags, folders (move), metadata, search, upload presets, named + eager transforms, remote URL upload
+6. Avatar features: face crop, round avatars, initials avatars, responsive images, LQIP, overlays
+7. SDKs (JS + upload widget, Node, C++ client), CLI
+8. S3 / MinIO storage, own-DB driver, CDN + invalidation, Docker, backups
+9. Dashboard (media library, trash, versions, keys, usage reports)
+10. Add-ons: watermark, filters, background removal, webhooks, moderation, auto-tagging, OCR
+11. Video + audio: streaming/resumable uploads, ffmpeg transcoding, thumbnails, HLS
 
 ## Contributing
 

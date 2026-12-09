@@ -7,7 +7,37 @@ All notable changes to imagepp are listed here. The format follows
 ## [Unreleased]
 
 ### Planned
-- Stage 4: per-app API keys and secrets, signed uploads and URLs, EXIF stripping of originals.
+- Stage 4: per-app API keys with permissions, signed uploads and URLs, private and expiring links,
+  EXIF stripping of originals, audit log.
+
+## [0.6.0] - 2026-12-09 — Stage 3.5: trash, versions, rename
+
+### Added
+- **Trash**: `DELETE /api/v1/images/:id` moves the image to the trash (URLs answer 404, cached copies
+  freed, original kept). `POST /api/v1/images/:id/restore`, `GET /api/v1/trash` (with `deletedAt`,
+  `purgeAt`), `DELETE /api/v1/trash`. `?permanent=true` deletes for good.
+- `TRASH_RETENTION_DAYS` (30; `0` = no trash) and a background job every `TRASH_SWEEP_INTERVAL` seconds
+  that deletes expired trash for good.
+- **Versions**: `PUT /api/v1/images/:id` replaces an image and keeps the old one (`MAX_VERSIONS`, 10).
+  `GET /api/v1/images/:id/versions`, `POST .../versions/:v/restore` (copy as a new version),
+  `DELETE .../versions/:v`.
+- **Versioned URLs**: `/img/v<n>/<id>` and `/img/v<n>/<transformation>/<id>` serve one exact version,
+  cached for a year (`immutable`). API responses have `versionUrl`, `version` and `updatedAt`.
+- **Rename**: `POST /api/v1/images/:id/rename` `{"id": "..."}`. Ids may now be chosen: 1–64 letters,
+  digits, `-`, `_` (not `v` + digits).
+- `ImageService`: one place that keeps files, rows and cached copies in step; writes are serialized.
+- SQLite: `version`, `updated_at`, `deleted_at` columns and an `image_versions` table. Existing
+  databases are upgraded in place on start.
+- Tests for trash, expiry, versions, pruning, rename and the database upgrade (57 checks).
+
+### Changed
+- `/img/<id>` (and its transformations) now means "the latest version", so it is cached for
+  `DELIVERY_MAX_AGE` seconds (300) instead of a year; its ETag contains the version, so revalidation
+  is a cheap 304. Use `versionUrl` for year-long caching.
+- New originals are stored under random keys (`originals/<random>.<ext>`), not under the id, so
+  renames never move files. Existing files keep their keys.
+- Cached transform keys include the version (the cache refills once after upgrading).
+- Built and tested with Express++ 0.5.1.
 
 ## [0.5.0] - 2026-12-09 — Stage 3: transform cache
 

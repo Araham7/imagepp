@@ -1,11 +1,15 @@
 /* /img: the images themselves (public: <img src> cannot send an API key).
 
-     GET /img/<id>                          the original, byte for byte
+     GET /img/<id>                            the current original, byte for byte
      GET /img/w_200,h_200,c_fill,f_webp/<id>  transformed on the fly with vipspp (see image/transform.hpp)
+     GET /img/v3/<id>   GET /img/v3/w_200/<id>  one exact version (Stage 3.5)
 
-   Both are cacheable forever (Cache-Control: immutable): an id never changes its bytes, and the same
-   transformation of it always gives the same result. f_auto picks AVIF / WebP / the original format
-   from the browser's Accept header, so it answers with Vary: Accept.
+   Since Stage 3.5 an image can be replaced (new version), so:
+     /img/v<n>/...  never changes: Cache-Control immutable, one year (use versionUrl from the API)
+     /img/<id>      is "the latest": max-age=DELIVERY_MAX_AGE, then the browser revalidates with the
+                    ETag (which contains the version) and gets a cheap 304 if nothing changed.
+   Trashed images answer 404 like deleted ones. f_auto picks AVIF / WebP / the original format from
+   the browser's Accept header, so it answers with Vary: Accept.
 
    Stage 3: every result is made once and kept in the TransformCache (X-Cache: HIT / MISS).
    Identical requests that arrive together share one render (single-flight). Renders are CPU work on
@@ -106,154 +110,203 @@ std::string render(const std::string &original, const image::Transform &t, vipsp
 }
 
 // Caching headers go on successful image responses only: an error (404 / 503 ...) must never be
-// cached "immutable", nor carry an image Content-Type.
-void cacheHeaders(express::Res &res, const std::string &etag) {
-    res.set("ETag", etag);
-    res.set("Cache-Control", "public, max-age=31536000, immutable");
+// cached, nor carry an image Content-Type.
+struct Caching {
+    std::string etag;
+    bool pinned = false;  // URL names a version: the bytes can never change
+    int maxAge = 300;     // for "latest" URLs
+};
+
+void cacheHeaders(express::Res &res, const Caching &c) {
+    res.set("ETag", c.etag);
+    res.set("Cache-Control", c.pinned ? std::string("public, max-age=31536000, immutable")
+                                      : "public, max-age=" + std::to_string(c.maxAge));
 }
 
-void notModified(express::Res &res, const std::string &etag) {
-    cacheHeaders(res, etag);
+void notModified(express::Res &res, const Caching &c) {
+    cacheHeaders(res, c);
     res.sendStatus(304);
 }
 
-void imageHeaders(express::Res &res, const std::string &etag, const std::string &mime, const char *xcache = nullptr) {
-    cacheHeaders(res, etag);
+void imageHeaders(express::Res &res, const Caching &c, const std::string &mime, const char *xcache = nullptr) {
+    cacheHeaders(res, c);
     res.set("Content-Type", mime);
     if (xcache) res.set("X-Cache", xcache);
+}
+
+std::string versionTag(const metadata::ImageRecord &r) { return r.id + ".v" + std::to_string(r.version); }
+
+// everything the delivery handlers share
+struct Ctx {
+    std::shared_ptr<storage::Storage> store;
+    std::shared_ptr<images::ImageService> images;
+    std::shared_ptr<cache::TransformCache> cache;
+    std::shared_ptr<cache::SingleFlight> flights;
+    std::shared_ptr<Slots> slots;
+    int maxDim = 2500;
+    int maxAge = 300;
+    std::chrono::milliseconds queueTimeout{2000};
+};
+
+express::Task<> serveOriginal(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::string id,
+                              std::optional<int> version) {
+    if (!isImageId(id)) throw express::HttpError(404, "Image not found");
+    auto svc = ctx->images;
+    auto store = ctx->store;
+    auto found = co_await express::offload([svc, store, id, version]() -> std::optional<Found> {
+        auto rec = svc->resolve(id, version);
+        if (!rec) return std::nullopt;
+        return Found{*rec, store->localPath(rec->storageKey)};
+    });
+    if (!found) throw express::HttpError(404, version ? "Image version not found" : "Image not found");
+
+    Caching caching{"\"" + versionTag(found->rec) + "\"", version.has_value(), ctx->maxAge};
+    if (req.header("if-none-match") == caching.etag) {
+        notModified(res, caching);
+        co_return;
+    }
+    if (found->path) {
+        imageHeaders(res, caching, found->rec.mime);
+        res.sendFile(*found->path);
+        co_return;
+    }
+    auto key = found->rec.storageKey;  // drivers without a local file (S3 later)
+    auto bytes = co_await express::offload([store, key] { return store->get(key); });
+    if (!bytes) throw express::HttpError(404, "Image not found");
+    imageHeaders(res, caching, found->rec.mime);
+    res.send(std::move(*bytes));
+}
+
+express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::string id,
+                                 std::string transforms, std::optional<int> version) {
+    if (!isImageId(id)) throw express::HttpError(404, "Image not found");
+    int maxDim = ctx->maxDim;
+    image::Transform t;
+    try {
+        t = image::parseTransform(transforms, maxDim);
+    } catch (const image::TransformError &e) {
+        throw express::HttpError(400, std::string("Bad transformation: ") + e.what());
+    }
+
+    auto svc = ctx->images;
+    auto store = ctx->store;
+    auto cache = ctx->cache;
+    auto rec = co_await express::offload([svc, id, version] { return svc->resolve(id, version); });
+    if (!rec) throw express::HttpError(404, version ? "Image version not found" : "Image not found");
+
+    std::string format = t.format.empty() ? (rec->format == "png" || rec->format == "webp" ? rec->format : "jpeg")
+                         : t.format == "auto" ? pickAutoFormat(req.header("accept"), rec->format)
+                                              : t.format;
+    auto outFormat = vipspp::formatFromString(format);
+    if (!outFormat || !vipspp::supports(*outFormat))
+        throw express::HttpError(415, "This server cannot produce " + format + " images");
+    if (t.format == "auto") res.vary("Accept");
+
+    // the version is part of the fingerprint: v2 and v3 of one id never share a cached result
+    std::string fp = cache::TransformCache::fingerprint(t.canonical() + "|v" + std::to_string(rec->version), format);
+    Caching caching{"\"" + versionTag(*rec) + "-" + fp.substr(0, 16) + "\"", version.has_value(), ctx->maxAge};
+    std::string mime = vipspp::mimeType(*outFormat);
+    if (req.header("if-none-match") == caching.etag) {
+        notModified(res, caching);
+        co_return;
+    }
+
+    // 1. made before?
+    std::string key = cache::TransformCache::keyFor(id, fp, vipspp::extension(*outFormat));
+    if (cache->enabled()) {
+        auto hit = co_await express::offload([cache, key, format] { return cache->lookup(key, format); });
+        if (hit) {
+            imageHeaders(res, caching, mime, "HIT");
+            if (hit->path)
+                res.sendFile(*hit->path);
+            else
+                res.send(std::move(hit->bytes));
+            co_return;
+        }
+    }
+    cache->countMiss();
+
+    // 2. somebody is making exactly this right now? wait for their result
+    auto flights = ctx->flights;
+    auto [flight, leader] = flights->join(key);
+    if (!leader) {
+        cache->countShared();
+        auto shared = co_await cache::wait(flight);
+        imageHeaders(res, caching, mime, "MISS");
+        res.send(std::string(*shared));
+        co_return;
+    }
+
+    // 3. make it: wait for a free slot (not forever), render, keep it
+    try {
+        auto slot = ctx->slots->tryTake();
+        auto deadline = std::chrono::steady_clock::now() + ctx->queueTimeout;
+        trantor::EventLoop *loop = trantor::EventLoop::getEventLoopOfCurrentThread();
+        while (!slot && loop && std::chrono::steady_clock::now() < deadline) {
+            co_await drogon::sleepCoro(loop, 0.02);
+            slot = ctx->slots->tryTake();
+        }
+        if (!slot) throw express::HttpError(503, "Server busy, try again").header("Retry-After", "1");
+
+        auto storageKey = rec->storageKey;
+        auto out = co_await express::offload([store, cache, storageKey, key, id, t, outFormat, maxDim] {
+            auto original = store->get(storageKey);
+            if (!original) throw express::HttpError(404, "Image not found");
+            auto bytes = std::make_shared<const std::string>(render(*original, t, *outFormat, maxDim));
+            cache->countRender();
+            try {
+                cache->store(key, id, *bytes);
+            } catch (const std::exception &e) {
+                // a full disk must not break image delivery: serve it, just don't keep it
+                std::fprintf(stderr, "⚠️  cache: could not keep %s: %s\n", key.c_str(), e.what());
+            }
+            return bytes;
+        });
+        flight->finish(out, nullptr);
+        flights->leave(key);
+        imageHeaders(res, caching, mime, "MISS");
+        res.send(std::string(*out));
+    } catch (...) {
+        flight->finish(nullptr, std::current_exception());
+        flights->leave(key);
+        throw;
+    }
 }
 
 }  // namespace
 
 express::Router delivery(const Services &services) {
-    auto store = services.storage;
-    auto meta = services.metadata;
     const auto &c = config::get();
-    int maxDim = c.maxTransformDimension;
-    auto slots = std::make_shared<Slots>(c.transformConcurrency);
+    auto ctx = std::make_shared<Ctx>();
+    ctx->store = services.storage;
+    ctx->images = services.images;
+    ctx->cache = services.cache;
+    ctx->flights = std::make_shared<cache::SingleFlight>();
+    ctx->slots = std::make_shared<Slots>(c.transformConcurrency);
+    ctx->maxDim = c.maxTransformDimension;
+    ctx->maxAge = c.deliveryMaxAge;
+    ctx->queueTimeout = std::chrono::milliseconds(c.transformQueueTimeoutMs);
     express::Router r;
 
-    // ---- original
-    r.get("/:id", [store, meta](express::Req req, express::Res res) -> express::Task<> {
-        std::string id = req.param("id");
-        if (!isImageId(id)) throw express::HttpError(404, "Image not found");
-        auto found = co_await express::offload([store, meta, id]() -> std::optional<Found> {
-            auto rec = meta->find(id);
-            if (!rec) return std::nullopt;
-            return Found{*rec, store->localPath(rec->storageKey)};
-        });
-        if (!found) throw express::HttpError(404, "Image not found");
-
-        std::string etag = "\"" + id + "\"";
-        if (req.header("if-none-match") == etag) {
-            notModified(res, etag);
-            co_return;
-        }
-        if (found->path) {
-            imageHeaders(res, etag, found->rec.mime);
-            res.sendFile(*found->path);
-            co_return;
-        }
-        auto key = found->rec.storageKey;  // drivers without a local file (S3 later)
-        auto bytes = co_await express::offload([store, key] { return store->get(key); });
-        if (!bytes) throw express::HttpError(404, "Image not found");
-        imageHeaders(res, etag, found->rec.mime);
-        res.send(std::move(*bytes));
+    // /img/<id>
+    r.get("/:id", [ctx](express::Req req, express::Res res) -> express::Task<> {
+        co_await serveOriginal(ctx, req, res, req.param("id"), std::nullopt);
     });
 
-    // ---- transformed
-    auto cache = services.cache;
-    auto flights = std::make_shared<cache::SingleFlight>();
-    auto queueTimeout = std::chrono::milliseconds(c.transformQueueTimeoutMs);
-    r.get("/:transforms/:id", [store, meta, cache, flights, maxDim, slots, queueTimeout](express::Req req, express::Res res)
-                                  -> express::Task<> {
-        std::string id = req.param("id");
-        if (!isImageId(id)) throw express::HttpError(404, "Image not found");
-        image::Transform t;
-        try {
-            t = image::parseTransform(req.param("transforms"), maxDim);
-        } catch (const image::TransformError &e) {
-            throw express::HttpError(400, std::string("Bad transformation: ") + e.what());
-        }
+    // /img/v3/<id>  or  /img/w_200,f_webp/<id>
+    r.get("/:first/:id", [ctx](express::Req req, express::Res res) -> express::Task<> {
+        std::string first = req.param("first");
+        if (auto v = parseVersionToken(first))
+            co_await serveOriginal(ctx, req, res, req.param("id"), v);
+        else
+            co_await serveTransformed(ctx, req, res, req.param("id"), first, std::nullopt);
+    });
 
-        auto rec = co_await express::offload([meta, id] { return meta->find(id); });
-        if (!rec) throw express::HttpError(404, "Image not found");
-
-        std::string format = t.format.empty() ? (rec->format == "png" || rec->format == "webp" ? rec->format : "jpeg")
-                             : t.format == "auto" ? pickAutoFormat(req.header("accept"), rec->format)
-                                                  : t.format;
-        auto outFormat = vipspp::formatFromString(format);
-        if (!outFormat || !vipspp::supports(*outFormat))
-            throw express::HttpError(415, "This server cannot produce " + format + " images");
-        if (t.format == "auto") res.vary("Accept");
-
-        std::string fp = cache::TransformCache::fingerprint(t.canonical(), format);
-        std::string etag = "\"" + id + "-" + fp.substr(0, 16) + "\"";
-        std::string mime = vipspp::mimeType(*outFormat);
-        if (req.header("if-none-match") == etag) {
-            notModified(res, etag);
-            co_return;
-        }
-
-        // 1. made before?
-        std::string key = cache::TransformCache::keyFor(id, fp, vipspp::extension(*outFormat));
-        if (cache->enabled()) {
-            auto hit = co_await express::offload([cache, key, format] { return cache->lookup(key, format); });
-            if (hit) {
-                imageHeaders(res, etag, mime, "HIT");
-                if (hit->path)
-                    res.sendFile(*hit->path);
-                else
-                    res.send(std::move(hit->bytes));
-                co_return;
-            }
-        }
-        cache->countMiss();
-
-        // 2. somebody is making exactly this right now? wait for their result
-        auto [flight, leader] = flights->join(key);
-        if (!leader) {
-            cache->countShared();
-            auto shared = co_await cache::wait(flight);
-            imageHeaders(res, etag, mime, "MISS");
-            res.send(std::string(*shared));
-            co_return;
-        }
-
-        // 3. make it: wait for a free slot (not forever), render, keep it
-        try {
-            auto slot = slots->tryTake();
-            auto deadline = std::chrono::steady_clock::now() + queueTimeout;
-            trantor::EventLoop *loop = trantor::EventLoop::getEventLoopOfCurrentThread();
-            while (!slot && loop && std::chrono::steady_clock::now() < deadline) {
-                co_await drogon::sleepCoro(loop, 0.02);
-                slot = slots->tryTake();
-            }
-            if (!slot) throw express::HttpError(503, "Server busy, try again").header("Retry-After", "1");
-
-            auto storageKey = rec->storageKey;
-            auto out = co_await express::offload([store, cache, storageKey, key, id, t, outFormat, maxDim] {
-                auto original = store->get(storageKey);
-                if (!original) throw express::HttpError(404, "Image not found");
-                auto bytes = std::make_shared<const std::string>(render(*original, t, *outFormat, maxDim));
-                cache->countRender();
-                try {
-                    cache->store(key, id, *bytes);
-                } catch (const std::exception &e) {
-                    // a full disk must not break image delivery: serve it, just don't keep it
-                    std::fprintf(stderr, "⚠️  cache: could not keep %s: %s\n", key.c_str(), e.what());
-                }
-                return bytes;
-            });
-            flight->finish(out, nullptr);
-            flights->leave(key);
-            imageHeaders(res, etag, mime, "MISS");
-            res.send(std::string(*out));
-        } catch (...) {
-            flight->finish(nullptr, std::current_exception());
-            flights->leave(key);
-            throw;
-        }
+    // /img/v3/w_200,f_webp/<id>
+    r.get("/:version/:transforms/:id", [ctx](express::Req req, express::Res res) -> express::Task<> {
+        auto v = parseVersionToken(req.param("version"));
+        if (!v) throw express::HttpError(404, "Not found: expected /img/v<number>/<transformations>/<id>");
+        co_await serveTransformed(ctx, req, res, req.param("id"), req.param("transforms"), v);
     });
 
     return r;

@@ -38,6 +38,10 @@ const Config &load(const std::string &envFile) {
     c.cacheEnabled = env::getBool("CACHE_ENABLED", true);
     c.cacheMaxSize = env::get("CACHE_MAX_SIZE", "2gb");
     c.cacheSweepInterval = static_cast<int>(env::getInt("CACHE_SWEEP_INTERVAL", 300));
+    c.trashRetentionDays = static_cast<int>(env::getInt("TRASH_RETENTION_DAYS", 30));
+    c.trashSweepInterval = static_cast<int>(env::getInt("TRASH_SWEEP_INTERVAL", 3600));
+    c.maxVersions = static_cast<int>(env::getInt("MAX_VERSIONS", 10));
+    c.deliveryMaxAge = static_cast<int>(env::getInt("DELIVERY_MAX_AGE", 300));
     c.apiKey = env::get("API_KEY");
     c.apiRateLimit = static_cast<int>(env::getInt("API_RATE_LIMIT", 600));
     c.uploadRateLimit = static_cast<int>(env::getInt("UPLOAD_RATE_LIMIT", 60));
@@ -66,6 +70,12 @@ const Config &load(const std::string &envFile) {
         throw std::runtime_error("CACHE_MAX_SIZE must be a size of at least 1mb, like 500mb or 2gb");
     }
     if (c.cacheSweepInterval < 5) throw std::runtime_error("CACHE_SWEEP_INTERVAL must be at least 5 (seconds)");
+    if (c.trashRetentionDays < 0 || c.trashRetentionDays > 3650)
+        throw std::runtime_error("TRASH_RETENTION_DAYS must be 0..3650 (0 = no trash, delete for good at once)");
+    if (c.trashSweepInterval < 5) throw std::runtime_error("TRASH_SWEEP_INTERVAL must be at least 5 (seconds)");
+    if (c.maxVersions < 0 || c.maxVersions > 1000) throw std::runtime_error("MAX_VERSIONS must be 0..1000");
+    if (c.deliveryMaxAge < 0 || c.deliveryMaxAge > 31536000)
+        throw std::runtime_error("DELIVERY_MAX_AGE must be 0..31536000 (seconds)");
     if (c.apiRateLimit < 1 || c.uploadRateLimit < 1)
         throw std::runtime_error("API_RATE_LIMIT and UPLOAD_RATE_LIMIT must be at least 1");
 
