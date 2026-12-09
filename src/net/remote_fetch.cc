@@ -57,8 +57,9 @@ std::string resolveRelative(const std::string &base, const std::string &location
     return s;
 }
 
-// resolve and check every address; returns the one to connect to
-std::string checkedAddress(const std::string &host, bool allowPrivate) {
+// resolve and check every address; returns them all for CURLOPT_RESOLVE ("1.2.3.4,[2001:db8::1]"),
+// so curl can fall back from IPv6 to IPv4 (or back) without another DNS lookup
+std::string checkedAddresses(const std::string &host, bool allowPrivate) {
     std::string h = host;
     if (h.size() > 2 && h.front() == '[' && h.back() == ']') h = h.substr(1, h.size() - 2);
     addrinfo hints{};
@@ -78,7 +79,8 @@ std::string checkedAddress(const std::string &host, bool allowPrivate) {
             continue;
         if (!allowPrivate && isPrivateAddress(buf))
             throw FetchError(403, "url: '" + host + "' points to a private or local address; refused");
-        if (first.empty()) first = buf;
+        std::string addr = a->ai_family == AF_INET6 ? "[" + std::string(buf) + "]" : std::string(buf);
+        if (first.find(addr) == std::string::npos) first += (first.empty() ? "" : ",") + addr;
     }
     if (first.empty()) throw FetchError(400, "url: host '" + host + "' has no usable address");
     return first;
@@ -141,14 +143,14 @@ Fetched fetchRemote(const std::string &startUrl, const FetchOptions &o) {
     std::string url = startUrl;
     for (int hop = 0; hop <= o.maxRedirects; hop++) {
         UrlParts p = parse(url);
-        std::string ip = checkedAddress(p.host, o.allowPrivate);
+        std::string ips = checkedAddresses(p.host, o.allowPrivate);
         long port = p.port ? p.port : (p.scheme == "https" ? 443 : 80);
 
         std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> c(curl_easy_init(), curl_easy_cleanup);
         if (!c) throw FetchError(500, "could not start a download");
         std::string host = p.host;
         if (host.size() > 2 && host.front() == '[') host = host.substr(1, host.size() - 2);
-        std::string pin = host + ":" + std::to_string(port) + ":" + (ip.find(':') != std::string::npos ? "[" + ip + "]" : ip);
+        std::string pin = host + ":" + std::to_string(port) + ":" + ips;
         curl_slist *resolve = curl_slist_append(nullptr, pin.c_str());
         std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> rguard(resolve, curl_slist_free_all);
         Sink sink{{}, o.maxBytes};

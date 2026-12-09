@@ -137,5 +137,7 @@ jobs:
           curl -fs -o /tmp/face.png "localhost:4000/img/w_64,h_64,c_thumb,g_face,r_max,bo_2_ff8800,f_png/$T"
           curl -fs -o /tmp/initials.png localhost:4000/img/w_64,r_max/initials:Ada_Lovelace
           curl -fs -o /dev/null "localhost:4000/img/w_20,d_$T/does-not-exist"
-          curl -fs -H "$H" -F url=http://localhost:4000/img/$T -F folder=fetched localhost:4000/api/v1/upload | grep -q '"duplicateOf"'
+          FETCHED=$(curl -s -H "$H" -F url=http://localhost:4000/img/$T -F folder=fetched localhost:4000/api/v1/upload)
+          echo "$FETCHED"
+          echo "$FETCHED" | grep -q '"duplicateOf"'
           kill %1
