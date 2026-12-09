@@ -46,6 +46,14 @@ struct Config {
     int apiRateLimit = 600;         // all /api/v1 requests
     int uploadRateLimit = 60;       // POST /api/v1/upload
 
+    // Stage 4: apps, signing, metadata, audit
+    std::string masterSecret;       // derives app secrets; needed for apps, signed URLs and signed uploads
+    std::string signedDelivery = "off";  // off | transforms (any transformation needs a signature) | all
+    int uploadSignatureTtl = 3600;  // seconds a signed upload stays valid
+    bool stripMetadata = true;      // remove EXIF/GPS/XMP/comments from originals on upload (lossless)
+    bool auditLog = true;
+    int auditRetentionDays = 90;    // 0 = keep forever
+
     // public base URL for links in API responses ("https://img.example.com"); empty = from the request
     std::string publicUrl;
 

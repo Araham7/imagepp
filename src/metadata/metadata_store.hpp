@@ -40,8 +40,40 @@ struct ImageRecord {
     int version = 1;              // goes up by one on every replace: /img/v<version>/<id>
     std::int64_t updatedAt = 0;   // unix seconds of the current version (= createdAt until replaced)
     std::int64_t deletedAt = 0;   // 0 = live; otherwise in the trash since then (unix seconds)
+    // Stage 4
+    std::string access = "public";  // "private": delivered only through signed URLs
 
     bool trashed() const { return deletedAt != 0; }
+};
+
+// an app that talks to imagepp (Stage 4). Its secret is never stored: it is derived from
+// MASTER_SECRET + id + salt (see security/signing.hpp), so a stolen database reveals no secrets.
+struct AppRecord {
+    std::string id;           // public key id, "ak_..."
+    std::string name;
+    std::string permissions;  // "upload,read,write,admin" (any subset)
+    std::string salt;         // random; changed by rotate -> new secret
+    std::int64_t createdAt = 0;
+    std::int64_t lastUsedAt = 0;
+    std::int64_t revokedAt = 0;  // 0 = active
+};
+
+// one line of the audit log (Stage 4)
+struct AuditEntry {
+    std::int64_t id = 0;   // set by the store
+    std::int64_t at = 0;   // unix seconds
+    std::string actor;     // "root" (API_KEY), an app id, or "signed-upload:<app id>"
+    std::string action;    // "image.upload", "image.delete", "app.create", ...
+    std::string target;    // image id / app id / ""
+    std::string ip;
+    std::string detail;    // small JSON text
+};
+
+struct AuditQuery {
+    int limit = 50;
+    int offset = 0;
+    std::string action;  // exact match, "" = any
+    std::string actor;   // exact match, "" = any
 };
 
 // an older version of an image, kept after a replace (Stage 3.5). The current one is the ImageRecord.
@@ -104,6 +136,22 @@ class MetadataStore {
     virtual std::vector<VersionRecord> versions(const std::string &id) const = 0;
     virtual std::optional<VersionRecord> findVersion(const std::string &id, int version) const = 0;
     virtual bool removeVersion(const std::string &id, int version) = 0;
+
+    // ---- access (Stage 4): "public" | "private"
+    virtual bool setAccess(const std::string &id, const std::string &access) = 0;
+
+    // ---- apps (Stage 4)
+    virtual void insertApp(const AppRecord &a) = 0;  // throws MetadataError if the id exists
+    virtual std::optional<AppRecord> findApp(const std::string &id) const = 0;
+    virtual std::vector<AppRecord> listApps() const = 0;  // newest first, revoked included
+    virtual bool updateApp(const AppRecord &a) = 0;        // name, permissions, salt, revokedAt
+    virtual void touchApp(const std::string &id, std::int64_t when) = 0;
+
+    // ---- audit log (Stage 4)
+    virtual void appendAudit(const std::vector<AuditEntry> &entries) = 0;
+    virtual std::vector<AuditEntry> listAudit(const AuditQuery &q) const = 0;  // newest first
+    virtual std::int64_t countAudit(const AuditQuery &q) const = 0;
+    virtual std::int64_t pruneAudit(std::int64_t before) = 0;  // returns rows removed
 
     // ---- rename (Stage 3.5): the row, its versions and its trash state move to `to`.
     // Its derived (cached) rows are dropped: purge their files first. Throws MetadataError if `to` exists.

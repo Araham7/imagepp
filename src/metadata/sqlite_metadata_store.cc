@@ -48,7 +48,9 @@ class Stmt {
 };
 
 const char *COLUMNS =
-    "id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, updated_at, deleted_at";
+    "id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, updated_at, deleted_at, "
+    "access";
+const char *ACOLUMNS = "id, name, permissions, salt, created_at, last_used_at, revoked_at";
 const char *VCOLUMNS = "image_id, version, format, mime, width, height, bytes, storage_key, original_name, created_at";
 
 ImageRecord readRow(const Stmt &s) {
@@ -65,7 +67,20 @@ ImageRecord readRow(const Stmt &s) {
     r.version = static_cast<int>(s.int64(9));
     r.updatedAt = s.int64(10);
     r.deletedAt = s.int64(11);
+    r.access = s.text(12);
     return r;
+}
+
+AppRecord readApp(const Stmt &s) {
+    AppRecord a;
+    a.id = s.text(0);
+    a.name = s.text(1);
+    a.permissions = s.text(2);
+    a.salt = s.text(3);
+    a.createdAt = s.int64(4);
+    a.lastUsedAt = s.int64(5);
+    a.revokedAt = s.int64(6);
+    return a;
 }
 
 VersionRecord readVersion(const Stmt &s) {
@@ -169,6 +184,28 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) {
          "  created_at    INTEGER NOT NULL,"
          "  PRIMARY KEY (image_id, version)"
          ")");
+
+    // Stage 4: private images, apps, audit log
+    if (!hasColumn("images", "access")) exec("ALTER TABLE images ADD COLUMN access TEXT NOT NULL DEFAULT 'public'");
+    exec("CREATE TABLE IF NOT EXISTS apps ("
+         "  id           TEXT PRIMARY KEY,"
+         "  name         TEXT NOT NULL,"
+         "  permissions  TEXT NOT NULL,"
+         "  salt         TEXT NOT NULL,"
+         "  created_at   INTEGER NOT NULL,"
+         "  last_used_at INTEGER NOT NULL DEFAULT 0,"
+         "  revoked_at   INTEGER NOT NULL DEFAULT 0"
+         ")");
+    exec("CREATE TABLE IF NOT EXISTS audit_log ("
+         "  id     INTEGER PRIMARY KEY AUTOINCREMENT,"
+         "  at     INTEGER NOT NULL,"
+         "  actor  TEXT NOT NULL,"
+         "  action TEXT NOT NULL,"
+         "  target TEXT NOT NULL DEFAULT '',"
+         "  ip     TEXT NOT NULL DEFAULT '',"
+         "  detail TEXT NOT NULL DEFAULT ''"
+         ")");
+    exec("CREATE INDEX IF NOT EXISTS audit_at ON audit_log(at)");
 }
 
 bool SqliteMetadataStore::hasColumn(const char *table, const char *column) const {
@@ -194,10 +231,11 @@ void SqliteMetadataStore::insert(const ImageRecord &r) {
     std::lock_guard<std::mutex> lk(m_);
     Stmt s(db_,
            "INSERT INTO images (id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, "
-           "updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+           "updated_at, deleted_at, access) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     s.bind(1, r.id).bind(2, r.format).bind(3, r.mime).bind(4, std::int64_t{r.width}).bind(5, std::int64_t{r.height});
     s.bind(6, static_cast<std::int64_t>(r.bytes)).bind(7, r.storageKey).bind(8, r.originalName).bind(9, r.createdAt);
     s.bind(10, std::int64_t{r.version}).bind(11, r.updatedAt ? r.updatedAt : r.createdAt).bind(12, r.deletedAt);
+    s.bind(13, r.access.empty() ? std::string("public") : r.access);
     s.step();
 }
 
@@ -427,6 +465,118 @@ void SqliteMetadataStore::healthCheck() const {
 std::shared_ptr<MetadataStore> make(const config::Config &c) {
     if (c.metadataDriver == "sqlite") return std::make_shared<SqliteMetadataStore>(c.dbPath);
     throw MetadataError("unknown metadata driver '" + c.metadataDriver + "'");
+}
+
+bool SqliteMetadataStore::setAccess(const std::string &id, const std::string &access) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "UPDATE images SET access = ? WHERE id = ?");
+    s.bind(1, access).bind(2, id);
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
+void SqliteMetadataStore::insertApp(const AppRecord &a) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("INSERT INTO apps (") + ACOLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?)").c_str());
+    s.bind(1, a.id).bind(2, a.name).bind(3, a.permissions).bind(4, a.salt).bind(5, a.createdAt).bind(6, a.lastUsedAt);
+    s.bind(7, a.revokedAt);
+    s.step();
+}
+
+std::optional<AppRecord> SqliteMetadataStore::findApp(const std::string &id) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + ACOLUMNS + " FROM apps WHERE id = ?").c_str());
+    s.bind(1, id);
+    if (!s.step()) return std::nullopt;
+    return readApp(s);
+}
+
+std::vector<AppRecord> SqliteMetadataStore::listApps() const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + ACOLUMNS + " FROM apps ORDER BY created_at DESC, id").c_str());
+    std::vector<AppRecord> out;
+    while (s.step()) out.push_back(readApp(s));
+    return out;
+}
+
+bool SqliteMetadataStore::updateApp(const AppRecord &a) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "UPDATE apps SET name = ?, permissions = ?, salt = ?, revoked_at = ? WHERE id = ?");
+    s.bind(1, a.name).bind(2, a.permissions).bind(3, a.salt).bind(4, a.revokedAt).bind(5, a.id);
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
+void SqliteMetadataStore::touchApp(const std::string &id, std::int64_t when) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "UPDATE apps SET last_used_at = ? WHERE id = ?");
+    s.bind(1, when).bind(2, id);
+    s.step();
+}
+
+void SqliteMetadataStore::appendAudit(const std::vector<AuditEntry> &entries) {
+    if (entries.empty()) return;
+    std::lock_guard<std::mutex> lk(m_);
+    transaction(db_, [&] {
+        for (const auto &e : entries) {
+            Stmt s(db_, "INSERT INTO audit_log (at, actor, action, target, ip, detail) VALUES (?, ?, ?, ?, ?, ?)");
+            s.bind(1, e.at).bind(2, e.actor).bind(3, e.action).bind(4, e.target).bind(5, e.ip).bind(6, e.detail);
+            s.step();
+        }
+    });
+}
+
+namespace {
+std::string auditWhere(const AuditQuery &q) {
+    std::string w = " WHERE 1 = 1";
+    if (!q.action.empty()) w += " AND action = ?";
+    if (!q.actor.empty()) w += " AND actor = ?";
+    return w;
+}
+int bindAudit(Stmt &s, const AuditQuery &q) {
+    int i = 1;
+    if (!q.action.empty()) s.bind(i++, q.action);
+    if (!q.actor.empty()) s.bind(i++, q.actor);
+    return i;
+}
+}  // namespace
+
+std::vector<AuditEntry> SqliteMetadataStore::listAudit(const AuditQuery &q) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, ("SELECT id, at, actor, action, target, ip, detail FROM audit_log" + auditWhere(q) +
+                 " ORDER BY id DESC LIMIT ? OFFSET ?")
+                    .c_str());
+    int i = bindAudit(s, q);
+    s.bind(i, std::int64_t{q.limit}).bind(i + 1, std::int64_t{q.offset});
+    std::vector<AuditEntry> out;
+    while (s.step()) {
+        AuditEntry e;
+        e.id = s.int64(0);
+        e.at = s.int64(1);
+        e.actor = s.text(2);
+        e.action = s.text(3);
+        e.target = s.text(4);
+        e.ip = s.text(5);
+        e.detail = s.text(6);
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+std::int64_t SqliteMetadataStore::countAudit(const AuditQuery &q) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, ("SELECT COUNT(*) FROM audit_log" + auditWhere(q)).c_str());
+    bindAudit(s, q);
+    s.step();
+    return s.int64(0);
+}
+
+std::int64_t SqliteMetadataStore::pruneAudit(std::int64_t before) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "DELETE FROM audit_log WHERE at < ?");
+    s.bind(1, before);
+    s.step();
+    return sqlite3_changes(db_);
 }
 
 }  // namespace imagepp::metadata

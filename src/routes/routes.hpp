@@ -15,6 +15,12 @@ express::Router delivery(const Services &services);  // /img/<id> and /img/<tran
 // versionUrl = .../img/v<version>/<id>                  (this exact version, cached forever)
 express::Json imageJson(const metadata::ImageRecord &r, const express::Req &req);
 std::string baseUrl(const express::Req &req);
+
+// apps, signing, audit (security.routes.cc), mounted inside api()
+void securityRoutes(express::Router &r, const Services &services);
+// one audit log line for this request's caller
+void audit(const Services &s, const express::Req &req, const std::string &action, const std::string &target,
+           const std::string &detail = "");
 // cache statistics for /api/v1/cache/stats and /health
 express::Json cacheJson(const cache::CacheStats &s);
 

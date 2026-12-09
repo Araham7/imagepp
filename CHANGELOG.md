@@ -7,8 +7,33 @@ All notable changes to imagepp are listed here. The format follows
 ## [Unreleased]
 
 ### Planned
-- Stage 4: per-app API keys with permissions, signed uploads and URLs, private and expiring links,
-  EXIF stripping of originals, audit log.
+- Stage 5: tags, folders (move), custom metadata, search, upload presets, named and eager transforms.
+
+## [0.7.0] - 2026-12-09 — Stage 4: security
+
+### Added
+- **Apps**: `POST/GET/PATCH/DELETE /api/v1/apps`, `POST /api/v1/apps/:id/rotate`, `GET /api/v1/apps/me`.
+  Keys `appId:secret` via Bearer, Basic or `X-API-Key`; permissions `upload`, `read`, `write`, `admin`
+  on every route (401 without a key, 403 without the permission). Secrets are derived from
+  `MASTER_SECRET` and never stored. App creation returns an `IMAGEPP_URL` connection string.
+- **Signed URLs**: `/img/s--<appId>[.<expires>].<mac>--/...`, `POST /api/v1/sign/url`.
+  `SIGNED_DELIVERY=off|transforms|all`. Expiring links are never cached past their expiry.
+- **Private images**: `access=private` on upload or `POST /api/v1/images/:id/access`; served only
+  through signed URLs with `Cache-Control: private`.
+- **Signed uploads**: `POST /api/v1/sign/upload` → fields a browser posts straight to `/api/v1/upload`
+  (`UPLOAD_SIGNATURE_TTL`). Uploads may choose their `id`.
+- **Metadata stripping** (`STRIP_METADATA=true`): GPS, camera details, XMP, IPTC, comments and data
+  after the image end are removed from originals on upload and replace, losslessly; ICC profile and
+  orientation are kept. Unparseable files are re-encoded instead.
+- **Audit log**: every change through `/api/v1` with actor, action, target, IP;
+  `GET /api/v1/audit` (`AUDIT_LOG`, `AUDIT_RETENTION_DAYS`).
+- `/health` shows the security settings.
+- Tests: auth/signing/audit (68 checks), metadata stripping incl. truncated and corrupted files (50).
+
+### Changed
+- The single `API_KEY` is now the root key; app keys sit next to it.
+- `DELETE /api/v1/cache` and `DELETE /api/v1/trash` need the `admin` permission.
+- Needs vipspp 0.1.1 (outputs no longer leak PNG comments / XMP).
 
 ## [0.6.0] - 2026-12-09 — Stage 3.5: trash, versions, rename
 

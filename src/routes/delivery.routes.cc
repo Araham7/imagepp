@@ -3,6 +3,12 @@
      GET /img/<id>                            the current original, byte for byte
      GET /img/w_200,h_200,c_fill,f_webp/<id>  transformed on the fly with vipspp (see image/transform.hpp)
      GET /img/v3/<id>   GET /img/v3/w_200/<id>  one exact version (Stage 3.5)
+     GET /img/s--<appId>[.<expires>].<mac>--/...  signed URL (Stage 4, security/signing.hpp)
+
+   Stage 4: SIGNED_DELIVERY=transforms makes every transformation need a signature (nobody can make
+   the server render sizes you didn't hand out), =all makes every image need one. Images uploaded
+   with access=private always do. Private images are sent "Cache-Control: private" (no CDN), and a
+   signed link with an expiry is never cached past it.
 
    Since Stage 3.5 an image can be replaced (new version), so:
      /img/v<n>/...  never changes: Cache-Control immutable, one year (use versionUrl from the API)
@@ -28,6 +34,7 @@
 #include "image/transform.hpp"
 #include "routes/ids.hpp"
 #include "routes/routes.hpp"
+#include "security/signing.hpp"
 
 namespace imagepp::routes {
 
@@ -111,16 +118,36 @@ std::string render(const std::string &original, const image::Transform &t, vipsp
 
 // Caching headers go on successful image responses only: an error (404 / 503 ...) must never be
 // cached, nor carry an image Content-Type.
+// how the request was let in (Stage 4)
+struct Access {
+    bool isSigned = false;
+    std::int64_t expires = 0;  // signed URL valid until (0 = forever)
+};
+
 struct Caching {
     std::string etag;
-    bool pinned = false;  // URL names a version: the bytes can never change
-    int maxAge = 300;     // for "latest" URLs
+    bool pinned = false;        // URL names a version: the bytes can never change
+    int maxAge = 300;           // for "latest" URLs
+    bool privateImage = false;  // only the viewer's browser may keep it, never a shared cache / CDN
+    std::int64_t expires = 0;   // signed link end: nobody may keep it longer
 };
 
 void cacheHeaders(express::Res &res, const Caching &c) {
     res.set("ETag", c.etag);
-    res.set("Cache-Control", c.pinned ? std::string("public, max-age=31536000, immutable")
-                                      : "public, max-age=" + std::to_string(c.maxAge));
+    std::int64_t age = c.pinned ? 31536000 : c.maxAge;
+    if (c.expires) {
+        auto left = c.expires - std::chrono::duration_cast<std::chrono::seconds>(
+                                    std::chrono::system_clock::now().time_since_epoch()).count();
+        age = std::max<std::int64_t>(0, std::min<std::int64_t>(age, left));
+    }
+    std::string cc = std::string(c.privateImage ? "private" : "public") + ", max-age=" + std::to_string(age);
+    if (c.pinned && !c.expires && !c.privateImage) cc += ", immutable";
+    res.set("Cache-Control", cc);
+}
+
+void checkPrivate(const metadata::ImageRecord &r, const Access &a) {
+    if (r.access == "private" && !a.isSigned)
+        throw express::HttpError(401, "Private image: open it through a signed URL (POST /api/v1/sign/url)");
 }
 
 void notModified(express::Res &res, const Caching &c) {
@@ -146,10 +173,12 @@ struct Ctx {
     int maxDim = 2500;
     int maxAge = 300;
     std::chrono::milliseconds queueTimeout{2000};
+    std::shared_ptr<security::Authenticator> auth;
+    std::string signedDelivery = "off";
 };
 
 express::Task<> serveOriginal(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::string id,
-                              std::optional<int> version) {
+                              std::optional<int> version, Access access) {
     if (!isImageId(id)) throw express::HttpError(404, "Image not found");
     auto svc = ctx->images;
     auto store = ctx->store;
@@ -160,7 +189,9 @@ express::Task<> serveOriginal(std::shared_ptr<Ctx> ctx, express::Req req, expres
     });
     if (!found) throw express::HttpError(404, version ? "Image version not found" : "Image not found");
 
-    Caching caching{"\"" + versionTag(found->rec) + "\"", version.has_value(), ctx->maxAge};
+    checkPrivate(found->rec, access);
+    Caching caching{"\"" + versionTag(found->rec) + "\"", version.has_value(), ctx->maxAge,
+                    found->rec.access == "private", access.expires};
     if (req.header("if-none-match") == caching.etag) {
         notModified(res, caching);
         co_return;
@@ -178,7 +209,7 @@ express::Task<> serveOriginal(std::shared_ptr<Ctx> ctx, express::Req req, expres
 }
 
 express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::string id,
-                                 std::string transforms, std::optional<int> version) {
+                                 std::string transforms, std::optional<int> version, Access access) {
     if (!isImageId(id)) throw express::HttpError(404, "Image not found");
     int maxDim = ctx->maxDim;
     image::Transform t;
@@ -193,6 +224,7 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
     auto cache = ctx->cache;
     auto rec = co_await express::offload([svc, id, version] { return svc->resolve(id, version); });
     if (!rec) throw express::HttpError(404, version ? "Image version not found" : "Image not found");
+    checkPrivate(*rec, access);
 
     std::string format = t.format.empty() ? (rec->format == "png" || rec->format == "webp" ? rec->format : "jpeg")
                          : t.format == "auto" ? pickAutoFormat(req.header("accept"), rec->format)
@@ -204,7 +236,8 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
 
     // the version is part of the fingerprint: v2 and v3 of one id never share a cached result
     std::string fp = cache::TransformCache::fingerprint(t.canonical() + "|v" + std::to_string(rec->version), format);
-    Caching caching{"\"" + versionTag(*rec) + "-" + fp.substr(0, 16) + "\"", version.has_value(), ctx->maxAge};
+    Caching caching{"\"" + versionTag(*rec) + "-" + fp.substr(0, 16) + "\"", version.has_value(), ctx->maxAge,
+                    rec->access == "private", access.expires};
     std::string mime = vipspp::mimeType(*outFormat);
     if (req.header("if-none-match") == caching.etag) {
         notModified(res, caching);
@@ -273,6 +306,42 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
     }
 }
 
+// one /img request, split into its path segments
+express::Task<> dispatch(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::vector<std::string> segs) {
+    Access access;
+    if (security::looksLikeUrlToken(segs.front())) {
+        auto token = security::parseUrlToken(segs.front());
+        if (!token) throw express::HttpError(401, "Invalid signature");
+        segs.erase(segs.begin());
+        if (segs.empty()) throw express::HttpError(404, "Not found");
+        std::string rest;
+        for (const auto &s : segs) rest += (rest.empty() ? "" : "/") + s;
+        auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        auto auth = ctx->auth;
+        auto t = *token;
+        auto check = co_await express::offload([auth, t, rest, now] { return auth->verifyUrl(t, rest, now); });
+        if (check == security::UrlCheck::Expired) throw express::HttpError(401, "This link has expired");
+        if (check != security::UrlCheck::Ok) throw express::HttpError(401, "Invalid signature");
+        access = Access{true, token->expires};
+    }
+    std::optional<int> version;
+    if (segs.size() >= 2) {
+        version = parseVersionToken(segs.front());
+        if (version) segs.erase(segs.begin());
+    }
+    if (segs.size() > 2 || (version && segs.empty())) throw express::HttpError(404, "Not found");
+    std::string transforms = segs.size() == 2 ? segs[0] : "";
+    std::string id = segs.back();
+
+    if (!access.isSigned && (ctx->signedDelivery == "all" || (ctx->signedDelivery == "transforms" && !transforms.empty())))
+        throw express::HttpError(401, ctx->signedDelivery == "all" ? "This server serves signed URLs only"
+                                                                   : "Transformations need a signed URL on this server");
+    if (transforms.empty())
+        co_await serveOriginal(ctx, req, res, id, version, access);
+    else
+        co_await serveTransformed(ctx, req, res, id, transforms, version, access);
+}
+
 }  // namespace
 
 express::Router delivery(const Services &services) {
@@ -286,28 +355,21 @@ express::Router delivery(const Services &services) {
     ctx->maxDim = c.maxTransformDimension;
     ctx->maxAge = c.deliveryMaxAge;
     ctx->queueTimeout = std::chrono::milliseconds(c.transformQueueTimeoutMs);
+    ctx->auth = services.auth;
+    ctx->signedDelivery = c.signedDelivery;
     express::Router r;
 
-    // /img/<id>
-    r.get("/:id", [ctx](express::Req req, express::Res res) -> express::Task<> {
-        co_await serveOriginal(ctx, req, res, req.param("id"), std::nullopt);
-    });
-
-    // /img/v3/<id>  or  /img/w_200,f_webp/<id>
-    r.get("/:first/:id", [ctx](express::Req req, express::Res res) -> express::Task<> {
-        std::string first = req.param("first");
-        if (auto v = parseVersionToken(first))
-            co_await serveOriginal(ctx, req, res, req.param("id"), v);
-        else
-            co_await serveTransformed(ctx, req, res, req.param("id"), first, std::nullopt);
-    });
-
-    // /img/v3/w_200,f_webp/<id>
-    r.get("/:version/:transforms/:id", [ctx](express::Req req, express::Res res) -> express::Task<> {
-        auto v = parseVersionToken(req.param("version"));
-        if (!v) throw express::HttpError(404, "Not found: expected /img/v<number>/<transformations>/<id>");
-        co_await serveTransformed(ctx, req, res, req.param("id"), req.param("transforms"), v);
-    });
+    // /img/[s--signature--/][v<n>/][transformation/]<id>: 1 to 4 path segments
+    for (const char *path : {"/:a", "/:a/:b", "/:a/:b/:c", "/:a/:b/:c/:d"}) {
+        r.get(path, [ctx](express::Req req, express::Res res) -> express::Task<> {
+            std::vector<std::string> segs;
+            for (const char *k : {"a", "b", "c", "d"}) {
+                std::string v = req.param(k);
+                if (!v.empty()) segs.push_back(v);
+            }
+            co_await dispatch(ctx, req, res, std::move(segs));
+        });
+    }
 
     return r;
 }

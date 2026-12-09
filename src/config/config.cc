@@ -45,6 +45,12 @@ const Config &load(const std::string &envFile) {
     c.apiKey = env::get("API_KEY");
     c.apiRateLimit = static_cast<int>(env::getInt("API_RATE_LIMIT", 600));
     c.uploadRateLimit = static_cast<int>(env::getInt("UPLOAD_RATE_LIMIT", 60));
+    c.masterSecret = env::get("MASTER_SECRET");
+    c.signedDelivery = env::get("SIGNED_DELIVERY", "off");
+    c.uploadSignatureTtl = static_cast<int>(env::getInt("UPLOAD_SIGNATURE_TTL", 3600));
+    c.stripMetadata = env::getBool("STRIP_METADATA", true);
+    c.auditLog = env::getBool("AUDIT_LOG", true);
+    c.auditRetentionDays = static_cast<int>(env::getInt("AUDIT_RETENTION_DAYS", 90));
     c.publicUrl = env::get("PUBLIC_URL");
     while (!c.publicUrl.empty() && c.publicUrl.back() == '/') c.publicUrl.pop_back();
 
@@ -85,6 +91,22 @@ const Config &load(const std::string &envFile) {
                                  "(generate one with: openssl rand -hex 32)");
     if (!c.apiKey.empty() && c.apiKey.size() < 16)
         throw std::runtime_error("API_KEY is too short: use at least 16 characters (openssl rand -hex 32)");
+
+    if (c.apiKey.find(':') != std::string::npos)
+        throw std::runtime_error("API_KEY must not contain ':' (that separates appId:secret)");
+    if (c.signedDelivery != "off" && c.signedDelivery != "transforms" && c.signedDelivery != "all")
+        throw std::runtime_error("SIGNED_DELIVERY must be off, transforms or all");
+    if (!c.masterSecret.empty() && c.masterSecret.size() < 32)
+        throw std::runtime_error("MASTER_SECRET is too short: use at least 32 characters (openssl rand -hex 32)");
+    if (c.isProduction() && !c.masterSecret.empty() && c.masterSecret.rfind("change-me", 0) == 0)
+        throw std::runtime_error("MASTER_SECRET still has the example value: generate one with openssl rand -hex 32");
+    if (c.signedDelivery != "off" && c.masterSecret.empty())
+        throw std::runtime_error("SIGNED_DELIVERY=" + c.signedDelivery + " needs MASTER_SECRET (signatures use app secrets)");
+    if (!c.masterSecret.empty() && c.masterSecret == c.apiKey)
+        throw std::runtime_error("MASTER_SECRET and API_KEY must be different values");
+    if (c.uploadSignatureTtl < 10 || c.uploadSignatureTtl > 86400)
+        throw std::runtime_error("UPLOAD_SIGNATURE_TTL must be 10..86400 (seconds)");
+    if (c.auditRetentionDays < 0) throw std::runtime_error("AUDIT_RETENTION_DAYS must be 0 or more");
 
     gConfig = c;
     gLoaded = true;
