@@ -7,7 +7,24 @@ All notable changes to imagepp are listed here. The format follows
 ## [Unreleased]
 
 ### Planned
-- Stage 2: URL transforms (`/img/w_200,h_200,c_fill,f_webp/<id>`) on libvips, via the separate `vipspp` package.
+- Stage 3: disk cache for transformed images.
+
+## [0.4.0] - 2026-12-09 — Stage 2: on-the-fly transforms
+
+### Added
+- `GET /img/<transformation>/<id>` with Cloudinary-style parameters: `w_`, `h_`, `c_scale|fill|fit|thumb`,
+  `f_jpg|png|webp|avif|auto`, `q_<1..100>|q_auto`, powered by the new
+  [vipspp](https://github.com/Araham7/vipspp) package (libvips).
+- `f_auto` picks AVIF / WebP from the `Accept` header (`Vary: Accept`).
+- Transformed images: EXIF orientation applied, metadata (incl. GPS) removed.
+- Strict parsing (400 for unknown / repeated / out-of-range parameters), `MAX_TRANSFORM_DIMENSION`
+  for requested and resulting sizes, `TRANSFORM_CONCURRENCY` cap (503 + `Retry-After`).
+- Immutable caching with an ETag that ignores parameter order; 304 support.
+- `/health` reports the libvips version and AVIF support; startup log too.
+- Tests for transformation parsing.
+
+### Fixed
+- Deliberate HTTP errors with status ≥ 500 (like 503) keep their headers and are no longer logged as crashes.
 
 ## [0.3.0] - 2026-12-09 — Stage 1.5: admin API key
 
@@ -47,6 +64,7 @@ All notable changes to imagepp are listed here. The format follows
 - `GET /` and `GET /health` (503 when storage is not writable).
 - Storage tests.
 
-[Unreleased]: https://github.com/Araham7/imagepp/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Araham7/imagepp/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Araham7/imagepp/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Araham7/imagepp/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Araham7/imagepp/releases/tag/v0.2.0

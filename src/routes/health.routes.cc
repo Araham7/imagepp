@@ -1,3 +1,5 @@
+#include <vipspp/vipspp.hpp>
+
 #include <chrono>
 
 #include "routes/routes.hpp"
@@ -41,7 +43,9 @@ express::Router health(const Services &services) {
         res.status(ok ? 200 : 503)
             .json(express::obj("status", ok ? "ok" : "degraded", "version", IMAGEPP_VERSION, "uptime",
                                static_cast<int64_t>(up), "storage", part(store->driver(), storageError), "metadata",
-                               part(meta->driver(), dbError)));
+                               part(meta->driver(), dbError), "transform",
+                               express::obj("engine", "libvips " + vipspp::libvipsVersion(), "avif",
+                                            vipspp::supports(vipspp::Format::Avif))));
     });
 
     return r;

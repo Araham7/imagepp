@@ -15,15 +15,19 @@ open a public issue. Contact the maintainer privately through the email on the G
 
 ## Development setup
 
-You need a C++20 compiler (GCC 13+ or Clang 16+), CMake 3.16+, Drogon, SQLite and
-[Express++](https://github.com/Araham7/expresspp). On Ubuntu 24.04:
+You need a C++20 compiler (GCC 13+ or Clang 16+), CMake 3.16+, Drogon, SQLite, libvips,
+[Express++](https://github.com/Araham7/expresspp) and [vipspp](https://github.com/Araham7/vipspp).
+On Ubuntu 24.04:
 
 ```bash
 sudo apt install build-essential cmake pkg-config libdrogon-dev libtrantor-dev libjsoncpp-dev \
   uuid-dev zlib1g-dev libbrotli-dev libc-ares-dev libssl-dev libsodium-dev libcrypt-dev \
-  libhiredis-dev libsqlite3-dev libpq-dev libmariadb-dev libyaml-cpp-dev
+  libhiredis-dev libsqlite3-dev libpq-dev libmariadb-dev libyaml-cpp-dev libvips-dev libheif-plugin-aomenc
 git clone https://github.com/Araham7/expresspp && cd expresspp
 cmake -S . -B build -DEXPRESSPP_BUILD_TESTS=OFF -DEXPRESSPP_BUILD_EXAMPLES=OFF
+cmake --build build -j && sudo cmake --install build && cd ..
+git clone https://github.com/Araham7/vipspp && cd vipspp
+cmake -S . -B build -DVIPSPP_BUILD_TESTS=OFF -DVIPSPP_BUILD_EXAMPLES=OFF
 cmake --build build -j && sudo cmake --install build && cd ..
 
 git clone https://github.com/Araham7/imagepp && cd imagepp

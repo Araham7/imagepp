@@ -8,7 +8,7 @@ namespace imagepp::routes {
 
 express::Router health(const Services &services);    // GET /  and  GET /health
 express::Router api(const Services &services);       // /api/v1: upload, list, info, delete
-express::Router delivery(const Services &services);  // /img/<id>: serve images
+express::Router delivery(const Services &services);  // /img/<id> and /img/<transforms>/<id>
 
 // {"id", "url", "format", "width", ...} for API responses; url = PUBLIC_URL (or this request's host) + /img/<id>
 express::Json imageJson(const metadata::ImageRecord &r, const express::Req &req);

@@ -18,7 +18,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config \
             libdrogon-dev libtrantor-dev libjsoncpp-dev uuid-dev zlib1g-dev libbrotli-dev libc-ares-dev \
             libssl-dev libsodium-dev libcrypt-dev libhiredis-dev libsqlite3-dev libpq-dev libmariadb-dev \
-            libyaml-cpp-dev
+            libyaml-cpp-dev libvips-dev libvips-tools libheif-plugin-aomenc
 
       - name: Install Express++
         run: |
@@ -27,6 +27,14 @@ jobs:
             -DEXPRESSPP_BUILD_TESTS=OFF -DEXPRESSPP_BUILD_EXAMPLES=OFF
           cmake --build /tmp/expresspp/build -j"$(nproc)"
           sudo cmake --install /tmp/expresspp/build
+
+      - name: Install vipspp
+        run: |
+          git clone --depth 1 https://github.com/Araham7/vipspp /tmp/vipspp
+          cmake -S /tmp/vipspp -B /tmp/vipspp/build -DCMAKE_BUILD_TYPE=Release \
+            -DVIPSPP_BUILD_TESTS=OFF -DVIPSPP_BUILD_EXAMPLES=OFF
+          cmake --build /tmp/vipspp/build -j"$(nproc)"
+          sudo cmake --install /tmp/vipspp/build
 
       - name: Build
         run: |
@@ -46,4 +54,10 @@ jobs:
           ID=$(curl -fs -H "Authorization: Bearer $API_KEY" -F file=@tests/fixtures/photo.png localhost:4000/api/v1/upload | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
           curl -fs -o /tmp/got.png localhost:4000/img/$ID
           cmp /tmp/got.png tests/fixtures/photo.png
+          # transform: 32x32 WebP
+          curl -fs -o /tmp/t.webp localhost:4000/img/w_32,h_32,c_fill,f_webp/$ID
+          vipsheader /tmp/t.webp | grep -q "32x32"
+          head -c 12 /tmp/t.webp | tail -c 4 | grep -q WEBP
+          # bad transformation: 400
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:4000/img/w_99999/$ID)" = 400
           kill %1
