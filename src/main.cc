@@ -1,6 +1,7 @@
 /* imagepp entry point (like server.js): load config, open storage, start listening.
      ./build/imagepp              or   nodemonpp   (rebuild + restart on every save)                 */
 #include <drogon/HttpAppFramework.h>
+#include <vipspp/vipspp.hpp>
 
 #include <cstdio>
 #include <exception>
@@ -20,6 +21,9 @@ int main() {
         services.metadata = imagepp::metadata::make(c);
         std::printf("📇 Metadata: %s (%s)\n", services.metadata->driver().c_str(), c.dbPath.c_str());
 
+        std::printf("🎨 Transforms: vipspp %s on libvips %s (AVIF %s), up to %d at once\n", VIPSPP_VERSION,
+                    vipspp::libvipsVersion().c_str(), vipspp::supports(vipspp::Format::Avif) ? "yes" : "no",
+                    c.transformConcurrency);
         if (c.apiKey.empty())
             std::printf("⚠️  API_KEY is not set: /api/v1 is OPEN to anyone who can reach this server (development only)\n");
         else

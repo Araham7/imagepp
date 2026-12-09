@@ -18,8 +18,9 @@ void notFound(express::Req req, express::Res res) {
 }
 
 void errorHandler(express::Error err, express::Req req, express::Res res, express::Next next) {
-    // client mistakes and mapped errors: let Express++ / onError answer
-    if (err.status() < 500 || err.is<storage::InvalidKeyError>()) {
+    // deliberate HTTP errors (incl. 503 "busy" with Retry-After) and mapped errors: let Express++ / onError
+    // answer them with their status, message and headers. Only unexpected exceptions are logged here.
+    if (err.is<express::HttpError>() || err.is<storage::InvalidKeyError>()) {
         next(err.ptr());
         return;
     }

@@ -1,7 +1,7 @@
 #pragma once
 /* notFound: last middleware, 404 JSON for unknown routes.
-   errorHandler: logs server errors and hides their details in production. 4xx errors keep
-   Express++'s normal JSON body ({"error": "..."}).
+   errorHandler: logs unexpected exceptions and hides their details in production. Thrown
+   express::HttpError (any status) keeps Express++'s normal JSON body and headers.
    registerErrorMappings: imagepp's own exceptions -> HTTP status (InvalidKeyError -> 400).            */
 #include <express/express.hpp>
 

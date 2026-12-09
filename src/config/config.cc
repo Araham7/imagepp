@@ -3,7 +3,9 @@
 #include <express/body.hpp>
 #include <express/env.hpp>
 
+#include <algorithm>
 #include <stdexcept>
+#include <thread>
 
 namespace imagepp::config {
 
@@ -29,6 +31,9 @@ const Config &load(const std::string &envFile) {
     c.dbPath = env::get("DB_PATH", "./data/imagepp.db");
     c.maxUploadSize = env::get("MAX_UPLOAD_SIZE", "5mb");
     c.maxDimension = static_cast<int>(env::getInt("MAX_DIMENSION", 8000));
+    c.maxTransformDimension = static_cast<int>(env::getInt("MAX_TRANSFORM_DIMENSION", 2500));
+    c.transformConcurrency = static_cast<int>(env::getInt("TRANSFORM_CONCURRENCY", 0));
+    if (c.transformConcurrency == 0) c.transformConcurrency = static_cast<int>(std::max(2u, std::thread::hardware_concurrency()));
     c.apiKey = env::get("API_KEY");
     c.apiRateLimit = static_cast<int>(env::getInt("API_RATE_LIMIT", 600));
     c.uploadRateLimit = static_cast<int>(env::getInt("UPLOAD_RATE_LIMIT", 60));
@@ -46,6 +51,9 @@ const Config &load(const std::string &envFile) {
         throw std::runtime_error("MAX_UPLOAD_SIZE must be a size like 5mb or 500kb");
     }
     if (c.maxDimension < 16 || c.maxDimension > 65535) throw std::runtime_error("MAX_DIMENSION must be 16..65535");
+    if (c.maxTransformDimension < 16 || c.maxTransformDimension > 16383)
+        throw std::runtime_error("MAX_TRANSFORM_DIMENSION must be 16..16383");
+    if (c.transformConcurrency < 1) throw std::runtime_error("TRANSFORM_CONCURRENCY must be at least 1 (or 0 = CPU cores)");
     if (c.apiRateLimit < 1 || c.uploadRateLimit < 1)
         throw std::runtime_error("API_RATE_LIMIT and UPLOAD_RATE_LIMIT must be at least 1");
 
