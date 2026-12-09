@@ -1,0 +1,198 @@
+#include "image/render.hpp"
+
+#include <express/crypto.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+
+#include "image/faces.hpp"
+
+namespace imagepp::image {
+
+namespace {
+
+vipspp::Color hexColor(const std::string &hex, vipspp::Color fallback) {
+    if (hex.empty()) return fallback;
+    auto c = vipspp::parseColor(hex);
+    return c ? *c : fallback;
+}
+
+std::optional<vipspp::Position> positionOf(Gravity g) {
+    switch (g) {
+        case Gravity::North: return vipspp::Position::North;
+        case Gravity::NorthEast: return vipspp::Position::NorthEast;
+        case Gravity::East: return vipspp::Position::East;
+        case Gravity::SouthEast: return vipspp::Position::SouthEast;
+        case Gravity::South: return vipspp::Position::South;
+        case Gravity::SouthWest: return vipspp::Position::SouthWest;
+        case Gravity::West: return vipspp::Position::West;
+        case Gravity::NorthWest: return vipspp::Position::NorthWest;
+        case Gravity::Auto: return vipspp::Position::Attention;
+        case Gravity::Center: return vipspp::Position::Centre;
+        default: return std::nullopt;
+    }
+}
+
+void finish(vipspp::Image &img, const Transform &t, vipspp::Format format, int maxDim) {
+    if (t.effect == "grayscale") img.grayscale();
+    else if (t.effect == "blur") img.blur(std::clamp(t.effectStrength / 20.0, 0.3, 100.0));
+    if (t.radius) img.round(t.radius < 0 ? vipspp::RoundMax : t.radius);
+    if (t.borderWidth) img.border(t.borderWidth, hexColor(t.borderColor, {0, 0, 0, 255}));
+    img.background(hexColor(t.background, {255, 255, 255, 255}));
+    // w_ alone on a very tall image (or h_ on a very wide one) can still blow up
+    if (img.width() > maxDim || img.height() > maxDim)
+        throw RenderLimitError("Result would be " + std::to_string(img.width()) + "x" + std::to_string(img.height()) +
+                               "; the limit is " + std::to_string(maxDim) + " per side");
+    img.toFormat(format, t.quality);
+}
+
+}  // namespace
+
+std::string render(std::string_view original, const Transform &t, vipspp::Format format, int maxDim, RenderStats *stats) {
+    auto img = vipspp::Image::load(original);
+
+    // faces, when asked for and a detector exists
+    std::vector<Face> faces;
+    bool wantFaces = t.gravity == Gravity::Face || t.gravity == Gravity::Faces;
+    if (wantFaces && FaceDetector::instance().available()) {
+        faces = FaceDetector::instance().detect(original);
+        if (stats) {
+            stats->faceDetection = true;
+            stats->facesFound = static_cast<int>(faces.size());
+        }
+    }
+    std::optional<Face> target;
+    if (!faces.empty()) target = t.gravity == Gravity::Face ? faces.front() : unionOf(faces);
+
+    auto info = vipspp::metadata(original);  // header only: keeps shrink-on-load for the resize
+    int W = info.width, H = info.height;     // as displayed
+    vipspp::ResizeOptions o;
+    if (target) o.focus = vipspp::Focus{target->cx(), target->cy()};
+    else if (wantFaces) o.position = vipspp::Position::Attention;  // no detector / no face: smart crop
+    else if (auto p = positionOf(t.gravity)) o.position = *p;
+    else if (t.crop == Crop::Thumb) o.position = vipspp::Position::Attention;
+
+    if (t.crop == Crop::Cut) {
+        // a w x h piece of the original, around the gravity point
+        double fx = 0.5, fy = 0.5;
+        if (o.focus) {
+            fx = o.focus->x;
+            fy = o.focus->y;
+        } else {
+            switch (t.gravity) {
+                case Gravity::North: fy = 0; break;
+                case Gravity::South: fy = 1; break;
+                case Gravity::East: fx = 1; break;
+                case Gravity::West: fx = 0; break;
+                case Gravity::NorthEast: fx = 1, fy = 0; break;
+                case Gravity::NorthWest: fx = 0, fy = 0; break;
+                case Gravity::SouthEast: fx = 1, fy = 1; break;
+                case Gravity::SouthWest: fx = 0, fy = 1; break;
+                default: break;
+            }
+        }
+        int cw = std::min(t.width, W), ch = std::min(t.height, H);
+        int left = std::clamp(int(std::lround(fx * W - cw / 2.0)), 0, W - cw);
+        int top = std::clamp(int(std::lround(fy * H - ch / 2.0)), 0, H - ch);
+        img.crop(left, top, cw, ch);
+    } else if (t.resizes()) {
+        int w = t.width, h = t.height;
+        if (t.crop == Crop::Thumb && target) {
+            // zoom in: a piece around the face(s) with the result's aspect ratio, then scale it
+            double aspect = (w && h) ? double(w) / h : 1.0;
+            if (!w) w = h;
+            if (!h) h = w;
+            double fw = target->w * W, fh = target->h * H;
+            double regionH = std::max(fh * 1.6, fw * 1.6 / aspect);  // the face fills ~60% of the result
+            double regionW = regionH * aspect;
+            if (regionW > W) regionW = W, regionH = regionW / aspect;
+            if (regionH > H) regionH = H, regionW = regionH * aspect;
+            int rw = std::max(1, int(regionW)), rh = std::max(1, int(regionH));
+            int left = std::clamp(int(std::lround(target->cx() * W - rw / 2.0)), 0, W - rw);
+            int top = std::clamp(int(std::lround(target->cy() * H - rh / 2.0)), 0, H - rh);
+            img.crop(left, top, rw, rh);
+            img.resize(w, h, vipspp::ResizeOptions{.fit = vipspp::Fit::Cover});
+        } else {
+            switch (t.crop) {
+                case Crop::Fill:
+                case Crop::Thumb: o.fit = vipspp::Fit::Cover; break;
+                case Crop::Fit: o.fit = vipspp::Fit::Inside; break;
+                case Crop::Pad:
+                    o.fit = vipspp::Fit::Contain;
+                    o.background = hexColor(t.background, {255, 255, 255, 255});
+                    break;
+                default: o.fit = vipspp::Fit::Fill;
+            }
+            if ((o.fit == vipspp::Fit::Contain) && (!w || !h)) o.fit = vipspp::Fit::Inside;
+            img.resize(w, h, o);
+        }
+    }
+    finish(img, t, format, maxDim);
+    return img.toBuffer();
+}
+
+std::string initialsOf(const std::string &name) {
+    // words split on spaces / '_' / '-' / '.'; first code point of the first and the last word
+    std::vector<std::string> firsts;
+    std::size_t i = 0;
+    while (i < name.size()) {
+        while (i < name.size() && (name[i] == ' ' || name[i] == '_' || name[i] == '-' || name[i] == '.' || name[i] == '+')) i++;
+        if (i >= name.size()) break;
+        unsigned char c = static_cast<unsigned char>(name[i]);
+        std::size_t len = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 1;
+        if (i + len > name.size()) break;
+        std::string cp = name.substr(i, len);
+        if (len == 1) cp[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(cp[0])));
+        firsts.push_back(cp);
+        while (i < name.size() && !(name[i] == ' ' || name[i] == '_' || name[i] == '-' || name[i] == '.' || name[i] == '+')) i++;
+    }
+    if (firsts.empty()) return "?";
+    return firsts.size() == 1 ? firsts[0] : firsts.front() + firsts.back();
+}
+
+vipspp::Color colorFor(const std::string &name) {
+    // material-ish colours that keep white letters readable
+    static const vipspp::Color palette[] = {
+        {229, 57, 53, 255}, {216, 27, 96, 255}, {142, 36, 170, 255}, {94, 53, 177, 255},  {57, 73, 171, 255},
+        {30, 136, 229, 255}, {0, 137, 123, 255}, {67, 160, 71, 255}, {124, 179, 66, 255}, {244, 81, 30, 255},
+        {109, 76, 65, 255}, {84, 110, 122, 255}};
+    std::uint32_t h = 2166136261u;  // FNV-1a of the lower-cased name
+    for (unsigned char c : name) h = (h ^ static_cast<unsigned char>(std::tolower(c))) * 16777619u;
+    return palette[h % (sizeof palette / sizeof palette[0])];
+}
+
+std::string renderInitials(const std::string &name, const Transform &t, vipspp::Format format, int maxDim) {
+    int size = std::max(t.width, t.height);
+    if (!size) size = 128;
+    if (size < 16) size = 16;
+    if (size > maxDim) throw RenderLimitError("initials size is over " + std::to_string(maxDim));
+    auto img = vipspp::Image::initials(initialsOf(name), size, hexColor(t.background, colorFor(name)),
+                                       hexColor(t.color, {255, 255, 255, 255}));
+    Transform look = t;
+    look.background.clear();  // already the square's colour; JPEG corners stay white
+    finish(img, look, format, maxDim);
+    return img.toBuffer();
+}
+
+std::string pickAutoFormat(const std::string &accept, const std::string &original) {
+    if (accept.find("image/avif") != std::string::npos && vipspp::supports(vipspp::Format::Avif)) return "avif";
+    if (accept.find("image/webp") != std::string::npos) return "webp";
+    return original == "png" || original == "webp" || original == "jpeg" ? original : "jpeg";
+}
+
+std::string defaultFormatOf(const std::string &original) {
+    return original == "png" || original == "webp" ? original : "jpeg";
+}
+
+std::string placeholderDataUri(std::string_view original) {
+    auto out = vipspp::Image::load(original)
+                   .resize(16, 16, vipspp::ResizeOptions{.fit = vipspp::Fit::Inside})
+                   .blur(0.6)
+                   .webp({.quality = 30})
+                   .toBuffer();
+    return "data:image/webp;base64," + express::crypto::Buffer::from(out, "binary").toString("base64");
+}
+
+}  // namespace imagepp::image

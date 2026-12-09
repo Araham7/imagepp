@@ -1,0 +1,47 @@
+#pragma once
+/* render: original bytes + Transform -> result bytes (Stage 6). Blocking CPU work: call it inside
+   express::offload. Used by delivery, eager transforms and incoming (preset) transforms.
+
+   Order: crop/resize (with gravity, faces) -> effect -> rounding -> border -> encode.             */
+
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+#include <vipspp/vipspp.hpp>
+
+#include "image/transform.hpp"
+
+namespace imagepp::image {
+
+// the result would be bigger than allowed (HTTP 400)
+class RenderLimitError : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+};
+
+struct RenderStats {
+    bool faceDetection = false;  // a detector ran
+    int facesFound = 0;
+};
+
+// t must be resolved (no w_auto / dpr). Throws vipspp::Error (bad image) or RenderLimitError.
+std::string render(std::string_view original, const Transform &t, vipspp::Format format, int maxDimension,
+                   RenderStats *stats = nullptr);
+
+// /img/initials:<name>: letters + colour from the name, size from w_/h_ (default 128)
+std::string renderInitials(const std::string &name, const Transform &t, vipspp::Format format, int maxDimension);
+// "Araham Abeddin" -> "AA";  "jo" -> "J";  UTF-8 aware (first code point of first and last word)
+std::string initialsOf(const std::string &name);
+// stable colour per name (same name, same colour)
+vipspp::Color colorFor(const std::string &name);
+
+// f_auto: the best format this browser says it accepts
+std::string pickAutoFormat(const std::string &accept, const std::string &original);
+// no f_: keep PNG / WebP, everything else becomes JPEG
+std::string defaultFormatOf(const std::string &original);
+
+// tiny blurred preview as a data: URI ("data:image/webp;base64,..."), ~200-600 bytes
+std::string placeholderDataUri(std::string_view original);
+
+}  // namespace imagepp::image

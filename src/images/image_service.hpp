@@ -55,6 +55,8 @@ class ImageService {
 
     // a fresh storage key for an original: "originals/<random>.<ext>" (never reused, even after a rename)
     static std::string newOriginalKey(const std::string &ext);
+    static std::string contentHash(const std::string &bytes);    // sha256 hex
+    static std::string placeholderFor(const std::string &bytes);  // "" if it can't be made
 
     // trash (soft) or delete for good. 404 if unknown. Removing something already in the trash
     // without `permanent` is a no-op. Returns the record (with deletedAt set when it went to the trash).

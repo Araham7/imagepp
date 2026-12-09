@@ -6,10 +6,11 @@
 Self-hosted image service in C++20 — Cloudinary-style uploads and URL transforms, built on
 [Express++](https://github.com/Araham7/expresspp) (Drogon underneath).
 
-> Status: **Stage 4 — security**: app keys with permissions, signed (and expiring) URLs, signed browser
-> uploads, private images, lossless removal of GPS/camera data from uploads, and an audit log. On top of:
-> cached on-the-fly transforms (resize, crop, WebP / AVIF from the URL, powered by
-> [vipspp](https://github.com/Araham7/vipspp)), a 30-day trash and version history.
+> Status: **Stages 5 + 6 — organize and avatars**: folders, tags, searchable metadata, upload presets,
+> named and eager transformations, upload from URL, duplicate detection; face-aware crops, round
+> avatars with borders, initials avatars, retina / client-hint sizes and blurred placeholders.
+> On top of: signed URLs and app keys, GPS stripping, an audit log, a 30-day trash, version history
+> and cached on-the-fly transforms powered by [vipspp](https://github.com/Araham7/vipspp).
 >
 > 🔑 Set `API_KEY` before putting imagepp on the internet. Without it (development only) the
 > management API is open; with `NODE_ENV=production` the server refuses to start without one.
@@ -17,7 +18,8 @@ Self-hosted image service in C++20 — Cloudinary-style uploads and URL transfor
 ## Quick start
 
 ```bash
-# needs Express++ and vipspp installed (see CONTRIBUTING.md), plus libsqlite3-dev
+# needs Express++ and vipspp installed (see CONTRIBUTING.md), plus libsqlite3-dev and libcurl
+# (optional: OpenCV for g_face)
 cp .env.example .env
 echo "API_KEY=$(openssl rand -hex 32)" >> .env
 cmake -S . -B build && cmake --build build -j
@@ -30,8 +32,10 @@ curl -H "Authorization: Bearer $API_KEY" -F file=@avatar.jpg localhost:4000/api/
 ```
 
 ```json
-{"id":"6MnvYGd8DY5TxWy_","url":"http://localhost:4000/img/6MnvYGd8DY5TxWy_","format":"jpeg",
- "mime":"image/jpeg","width":400,"height":300,"bytes":2529,"originalName":"avatar.jpg","createdAt":1796751996}
+{"id":"6MnvYGd8DY5TxWy_","url":"http://localhost:4000/img/6MnvYGd8DY5TxWy_",
+ "versionUrl":"http://localhost:4000/img/v1/6MnvYGd8DY5TxWy_","version":1,"format":"jpeg",
+ "width":400,"height":300,"bytes":2529,"folder":"","tags":[],"context":{},"access":"public",
+ "placeholder":"data:image/webp;base64,UklGR…","hash":"c29433b6…", …}
 ```
 
 Open the `url` in a browser and the image shows up. Put a transformation in front of the id and you
@@ -48,29 +52,129 @@ http://localhost:4000/img/w_200,h_200,c_fill,f_auto/6MnvYGd8DY5TxWy_
 | Parameter | Meaning |
 |-----------|---------|
 | `w_<n>` / `h_<n>` | width / height in pixels, 1 … `MAX_TRANSFORM_DIMENSION`; give one and the other follows the aspect ratio |
+| `w_auto[:<n>]` | width from the browser's client hint (`Sec-CH-Width` / `Width`), rounded up to 50 px; `<n>` if none is sent |
+| `dpr_<x>` / `dpr_auto` | device pixel ratio 1.0–4.0 (multiplies `w`, `h`, `r`, `bo`); `auto` reads `Sec-CH-DPR` / `DPR` |
 | `c_scale` | (default) stretch to exactly `w` × `h` |
-| `c_fill`  | keep the aspect ratio, crop to fill `w` × `h` from the centre — **the usual choice for avatars** |
+| `c_fill`  | keep the aspect ratio, crop to fill `w` × `h` — **the usual choice for avatars** |
 | `c_fit`   | keep the aspect ratio, fit inside `w` × `h`, nothing cropped |
-| `c_thumb` | like `c_fill`, but keeps the most interesting area (smart crop) |
+| `c_thumb` | like `c_fill`, but smart: the interesting area; with `g_face` it zooms in on the face |
+| `c_pad`   | fit inside, then pad to exactly `w` × `h` with `b_` (white by default) |
+| `c_crop`  | cut a `w` × `h` piece out of the original, no scaling |
+| `g_face` · `g_faces` | crop around the biggest face / all faces (OpenCV; attention crop without it) |
+| `g_auto` · `g_center` · `g_north` … `g_south_west` | smart / centre / edge or corner gravity for `c_fill`, `c_thumb`, `c_crop` |
+| `r_<n>` / `r_max` | rounded corners / circle (transparent corners; JPEG fills them with `b_`) |
+| `bo_<n>_<color>` | border, follows `r_`: `bo_4_ff8800`, `bo_4px_solid_red` |
+| `b_<color>` | background for `c_pad` and for transparency in JPEG: `b_ffffff`, `b_rgb:f0f0f0`, `b_transparent` |
+| `e_blur[:<n>]` · `e_grayscale` | blur (1–2000, default 100) · greyscale (one `e_` per URL) |
 | `f_jpg` `f_png` `f_webp` `f_avif` | output format (default: the original's) |
 | `f_auto`  | AVIF or WebP when the browser says it accepts them, otherwise the original format |
 | `q_<n>` / `q_auto` | quality 1–100; `q_auto` = the format's default |
+| `d_<id>` | default image when the requested one doesn't exist (same transformation) |
+| `t_<name>` | a named transformation (see below); other parameters in the URL override it |
+
+Colours: 3, 4, 6 or 8 hex digits (`rgb:` prefix allowed) or `white black transparent red green blue
+yellow orange purple pink gray`.
 
 ```html
-<!-- 96x96 round-ready avatar, smallest format the browser supports -->
-<img src="https://img.example.com/img/w_96,h_96,c_fill,f_auto/6MnvYGd8DY5TxWy_" width="96" height="96">
+<!-- 96x96 round avatar centred on the face, smallest format the browser supports, sharp on retina -->
+<img src="https://img.example.com/img/w_96,h_96,c_thumb,g_face,r_max,f_auto,dpr_2.0/6MnvYGd8DY5TxWy_" width="96" height="96">
 ```
 
 Behaviour:
 
 - EXIF orientation is applied, and **metadata (camera, GPS location) is removed** from every
-  transformed image. `/img/<id>` without a transformation still serves the untouched original.
-- Results are cacheable forever (`Cache-Control: immutable`, `ETag`, 304); `f_auto` adds `Vary: Accept`.
-  Parameter order doesn't matter for the ETag.
+  transformed image (originals are cleaned on upload too, see Security).
+- `/img/<id>…` can change when the image is replaced: `max-age=DELIVERY_MAX_AGE`. Versioned URLs
+  `/img/v3/…` are `immutable`. `f_auto` adds `Vary: Accept`, `w_auto` / `dpr_auto` add `Vary` for
+  their hints (the page must send `Accept-CH: Sec-CH-Width, Sec-CH-DPR` for browsers to send them).
 - Parsing is strict: unknown or repeated parameters, `w_020`, `w_0` or values over the limit → **400**.
   A result larger than `MAX_TRANSFORM_DIMENSION` on any side (e.g. `w_2500` on a very tall image) → **400**.
 - At most `TRANSFORM_CONCURRENCY` transforms run at once. A request waits up to
   `TRANSFORM_QUEUE_TIMEOUT` ms for a free slot, then gets **503** with `Retry-After: 1`.
+
+## Avatars
+
+**Face crops.** `g_face` finds the biggest face with OpenCV's frontal-face detector (built in when
+CMake finds OpenCV; `FACE_CASCADE` picks another cascade file), `g_faces` keeps all of them.
+`c_thumb,g_face` zooms in so the face fills about 60 % of the result. No detector, or no face
+found: the attention crop (skin tones, contrast) is used instead. Detection runs only when a
+result is rendered, never for cache hits.
+
+**Initials avatars.** For users without a photo:
+
+```
+/img/initials:Ada_Lovelace                      128 px PNG, "AL" on a colour picked from the name
+/img/w_64,r_max,f_webp/initials:Ada%20Lovelace  64 px circle, WebP
+/img/w_64,b_222222,co_ffcc00/initials:Ada       own colours (b_ background, co_ letters)
+```
+
+Same name → same colour, every time. UTF-8 names work (first letter of the first and last word).
+Cached by browsers for a year.
+
+**Fallbacks.** `/img/w_96,h_96,c_fill,d_default-avatar/<user-id>` shows `default-avatar` while the
+user has no image yet (never cached as immutable, so the real one appears as soon as it exists).
+
+**Placeholders.** Every image gets a tiny blurred `placeholder` (a ~300-byte `data:` URI) in the
+API response: show it while the real image loads. Images from before 0.8.0 get one the first time
+`GET /api/v1/images/:id` asks.
+
+## Organize: folders, tags, metadata, search
+
+```bash
+curl -H "Authorization: Bearer $API_KEY" -F file=@me.jpg -F folder=users/42 -F tags=avatar,staff \
+     -F 'context=alt=Ada|userId=42' localhost:4000/api/v1/upload
+curl -X PATCH -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
+     -d '{"folder":"users/43","tags":["avatar"],"context":{"alt":"Ada L."}}' localhost:4000/api/v1/images/<id>
+curl -H "Authorization: Bearer $API_KEY" "localhost:4000/api/v1/images?folder=users&recursive=true&tag=avatar&context.userId=42"
+```
+
+- **Folders** (`a/b/c`, 10 levels): `GET /api/v1/folders` lists them with counts,
+  `POST /api/v1/folders/move {"from","to"}` moves a whole folder (sub-folders too). URLs don't
+  change: an image's id is independent of its folder.
+- **Tags** (30 per image): `GET /api/v1/tags` with counts.
+- **Context**: your own key/value text (`alt`, `userId`, …), searchable.
+- **Bulk**: `POST /api/v1/images/bulk {"ids": [...], "folder", "addTags", "removeTags", "access"}`.
+- **Search**: `GET /api/v1/images` (or `/search`) with `folder`, `recursive`, `tag=a,b` (all),
+  `anyTag=a,b`, `format`, `access`, `context.<key>=<value>`, `q` (id / file name), `hash`,
+  `minWidth` `maxWidth` `minHeight` `maxHeight` `minBytes` `maxBytes` `createdAfter` `createdBefore`,
+  `sort` (`created_at` `updated_at` `bytes` `width` `height` `id`), `order=asc`, `limit`, `offset`.
+- **Duplicates**: every image has a SHA-256 `hash`. An upload of bytes that already exist answers
+  with `duplicateOf: [...]`; `onDuplicate=reuse` returns the existing image instead (200,
+  `reused: true`), `onDuplicate=reject` refuses (409). Default: `ON_DUPLICATE`.
+  `GET /api/v1/images/:id/duplicates`.
+- **Upload from a URL**: send `url=https://…` instead of `file`. Only http(s), at most 3 redirects,
+  the size limit applies while downloading, and URLs that resolve to private or local addresses
+  (localhost, 10.x, 192.168.x, 169.254.169.254 cloud metadata, …) are refused unless
+  `REMOTE_UPLOAD_ALLOW_PRIVATE=true`.
+
+### Named transformations
+
+```bash
+curl -X PUT -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
+     -d '{"transformation":"w_128,h_128,c_thumb,g_face,r_max,f_auto"}' localhost:4000/api/v1/transforms/avatar
+# then: /img/t_avatar/<id>   or   /img/t_avatar,w_64,h_64/<id>  (URL parameters win)
+```
+
+With `SIGNED_DELIVERY=transforms`, `/img/t_<name>/<id>` works **without** a signature (unless saved
+with `"allowUnsigned": false`), so you can publish a few sizes and nothing else.
+
+### Upload presets
+
+```bash
+curl -X PUT -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' -d '{
+  "folder": "avatars", "tags": ["avatar"], "transformation": "w_1024,h_1024,c_fit",
+  "eager": ["t_avatar"], "onDuplicate": "reuse", "allowedFormats": ["jpeg", "png", "webp"],
+  "maxBytes": 2000000, "unsigned": true }' localhost:4000/api/v1/presets/signup
+# a browser, no key at all:
+curl -F file=@me.jpg -F preset=signup localhost:4000/api/v1/upload
+```
+
+- `transformation` is applied to the original **before** it is stored (e.g. shrink 12 MP phone photos).
+- `eager` transformations are rendered into the cache right after the upload, in the background, so
+  the first visitor already gets `X-Cache: HIT`. Also as an upload field: `eager=t_avatar|w_64,h_64`.
+- `unsigned: true` lets anyone upload with just `file` + `preset` (no other fields, no URLs), so
+  keep its limits tight; rate limits apply. Other presets work with keys and signed uploads.
+- Upload fields override the preset's folder / access / context and add tags.
 
 ## Transform cache
 
@@ -222,7 +326,7 @@ uploads. Over the limit: **429** with `Retry-After`. Behind Nginx / Cloudflare s
 | Method & path               | What it does                                   | Responses                         |
 |-----------------------------|------------------------------------------------|-----------------------------------|
 | `POST /api/v1/upload` 🔑     | upload one image, multipart field **`file`** (+ optional `id`, `access`); key or signed upload | 201 · 400 · 401 · 403 · 409 · 413 · 415 · 422 · 429 |
-| `GET /api/v1/images` 🔑      | list, newest first (`?limit=20&offset=0`)      | 200 `{total, count, images}` · 401 |
+| `GET /api/v1/images` 🔑      | list / search, newest first (filters: see Organize) | 200 `{total, count, images}` · 400 · 401 |
 | `GET /api/v1/images/:id` 🔑  | one image's metadata                           | 200 · 401 · 404                   |
 | `DELETE /api/v1/images/:id` 🔑 | move to the trash (`?permanent=true`: delete for good) | 204 · 401 · 404           |
 | `POST /api/v1/images/:id/restore` 🔑 | take it out of the trash               | 200 · 401 · 404                   |
@@ -234,6 +338,14 @@ uploads. Over the limit: **429** with `Retry-After`. Behind Nginx / Cloudflare s
 | `DELETE /api/v1/images/:id/versions/:v` 🔑 | delete one older version           | 204 · 401 · 404 · 409             |
 | `POST /api/v1/images/:id/rename` 🔑 | new id, JSON `{"id": "..."}`             | 200 · 400 · 401 · 404 · 409 · 422 |
 | `POST /api/v1/images/:id/access` 🔑 | `{"access": "private" \| "public"}`     | 200 · 400 · 401 · 403 · 404       |
+| `PATCH /api/v1/images/:id` 🔑 | folder, tags, context, access                 | 200 · 400 · 401 · 403 · 404       |
+| `POST /api/v1/images/bulk` 🔑 | same for up to 100 images                      | 200 · 400 · 401 · 403             |
+| `GET /api/v1/images/:id/duplicates` 🔑 | images with the same bytes            | 200 · 401 · 404                   |
+| `GET /api/v1/search` 🔑       | same as `GET /api/v1/images` (filters above)   | 200 · 400 · 401                   |
+| `GET /api/v1/folders` · `POST /api/v1/folders/move` 🔑 | list / move folders   | 200 · 400 · 401 · 403             |
+| `GET /api/v1/tags` 🔑         | tags with counts                               | 200 · 401                         |
+| `GET/PUT/DELETE /api/v1/presets[/:name]` 🔑 | upload presets (PUT/DELETE: admin) | 200 · 204 · 400 · 401 · 403 · 404 |
+| `GET/PUT/DELETE /api/v1/transforms[/:name]` 🔑 | named transformations (PUT/DELETE: admin) | 200 · 204 · 400 · 401 · 403 · 404 |
 | `GET /api/v1/apps/me` 🔑      | the calling key and its permissions            | 200 · 401                         |
 | `POST /api/v1/apps` 🔑        | new app `{"name", "permissions"}` → secret (once) | 201 · 400 · 401 · 403 · 503    |
 | `GET /api/v1/apps` · `GET /api/v1/apps/:id` 🔑 | list / one app (no secrets)   | 200 · 401 · 403 · 404             |
@@ -249,6 +361,7 @@ uploads. Over the limit: **429** with `Retry-After`. Behind Nginx / Cloudflare s
 | `GET /img/:id`              | the original image (public)                    | 200 · 304 · 404                   |
 | `GET /img/:transformation/:id` | resized / converted image (public)          | 200 · 304 · 400 · 404 · 422 · 503 |
 | `GET /img/v:n/:id` · `GET /img/v:n/:transformation/:id` | one exact version (public, immutable) | 200 · 304 · 400 · 404 · 422 · 503 |
+| `GET /img/[tx/]initials:<name>` | initials avatar (public)                   | 200 · 304 · 400                   |
 | `GET /img/s--…--/…`         | signed URL (needed for private images / `SIGNED_DELIVERY`) | 200 · 304 · 401 · 404 · 503 |
 | `GET /health`               | storage + database check (public)              | 200 · 503                         |
 
@@ -303,6 +416,10 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `AUDIT_RETENTION_DAYS` | `90`            | days audit entries are kept (`0` = forever)       |
 | `API_RATE_LIMIT`  | `600`                | `/api/v1` requests per IP per 15 minutes          |
 | `UPLOAD_RATE_LIMIT` | `60`               | uploads per IP per 15 minutes                     |
+| `REMOTE_UPLOAD`   | `true`               | uploads from a `url`                              |
+| `REMOTE_UPLOAD_ALLOW_PRIVATE` | `false`  | allow URLs that resolve to private / local addresses |
+| `ON_DUPLICATE`    | `allow`              | same bytes again: `allow` · `reject` · `reuse`    |
+| `FACE_CASCADE`    | Ubuntu's frontal-face cascade | OpenCV cascade file for `g_face`         |
 | `PUBLIC_URL`      | *(empty)*            | base for `url` in responses; empty = request Host |
 
 ## Layout
@@ -317,15 +434,23 @@ src/
   cache/transform_cache.*        derived results: lookup / store / LRU sweep / purge
   cache/single_flight.hpp        identical concurrent requests share one render (coroutines, no blocking)
   images/image_service.*         trash, restore, versions, rename, expired-trash janitor
+  images/organize.*              folder / tag / context rules
+  images/presets.*               upload presets
+  images/named_transforms.*      t_<name>, cached in memory
+  images/eager.*                 background renders right after upload
   metadata/metadata_store.hpp    MetadataStore interface (swap SQLite for another DB later)
   metadata/sqlite_metadata_store.*
   image/image_info.*             magic bytes + width/height from JPEG / PNG / WebP headers
   image/transform.*              parse w_/h_/c_/f_/q_ URL transformations
+  image/render.*                 transform pipeline, initials avatars, placeholders
+  image/faces.*                  OpenCV face detection (g_face)
   image/strip_metadata.*         lossless EXIF/GPS/XMP removal for JPEG / PNG / WebP
   image/clean_original.*         strip, or re-encode when a file can't be parsed
   routes/api.routes.cc           /api/v1: upload, list, info, delete, trash, versions, rename
   routes/delivery.routes.cc      /img/[v<n>/][transformation/]:id (vipspp)
   routes/security.routes.cc      /api/v1/apps, /sign/url, /sign/upload, /audit
+  routes/organize.routes.cc      PATCH / bulk / folders / tags / duplicates / presets / transforms
+  net/remote_fetch.*             upload from URL, SSRF-safe (libcurl)
   routes/health.routes.cc        /  and  /health
   routes/ids.hpp                 random public ids, chosen ids, v<n> tokens
   middlewares/auth.*             who is calling (authenticate) + permission checks (need)
@@ -333,7 +458,7 @@ src/
   security/signing.*             app secrets, signed URL tokens, upload signatures (pure functions)
   security/audit_log.*           batched audit log writer
   middlewares/error.*            404 + error JSON, imagepp errors -> HTTP status
-tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip  (+ fixtures/)
+tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize  (+ fixtures/)
 ```
 
 ### Two interfaces, swappable backends
@@ -356,8 +481,8 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 3. **Cache** ✅ disk cache with LRU size limit, single-flight, queue before 503, purge endpoints
    - **3.5 Trash + versions** ✅ soft delete, restore, auto-purge, version history, versioned URLs, rename
 4. **Security** ✅ apps with permissions, signed URLs + uploads, private + expiring links, lossless EXIF/GPS strip, audit log
-5. Organize: tags, folders (move), metadata, search, upload presets, named + eager transforms, remote URL upload
-6. Avatar features: face crop, round avatars, initials avatars, responsive images, LQIP, overlays
+5. **Organize** ✅ folders + move, tags, context, search, bulk edits, duplicates, presets (unsigned too), named + eager transforms, upload from URL
+6. **Avatars** ✅ g_face (OpenCV), c_thumb zoom, r_ / bo_ / b_ / c_pad / c_crop / gravity, e_blur / e_grayscale, dpr + client hints, d_ fallbacks, initials avatars, placeholders
 7. SDKs (JS + upload widget, Node, C++ client), CLI
 8. S3 / MinIO storage, own-DB driver, CDN + invalidation, Docker, backups
 9. Dashboard (media library, trash, versions, keys, usage reports)

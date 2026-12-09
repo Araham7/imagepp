@@ -51,6 +51,9 @@ const Config &load(const std::string &envFile) {
     c.stripMetadata = env::getBool("STRIP_METADATA", true);
     c.auditLog = env::getBool("AUDIT_LOG", true);
     c.auditRetentionDays = static_cast<int>(env::getInt("AUDIT_RETENTION_DAYS", 90));
+    c.remoteUpload = env::getBool("REMOTE_UPLOAD", true);
+    c.remoteUploadAllowPrivate = env::getBool("REMOTE_UPLOAD_ALLOW_PRIVATE", false);
+    c.onDuplicate = env::get("ON_DUPLICATE", "allow");
     c.publicUrl = env::get("PUBLIC_URL");
     while (!c.publicUrl.empty() && c.publicUrl.back() == '/') c.publicUrl.pop_back();
 
@@ -106,6 +109,8 @@ const Config &load(const std::string &envFile) {
         throw std::runtime_error("MASTER_SECRET and API_KEY must be different values");
     if (c.uploadSignatureTtl < 10 || c.uploadSignatureTtl > 86400)
         throw std::runtime_error("UPLOAD_SIGNATURE_TTL must be 10..86400 (seconds)");
+    if (c.onDuplicate != "allow" && c.onDuplicate != "reject" && c.onDuplicate != "reuse")
+        throw std::runtime_error("ON_DUPLICATE must be allow, reject or reuse");
     if (c.auditRetentionDays < 0) throw std::runtime_error("AUDIT_RETENTION_DAYS must be 0 or more");
 
     gConfig = c;

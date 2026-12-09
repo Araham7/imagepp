@@ -18,7 +18,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config \
             libdrogon-dev libtrantor-dev libjsoncpp-dev uuid-dev zlib1g-dev libbrotli-dev libc-ares-dev \
             libssl-dev libsodium-dev libcrypt-dev libhiredis-dev libsqlite3-dev libpq-dev libmariadb-dev \
-            libyaml-cpp-dev libvips-dev libvips-tools libheif-plugin-aomenc
+            libyaml-cpp-dev libvips-dev libvips-tools libheif-plugin-aomenc libcurl4-openssl-dev \
+            libopencv-objdetect-dev libopencv-imgproc-dev opencv-data fonts-dejavu-core
 
       - name: Install Express++
         run: |
@@ -117,4 +118,24 @@ jobs:
           curl -fs -o /dev/null "$SURL"
           curl -fs -X DELETE -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/apps/$(echo "$APP" | J "d['id']") >/dev/null
           test "$(curl -s -o /dev/null -w '%{http_code}' "$SURL")" = 401
+          kill %1
+          wait || true
+          # Stage 5 + 6: folders, tags, search, presets, named + eager transforms, faces, initials
+          REMOTE_UPLOAD_ALLOW_PRIVATE=true PORT=4000 ./build/imagepp &
+          for i in $(seq 1 20); do curl -fs localhost:4000/health && break; sleep 0.5; done
+          H="Authorization: Bearer $API_KEY"
+          T=$(curl -fs -H "$H" -F file=@tests/fixtures/face.jpg -F folder=team/a -F tags=staff,face -F 'context=userId=7' localhost:4000/api/v1/upload | J "d['id']")
+          curl -fs -H "$H" "localhost:4000/api/v1/images?folder=team&recursive=true&tag=staff&context.userId=7" | grep -q "\"$T\""
+          curl -fs -X POST -H "$H" -H 'Content-Type: application/json' -d '{"from":"team","to":"crew"}' localhost:4000/api/v1/folders/move | grep -q '"moved":1'
+          curl -fs -H "$H" -F file=@tests/fixtures/face.jpg -F onDuplicate=reuse localhost:4000/api/v1/upload | grep -q '"reused":true'
+          curl -fs -X PUT -H "$H" -H 'Content-Type: application/json' -d '{"transformation":"w_32,h_32,c_thumb,g_face,r_max,f_png"}' localhost:4000/api/v1/transforms/avatar >/dev/null
+          curl -fs -X PUT -H "$H" -H 'Content-Type: application/json' -d '{"folder":"avatars","eager":["t_avatar"],"unsigned":true,"allowedFormats":["jpeg","png"]}' localhost:4000/api/v1/presets/signup >/dev/null
+          U2=$(curl -fs -F file=@tests/fixtures/photo.jpg -F preset=signup localhost:4000/api/v1/upload | J "d['id']")
+          sleep 1
+          curl -fs -D - -o /dev/null localhost:4000/img/t_avatar/$U2 | grep -qi '^x-cache: HIT'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -F file=@tests/fixtures/photo.jpg -F preset=signup -F folder=x localhost:4000/api/v1/upload)" = 400
+          curl -fs -o /tmp/face.png "localhost:4000/img/w_64,h_64,c_thumb,g_face,r_max,bo_2_ff8800,f_png/$T"
+          curl -fs -o /tmp/initials.png localhost:4000/img/w_64,r_max/initials:Ada_Lovelace
+          curl -fs -o /dev/null "localhost:4000/img/w_20,d_$T/does-not-exist"
+          curl -fs -H "$H" -F url=http://localhost:4000/img/$T -F folder=fetched localhost:4000/api/v1/upload | grep -q '"duplicateOf"'
           kill %1

@@ -60,6 +60,10 @@ class TransformCache {
     // stable id of (transform, output format): used for the cache key and the ETag
     static std::string fingerprint(const std::string &canonicalTransform, const std::string &format);
     static std::string keyFor(const std::string &imageId, const std::string &fingerprint, const std::string &ext);
+    // what delivery and eager transforms both use: the version is part of it (v2 / v3 never mix)
+    static std::string versionedFingerprint(const std::string &canonicalTransform, int version, const std::string &format) {
+        return fingerprint(canonicalTransform + "|v" + std::to_string(version), format);
+    }
 
     struct Hit {
         std::optional<std::string> path;  // local file (send with sendFile), or ...

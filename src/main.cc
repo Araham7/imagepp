@@ -4,6 +4,8 @@
 #include <express/body.hpp>
 #include <vipspp/vipspp.hpp>
 
+#include "image/faces.hpp"
+
 #include <cstdio>
 #include <exception>
 
@@ -45,6 +47,12 @@ int main() {
         std::printf("🎨 Transforms: vipspp %s on libvips %s (AVIF %s), up to %d at once\n", VIPSPP_VERSION,
                     vipspp::libvipsVersion().c_str(), vipspp::supports(vipspp::Format::Avif) ? "yes" : "no",
                     c.transformConcurrency);
+        services.named = std::make_shared<imagepp::images::NamedTransforms>(services.metadata, c.maxTransformDimension);
+        services.eager = std::make_shared<imagepp::images::EagerRenderer>(services.storage, services.cache,
+                                                                          services.named->lookupFn(), c.maxTransformDimension);
+        std::printf("🧑 Faces: %s\n", imagepp::image::FaceDetector::instance().available()
+                                          ? "OpenCV detector (g_face, g_faces)"
+                                          : "no detector: g_face uses the attention crop");
         services.auth = std::make_shared<imagepp::security::Authenticator>(services.metadata, c.apiKey, c.masterSecret);
         services.audit = std::make_shared<imagepp::security::AuditLog>(services.metadata, c.auditLog, c.auditRetentionDays);
         if (c.apiKey.empty())
