@@ -46,7 +46,7 @@ jobs:
 
       - name: Smoke test (start server, upload, fetch)
         run: |
-          export API_KEY=$(openssl rand -hex 32)
+          export API_KEY=$(openssl rand -hex 32) MASTER_SECRET=$(openssl rand -hex 32)
           PORT=4000 ./build/imagepp &
           for i in $(seq 1 20); do curl -fs localhost:4000/health && break; sleep 0.5; done
           # without the key: 401
@@ -87,4 +87,34 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:4000/img/$ID)" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $API_KEY" 'localhost:4000/api/v1/images/ci-avatar?permanent=true')" = 204
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/images/ci-avatar/restore)" = 404
+          # Stage 4: GPS / camera data removed from stored originals, orientation kept
+          GPS=$(curl -fs -H "Authorization: Bearer $API_KEY" -F file=@tests/fixtures/gps.jpg localhost:4000/api/v1/upload | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
+          curl -fs -o /tmp/gps.jpg localhost:4000/img/$GPS
+          test "$(grep -c -a -e SECRET -e PrivacyCam /tmp/gps.jpg)" = 0
+          grep -q -a SECRET tests/fixtures/gps.jpg
+          # apps: permissions, signed URLs, signed uploads, private images, revoke
+          J() { python3 -c "import sys,json;d=json.load(sys.stdin);print($1)"; }
+          APP=$(curl -fs -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' -d '{"name":"ci","permissions":["upload","read"]}' localhost:4000/api/v1/apps)
+          AK="Authorization: Bearer $(echo "$APP" | J "d['id']+':'+d['secret']")"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "$AK" localhost:4000/api/v1/images/$GPS)" = 403
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "$AK" localhost:4000/api/v1/apps)" = 403
+          SIG=$(curl -fs -X POST -H "$AK" -H 'Content-Type: application/json' -d '{"id":"ci-private","access":"private"}' localhost:4000/api/v1/sign/upload)
+          FIELDS=$(echo "$SIG" | J "' '.join('-F %s=%s'%(k,v) for k,v in d['fields'].items())")
+          test "$(curl -s -o /dev/null -w '%{http_code}' $FIELDS -F file=@tests/fixtures/photo.png localhost:4000/api/v1/upload)" = 201
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:4000/img/ci-private)" = 401
+          PURL=$(curl -fs -H "$AK" -H 'Content-Type: application/json' -d '{"id":"ci-private","transformation":"w_16","expiresIn":600}' localhost:4000/api/v1/sign/url | J "d['url']")
+          curl -fs -D - -o /dev/null "$PURL" | grep -qi '^cache-control: private'
+          test "$(curl -s -o /dev/null -w '%{http_code}' "${PURL/w_16/w_17}")" = 401
+          curl -fs -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/audit | grep -q '"image.upload"'
+          kill %1
+          wait || true
+          # SIGNED_DELIVERY=transforms: unsigned transformations refused, signed ones served
+          SIGNED_DELIVERY=transforms PORT=4000 ./build/imagepp &
+          for i in $(seq 1 20); do curl -fs localhost:4000/health && break; sleep 0.5; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:4000/img/w_20/$GPS)" = 401
+          curl -fs -o /dev/null localhost:4000/img/$GPS
+          SURL=$(curl -fs -H "$AK" -H 'Content-Type: application/json' -d "{\"id\":\"$GPS\",\"transformation\":\"w_20\"}" localhost:4000/api/v1/sign/url | J "d['url']")
+          curl -fs -o /dev/null "$SURL"
+          curl -fs -X DELETE -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/apps/$(echo "$APP" | J "d['id']") >/dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$SURL")" = 401
           kill %1

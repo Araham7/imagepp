@@ -32,6 +32,16 @@ class SqliteMetadataStore : public MetadataStore {
     std::optional<VersionRecord> findVersion(const std::string &id, int version) const override;
     bool removeVersion(const std::string &id, int version) override;
     bool rename(const std::string &from, const std::string &to) override;
+    bool setAccess(const std::string &id, const std::string &access) override;
+    void insertApp(const AppRecord &a) override;
+    std::optional<AppRecord> findApp(const std::string &id) const override;
+    std::vector<AppRecord> listApps() const override;
+    bool updateApp(const AppRecord &a) override;
+    void touchApp(const std::string &id, std::int64_t when) override;
+    void appendAudit(const std::vector<AuditEntry> &entries) override;
+    std::vector<AuditEntry> listAudit(const AuditQuery &q) const override;
+    std::int64_t countAudit(const AuditQuery &q) const override;
+    std::int64_t pruneAudit(std::int64_t before) override;
     void upsertDerived(const DerivedRecord &r) override;
     void touchDerived(const std::vector<std::string> &keys, std::int64_t when) override;
     DerivedStats derivedStats() const override;

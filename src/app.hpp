@@ -6,6 +6,8 @@
 
 #include "cache/transform_cache.hpp"
 #include "images/image_service.hpp"
+#include "security/audit_log.hpp"
+#include "security/auth.hpp"
 #include "metadata/metadata_store.hpp"
 #include "storage/storage.hpp"
 
@@ -17,6 +19,8 @@ struct Services {
     std::shared_ptr<metadata::MetadataStore> metadata;  // what we know about each image
     std::shared_ptr<cache::TransformCache> cache;       // transformation results (Stage 3)
     std::shared_ptr<images::ImageService> images;       // trash, versions, rename (Stage 3.5)
+    std::shared_ptr<security::Authenticator> auth;      // keys, apps, signatures (Stage 4)
+    std::shared_ptr<security::AuditLog> audit;          // who did what (Stage 4)
 };
 
 void buildApp(express::App &app, const Services &services);  // config::load() must have run

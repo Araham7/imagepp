@@ -6,10 +6,10 @@
 Self-hosted image service in C++20 — Cloudinary-style uploads and URL transforms, built on
 [Express++](https://github.com/Araham7/expresspp) (Drogon underneath).
 
-> Status: **Stage 3.5 — trash, versions and rename** on top of cached on-the-fly transforms: resize, crop,
-> WebP / AVIF straight from the URL, powered by [vipspp](https://github.com/Araham7/vipspp) (libvips), served
-> from a disk cache in about a millisecond. Deleted images can be restored for 30 days (on by default),
-> and replacing an image keeps its old versions. Uploads are protected by an admin API key.
+> Status: **Stage 4 — security**: app keys with permissions, signed (and expiring) URLs, signed browser
+> uploads, private images, lossless removal of GPS/camera data from uploads, and an audit log. On top of:
+> cached on-the-fly transforms (resize, crop, WebP / AVIF from the URL, powered by
+> [vipspp](https://github.com/Araham7/vipspp)), a 30-day trash and version history.
 >
 > 🔑 Set `API_KEY` before putting imagepp on the internet. Without it (development only) the
 > management API is open; with `NODE_ENV=production` the server refuses to start without one.
@@ -140,28 +140,88 @@ id (1–64 letters, digits, `-`, `_`; not `v` + digits). Versions and history fo
 working. Files are stored under random keys, so a rename moves no bytes. (Moving into folders comes
 with folders in Stage 5.)
 
-## Authentication
+## Security: keys, apps, signed URLs, privacy
 
-Every `/api/v1` request needs the admin key from `API_KEY`, in either header:
+### Keys and permissions
+
+Every `/api/v1` request needs a key. Two kinds:
+
+| Key | How to send it | Can do |
+|-----|----------------|--------|
+| **root** `API_KEY` from `.env` | `Authorization: Bearer <API_KEY>` | everything (use it to create apps) |
+| **app** `appId:secret` | `Authorization: Bearer ak_…:<secret>` · `Basic base64(ak_…:<secret>)` · `X-API-Key: ak_…:<secret>` | only its permissions |
+
+App permissions: `upload` (upload, sign uploads) · `read` (list, info, versions, trash, cache stats,
+sign URLs) · `write` (replace, delete, restore, rename, versions, access) · `admin` (everything, plus
+apps, audit log, emptying the trash or the whole cache). Wrong key → **401**, missing permission → **403**.
+
+App secrets are **never stored**: each one is derived from `MASTER_SECRET` + the app id + a random
+salt, so a copied database reveals no secret. Rotating an app gives it a new secret; revoking it stops
+its key, its signed URLs and its signed uploads at once.
+
+```bash
+# needs MASTER_SECRET in .env (openssl rand -hex 32)
+curl -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
+     -d '{"name":"website","permissions":["upload","read"]}' localhost:4000/api/v1/apps
+# {"id":"ak_x7Hq2…","secret":"…","connectionString":"imagepp://ak_x7Hq2…:…@localhost:4000", …}
+```
+
+The secret is shown once. `connectionString` is for `IMAGEPP_URL` (like `CLOUDINARY_URL`); the SDKs
+in Stage 7 read it. Keys are compared in constant time.
+
+### Signed URLs
 
 ```
-Authorization: Bearer <API_KEY>
-X-API-Key: <API_KEY>
+/img/s--<appId>.<mac>--/w_200,h_200,c_fill/<id>              never expires
+/img/s--<appId>.<expires>.<mac>--/w_200/<id>                 valid until <expires>
 ```
 
-- No key or a wrong key: **401** with `WWW-Authenticate: Bearer`.
-- Keys are compared in constant time (SHA-256 digests), so response timing reveals nothing.
-- Rate limits per IP (15-minute window): `API_RATE_LIMIT` for all `/api/v1` requests and
-  `UPLOAD_RATE_LIMIT` for uploads. Over the limit: **429** with `Retry-After`.
-  Behind Nginx / Cloudflare set `BEHIND_PROXY=true`, or every client shares the proxy's IP.
-- Keep the key on your server. A browser app should upload through your own backend; direct
-  browser uploads with signed, short-lived tokens come in Stage 4.
+Your server asks imagepp to sign (`POST /api/v1/sign/url` with `{"id", "transformation", "version",
+"expiresIn"}`) or computes it itself: `mac` = first 24 characters of base64url HMAC-SHA256(secret,
+`"url:" + expires + ":" + path after the signature`). Changing anything in the URL breaks it.
+
+- `SIGNED_DELIVERY=transforms`: every transformation needs a signature, so nobody can make your server
+  render thousands of random sizes. Originals stay public.
+- `SIGNED_DELIVERY=all`: every image needs a signature.
+- **Private images** (`access=private` on upload, or `POST /api/v1/images/:id/access`) always need one,
+  whatever the mode, and are sent `Cache-Control: private` so no CDN keeps them.
+- A link with an expiry is never cached longer than it is valid.
+
+### Signed uploads (browser → imagepp, no key in the browser)
+
+1. Your server: `POST /api/v1/sign/upload` with `{"id": "user-42", "access": "private"}` (both optional)
+   → `{uploadUrl, fields: {key, timestamp, signature, id, access}}`.
+2. The browser posts those fields plus `file` to `uploadUrl`. Valid for `UPLOAD_SIGNATURE_TTL` (1 hour).
+
+The signature covers every field, so the browser cannot change the id or the access. Within its
+lifetime a signature can be used more than once (like Cloudinary's); sign with an `id` to allow
+exactly one upload.
+`signature` = hex HMAC-SHA256(secret, `"upload:" + fields except file/key/signature, sorted, "a=1&b=2"`).
+
+### Private data in photos
+
+With `STRIP_METADATA=true` (default) uploads lose their **GPS location**, camera make/model/serial,
+dates, XMP, IPTC and comments **before they are stored**. It is lossless: metadata blocks are cut out,
+the pixels are not re-encoded. The colour profile is kept, and so is the orientation (a phone photo
+stays upright). Files that can't be parsed safely are re-encoded instead. Images uploaded before
+0.7.0 are not changed.
+
+### Audit log
+
+Every change through `/api/v1` is recorded: who (root / app id / signed upload), what, which image,
+from which IP. `GET /api/v1/audit?action=image.delete_permanent&actor=ak_…` (admin). Kept
+`AUDIT_RETENTION_DAYS` (90).
+
+### Rate limits
+
+Per IP, 15-minute window: `API_RATE_LIMIT` for all `/api/v1` requests and `UPLOAD_RATE_LIMIT` for
+uploads. Over the limit: **429** with `Retry-After`. Behind Nginx / Cloudflare set `BEHIND_PROXY=true`.
 
 ## API
 
 | Method & path               | What it does                                   | Responses                         |
 |-----------------------------|------------------------------------------------|-----------------------------------|
-| `POST /api/v1/upload` 🔑     | upload one image, multipart field **`file`**   | 201 · 400 · 401 · 413 · 415 · 422 · 429 |
+| `POST /api/v1/upload` 🔑     | upload one image, multipart field **`file`** (+ optional `id`, `access`); key or signed upload | 201 · 400 · 401 · 403 · 409 · 413 · 415 · 422 · 429 |
 | `GET /api/v1/images` 🔑      | list, newest first (`?limit=20&offset=0`)      | 200 `{total, count, images}` · 401 |
 | `GET /api/v1/images/:id` 🔑  | one image's metadata                           | 200 · 401 · 404                   |
 | `DELETE /api/v1/images/:id` 🔑 | move to the trash (`?permanent=true`: delete for good) | 204 · 401 · 404           |
@@ -173,12 +233,23 @@ X-API-Key: <API_KEY>
 | `POST /api/v1/images/:id/versions/:v/restore` 🔑 | make version `v` current again (as a new version) | 200 · 401 · 404 |
 | `DELETE /api/v1/images/:id/versions/:v` 🔑 | delete one older version           | 204 · 401 · 404 · 409             |
 | `POST /api/v1/images/:id/rename` 🔑 | new id, JSON `{"id": "..."}`             | 200 · 400 · 401 · 404 · 409 · 422 |
+| `POST /api/v1/images/:id/access` 🔑 | `{"access": "private" \| "public"}`     | 200 · 400 · 401 · 403 · 404       |
+| `GET /api/v1/apps/me` 🔑      | the calling key and its permissions            | 200 · 401                         |
+| `POST /api/v1/apps` 🔑        | new app `{"name", "permissions"}` → secret (once) | 201 · 400 · 401 · 403 · 503    |
+| `GET /api/v1/apps` · `GET /api/v1/apps/:id` 🔑 | list / one app (no secrets)   | 200 · 401 · 403 · 404             |
+| `PATCH /api/v1/apps/:id` 🔑   | change name / permissions                      | 200 · 400 · 401 · 403 · 404 · 409 |
+| `POST /api/v1/apps/:id/rotate` 🔑 | new secret                                 | 200 · 401 · 403 · 404 · 409       |
+| `DELETE /api/v1/apps/:id` 🔑  | revoke                                         | 200 · 401 · 403 · 404             |
+| `POST /api/v1/sign/url` 🔑    | signed (optionally expiring) image URL (app key) | 200 · 400 · 401 · 403 · 404     |
+| `POST /api/v1/sign/upload` 🔑 | fields for a browser upload (app key)          | 200 · 400 · 401 · 403 · 422       |
+| `GET /api/v1/audit` 🔑        | audit log (`?limit&offset&action&actor`)       | 200 · 401 · 403                   |
 | `DELETE /api/v1/images/:id/cache` 🔑 | delete this image's cached results     | 200 `{removed}` · 401 · 404       |
 | `DELETE /api/v1/cache` 🔑     | delete every cached result                     | 200 `{removed}` · 401             |
 | `GET /api/v1/cache/stats` 🔑  | cache size and hit counters                    | 200 · 401                         |
 | `GET /img/:id`              | the original image (public)                    | 200 · 304 · 404                   |
 | `GET /img/:transformation/:id` | resized / converted image (public)          | 200 · 304 · 400 · 404 · 422 · 503 |
 | `GET /img/v:n/:id` · `GET /img/v:n/:transformation/:id` | one exact version (public, immutable) | 200 · 304 · 400 · 404 · 422 · 503 |
+| `GET /img/s--…--/…`         | signed URL (needed for private images / `SIGNED_DELIVERY`) | 200 · 304 · 401 · 404 · 503 |
 | `GET /health`               | storage + database check (public)              | 200 · 503                         |
 
 🔑 = needs the API key.
@@ -223,7 +294,13 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `TRASH_SWEEP_INTERVAL` | `3600`          | seconds between checks for expired trash          |
 | `MAX_VERSIONS`    | `10`                 | older versions kept per image; `0` = none         |
 | `DELIVERY_MAX_AGE` | `300`               | browser cache seconds for `/img/<id>` (versioned URLs: 1 year) |
-| `API_KEY`         | *(empty)*            | admin key for `/api/v1`; required in production (≥ 32 chars) |
+| `API_KEY`         | *(empty)*            | root key for `/api/v1`; required in production (≥ 32 chars) |
+| `MASTER_SECRET`   | *(empty)*            | derives app secrets; needed for apps, signed URLs and uploads (≥ 32 chars) |
+| `SIGNED_DELIVERY` | `off`                | `off` · `transforms` (transformations need a signature) · `all` |
+| `UPLOAD_SIGNATURE_TTL` | `3600`          | seconds a signed upload stays valid               |
+| `STRIP_METADATA`  | `true`               | remove GPS/EXIF/XMP/comments from originals (lossless) |
+| `AUDIT_LOG`       | `true`               | record every change made through `/api/v1`        |
+| `AUDIT_RETENTION_DAYS` | `90`            | days audit entries are kept (`0` = forever)       |
 | `API_RATE_LIMIT`  | `600`                | `/api/v1` requests per IP per 15 minutes          |
 | `UPLOAD_RATE_LIMIT` | `60`               | uploads per IP per 15 minutes                     |
 | `PUBLIC_URL`      | *(empty)*            | base for `url` in responses; empty = request Host |
@@ -244,13 +321,19 @@ src/
   metadata/sqlite_metadata_store.*
   image/image_info.*             magic bytes + width/height from JPEG / PNG / WebP headers
   image/transform.*              parse w_/h_/c_/f_/q_ URL transformations
+  image/strip_metadata.*         lossless EXIF/GPS/XMP removal for JPEG / PNG / WebP
+  image/clean_original.*         strip, or re-encode when a file can't be parsed
   routes/api.routes.cc           /api/v1: upload, list, info, delete, trash, versions, rename
   routes/delivery.routes.cc      /img/[v<n>/][transformation/]:id (vipspp)
+  routes/security.routes.cc      /api/v1/apps, /sign/url, /sign/upload, /audit
   routes/health.routes.cc        /  and  /health
   routes/ids.hpp                 random public ids, chosen ids, v<n> tokens
-  middlewares/api_key.*          admin API key check for /api/v1
+  middlewares/auth.*             who is calling (authenticate) + permission checks (need)
+  security/auth.*                root key, app keys, permissions, URL / upload signature checks
+  security/signing.*             app secrets, signed URL tokens, upload signatures (pure functions)
+  security/audit_log.*           batched audit log writer
   middlewares/error.*            404 + error JSON, imagepp errors -> HTTP status
-tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle  (+ fixtures/)
+tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip  (+ fixtures/)
 ```
 
 ### Two interfaces, swappable backends
@@ -272,7 +355,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 2. **Transforms** ✅ `w_ h_ c_ f_ q_` on [vipspp](https://github.com/Araham7/vipspp), `f_auto`, limits, concurrency cap
 3. **Cache** ✅ disk cache with LRU size limit, single-flight, queue before 503, purge endpoints
    - **3.5 Trash + versions** ✅ soft delete, restore, auto-purge, version history, versioned URLs, rename
-4. Security: per-app keys with permissions, signed uploads/URLs, private + expiring links, EXIF strip, audit log
+4. **Security** ✅ apps with permissions, signed URLs + uploads, private + expiring links, lossless EXIF/GPS strip, audit log
 5. Organize: tags, folders (move), metadata, search, upload presets, named + eager transforms, remote URL upload
 6. Avatar features: face crop, round avatars, initials avatars, responsive images, LQIP, overlays
 7. SDKs (JS + upload widget, Node, C++ client), CLI

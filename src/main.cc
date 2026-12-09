@@ -45,10 +45,19 @@ int main() {
         std::printf("🎨 Transforms: vipspp %s on libvips %s (AVIF %s), up to %d at once\n", VIPSPP_VERSION,
                     vipspp::libvipsVersion().c_str(), vipspp::supports(vipspp::Format::Avif) ? "yes" : "no",
                     c.transformConcurrency);
+        services.auth = std::make_shared<imagepp::security::Authenticator>(services.metadata, c.apiKey, c.masterSecret);
+        services.audit = std::make_shared<imagepp::security::AuditLog>(services.metadata, c.auditLog, c.auditRetentionDays);
         if (c.apiKey.empty())
             std::printf("⚠️  API_KEY is not set: /api/v1 is OPEN to anyone who can reach this server (development only)\n");
         else
-            std::printf("🔑 /api/v1 needs the API key (Authorization: Bearer ...)\n");
+            std::printf("🔑 /api/v1 needs a key: root API_KEY or an app (appId:secret)\n");
+        if (c.masterSecret.empty())
+            std::printf("🔏 Apps + signed URLs/uploads: OFF (set MASTER_SECRET to enable)\n");
+        else
+            std::printf("🔏 Apps + signing: on; signed delivery: %s\n", c.signedDelivery.c_str());
+        std::printf("🧽 Originals: %s; audit log: %s\n",
+                    c.stripMetadata ? "GPS/EXIF/XMP removed on upload (lossless)" : "kept as uploaded (STRIP_METADATA=false)",
+                    c.auditLog ? "on" : "off");
 
         // Drogon parks big request bodies in <upload path>/tmp; keep that inside data/, not in the repo root
         drogon::app().setUploadPath(c.tmpDir);

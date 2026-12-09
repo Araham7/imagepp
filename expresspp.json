@@ -1,6 +1,6 @@
 {
   "name": "imagepp",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Self-hosted image service (Cloudinary-style uploads + URL transforms) on Express++ (C++20 / Drogon)",
   "main": "src/main.cc",
   "scripts": {
@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "expresspp": "^0.5.1",
-    "vipspp": "^0.1.0"
+    "vipspp": "^0.1.1"
   },
   "devDependencies": {
     "nodemonpp": "^0.1.1"
