@@ -6,8 +6,9 @@
 Self-hosted image service in C++20 — Cloudinary-style uploads and URL transforms, built on
 [Express++](https://github.com/Araham7/expresspp) (Drogon underneath).
 
-> Status: **Stage 2 — on-the-fly transforms**: resize, crop, WebP / AVIF straight from the URL,
-> powered by [vipspp](https://github.com/Araham7/vipspp) (libvips). Uploads are protected by an admin API key.
+> Status: **Stage 3 — cached on-the-fly transforms**: resize, crop, WebP / AVIF straight from the URL,
+> powered by [vipspp](https://github.com/Araham7/vipspp) (libvips); every result is made once and then served
+> from a disk cache in about a millisecond. Uploads are protected by an admin API key.
 >
 > 🔑 Set `API_KEY` before putting imagepp on the internet. Without it (development only) the
 > management API is open; with `NODE_ENV=production` the server refuses to start without one.
@@ -67,9 +68,38 @@ Behaviour:
   Parameter order doesn't matter for the ETag.
 - Parsing is strict: unknown or repeated parameters, `w_020`, `w_0` or values over the limit → **400**.
   A result larger than `MAX_TRANSFORM_DIMENSION` on any side (e.g. `w_2500` on a very tall image) → **400**.
-- At most `TRANSFORM_CONCURRENCY` transforms run at once; more → **503** with `Retry-After: 1`.
-- Every request does the work again for now; Stage 3 adds a disk cache so each result is made once.
-  Until then, a CDN in front (Cloudflare, ...) is the easy way to cache them. Image URLs are public (an `<img>` tag cannot
+- At most `TRANSFORM_CONCURRENCY` transforms run at once. A request waits up to
+  `TRANSFORM_QUEUE_TIMEOUT` ms for a free slot, then gets **503** with `Retry-After: 1`.
+
+## Transform cache
+
+Each result is made **once**, stored under `STORAGE_ROOT/derived/<id>/`, and served from there
+afterwards (`X-Cache: HIT`; the first request says `MISS`). On a laptop a cached avatar answers in
+about 1 ms instead of 15–20 ms.
+
+- **Same result, same file**: parameter order doesn't matter (`w_200,h_200` = `h_200,w_200`);
+  `f_auto` keeps one file per format it hands out.
+- **Single-flight**: when many people ask for a not-yet-cached result at the same moment, one request
+  makes it and the others wait for that result (30 identical requests → 1 render).
+- **Size limit**: above `CACHE_MAX_SIZE` the least recently used results are deleted, down to 90 %,
+  checked every `CACHE_SWEEP_INTERVAL` seconds (and sooner after many new results). Access times are
+  written in batches, not once per hit.
+- **Self-healing**: a cached file whose first bytes don't match its format is deleted and made again.
+  A full disk doesn't break delivery: the image is served, just not kept.
+- **Clean-up**: deleting an image deletes all its cached results.
+- Error responses (400 / 404 / 503) never carry caching headers.
+- `CACHE_ENABLED=false` turns it off (every request renders again; identical requests are still shared).
+
+Admin endpoints (API key):
+
+```bash
+curl -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/cache/stats
+# {"enabled":true,"entries":4,"bytes":4359,"maxBytes":2147483648,"hits":3,"misses":33,"renders":4,"shared":29,"hitRate":0.08}
+curl -X DELETE -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/images/<id>/cache   # one image
+curl -X DELETE -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/cache               # everything
+```
+
+`hits`, `misses`, `renders` and `shared` count since the server started. `/health` shows the same numbers. Image URLs are public (an `<img>` tag cannot
 send headers); everything under `/api/v1` needs the key.
 
 ## Authentication
@@ -96,7 +126,10 @@ X-API-Key: <API_KEY>
 | `POST /api/v1/upload` 🔑     | upload one image, multipart field **`file`**   | 201 · 400 · 401 · 413 · 415 · 422 · 429 |
 | `GET /api/v1/images` 🔑      | list, newest first (`?limit=20&offset=0`)      | 200 `{total, count, images}` · 401 |
 | `GET /api/v1/images/:id` 🔑  | one image's metadata                           | 200 · 401 · 404                   |
-| `DELETE /api/v1/images/:id` 🔑 | delete metadata + file                       | 204 · 401 · 404                   |
+| `DELETE /api/v1/images/:id` 🔑 | delete metadata, file and cached results     | 204 · 401 · 404                   |
+| `DELETE /api/v1/images/:id/cache` 🔑 | delete this image's cached results     | 200 `{removed}` · 401 · 404       |
+| `DELETE /api/v1/cache` 🔑     | delete every cached result                     | 200 `{removed}` · 401             |
+| `GET /api/v1/cache/stats` 🔑  | cache size and hit counters                    | 200 · 401                         |
 | `GET /img/:id`              | the original image (public)                    | 200 · 304 · 404                   |
 | `GET /img/:transformation/:id` | resized / converted image (public)          | 200 · 304 · 400 · 404 · 422 · 503 |
 | `GET /health`               | storage + database check (public)              | 200 · 503                         |
@@ -134,7 +167,11 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `MAX_UPLOAD_SIZE` | `5mb`                | biggest upload                                    |
 | `MAX_DIMENSION`   | `8000`               | biggest width / height in pixels                  |
 | `MAX_TRANSFORM_DIMENSION` | `2500`       | largest `w_` / `h_` and largest result side       |
-| `TRANSFORM_CONCURRENCY` | `0` (= cores)  | transforms running at once; more get 503          |
+| `TRANSFORM_CONCURRENCY` | `0` (= cores)  | transforms running at once                        |
+| `TRANSFORM_QUEUE_TIMEOUT` | `2000`       | ms a request waits for a free slot before 503     |
+| `CACHE_ENABLED`   | `true`               | keep transformation results                       |
+| `CACHE_MAX_SIZE`  | `2gb`                | cache size limit (least recently used go first)   |
+| `CACHE_SWEEP_INTERVAL` | `300`           | seconds between size checks                       |
 | `API_KEY`         | *(empty)*            | admin key for `/api/v1`; required in production (≥ 32 chars) |
 | `API_RATE_LIMIT`  | `600`                | `/api/v1` requests per IP per 15 minutes          |
 | `UPLOAD_RATE_LIMIT` | `60`               | uploads per IP per 15 minutes                     |
@@ -149,6 +186,8 @@ src/
   config/                        typed settings from .env
   storage/storage.hpp            Storage interface + key rules (swap disk for S3 later)
   storage/local_storage.*        files under STORAGE_ROOT, atomic writes
+  cache/transform_cache.*        derived results: lookup / store / LRU sweep / purge
+  cache/single_flight.hpp        identical concurrent requests share one render (coroutines, no blocking)
   metadata/metadata_store.hpp    MetadataStore interface (swap SQLite for another DB later)
   metadata/sqlite_metadata_store.*
   image/image_info.*             magic bytes + width/height from JPEG / PNG / WebP headers
@@ -159,7 +198,7 @@ src/
   routes/ids.hpp                 random public ids
   middlewares/api_key.*          admin API key check for /api/v1
   middlewares/error.*            404 + error JSON, imagepp errors -> HTTP status
-tests/                           storage, image_info, metadata, auth, transform  (+ fixtures/)
+tests/                           storage, image_info, metadata, auth, transform, cache  (+ fixtures/)
 ```
 
 ### Two interfaces, swappable backends
@@ -179,7 +218,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 1. **Upload + serve originals** ✅ magic bytes, dimension limit, SQLite metadata, `/img/:id`
    - **1.5 Admin API key** ✅ `API_KEY` for `/api/v1`, per-IP rate limits
 2. **Transforms** ✅ `w_ h_ c_ f_ q_` on [vipspp](https://github.com/Araham7/vipspp), `f_auto`, limits, concurrency cap
-3. Derived-image cache, concurrency limit
+3. **Cache** ✅ disk cache with LRU size limit, single-flight, queue before 503, purge endpoints
 4. Security: per-app API keys, signed uploads/URLs, EXIF strip
 5. Avatar features: face crop, round avatars, initials avatars, versions
 6. SDKs (JS + upload widget, C++ client)

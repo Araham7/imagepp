@@ -38,6 +38,20 @@ struct ImageRecord {
     std::int64_t createdAt = 0;  // unix seconds
 };
 
+// one cached transformation result (Stage 3): the bytes live in Storage under `key`
+struct DerivedRecord {
+    std::string key;      // "derived/<image id>/<hash>.webp"
+    std::string imageId;
+    std::uint64_t bytes = 0;
+    std::int64_t createdAt = 0;   // unix seconds
+    std::int64_t lastAccess = 0;  // unix seconds, updated in batches
+};
+
+struct DerivedStats {
+    std::int64_t entries = 0;
+    std::int64_t bytes = 0;
+};
+
 class MetadataStore {
   public:
     virtual ~MetadataStore() = default;
@@ -49,6 +63,16 @@ class MetadataStore {
     // newest first
     virtual std::vector<ImageRecord> list(int limit, int offset) const = 0;
     virtual std::int64_t count() const = 0;
+
+    // ---- transform cache bookkeeping. Removing an image also removes its derived rows.
+    virtual void upsertDerived(const DerivedRecord &r) = 0;
+    // last_access = `when` for each key that exists (one transaction)
+    virtual void touchDerived(const std::vector<std::string> &keys, std::int64_t when) = 0;
+    virtual DerivedStats derivedStats() const = 0;
+    virtual std::vector<DerivedRecord> leastRecentlyUsed(int limit) const = 0;  // oldest last_access first
+    virtual void removeDerived(const std::vector<std::string> &keys) = 0;
+    virtual std::int64_t removeDerivedOf(const std::string &imageId) = 0;  // rows removed
+    virtual std::int64_t removeAllDerived() = 0;
 
     virtual void healthCheck() const = 0;  // throws MetadataError if the database cannot be used
 };

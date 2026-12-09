@@ -34,6 +34,10 @@ const Config &load(const std::string &envFile) {
     c.maxTransformDimension = static_cast<int>(env::getInt("MAX_TRANSFORM_DIMENSION", 2500));
     c.transformConcurrency = static_cast<int>(env::getInt("TRANSFORM_CONCURRENCY", 0));
     if (c.transformConcurrency == 0) c.transformConcurrency = static_cast<int>(std::max(2u, std::thread::hardware_concurrency()));
+    c.transformQueueTimeoutMs = static_cast<int>(env::getInt("TRANSFORM_QUEUE_TIMEOUT", 2000));
+    c.cacheEnabled = env::getBool("CACHE_ENABLED", true);
+    c.cacheMaxSize = env::get("CACHE_MAX_SIZE", "2gb");
+    c.cacheSweepInterval = static_cast<int>(env::getInt("CACHE_SWEEP_INTERVAL", 300));
     c.apiKey = env::get("API_KEY");
     c.apiRateLimit = static_cast<int>(env::getInt("API_RATE_LIMIT", 600));
     c.uploadRateLimit = static_cast<int>(env::getInt("UPLOAD_RATE_LIMIT", 60));
@@ -54,6 +58,14 @@ const Config &load(const std::string &envFile) {
     if (c.maxTransformDimension < 16 || c.maxTransformDimension > 16383)
         throw std::runtime_error("MAX_TRANSFORM_DIMENSION must be 16..16383");
     if (c.transformConcurrency < 1) throw std::runtime_error("TRANSFORM_CONCURRENCY must be at least 1 (or 0 = CPU cores)");
+    if (c.transformQueueTimeoutMs < 0 || c.transformQueueTimeoutMs > 60000)
+        throw std::runtime_error("TRANSFORM_QUEUE_TIMEOUT must be 0..60000 (milliseconds)");
+    try {
+        if (express::parseBytes(c.cacheMaxSize) < 1024 * 1024) throw std::invalid_argument("small");
+    } catch (const std::exception &) {
+        throw std::runtime_error("CACHE_MAX_SIZE must be a size of at least 1mb, like 500mb or 2gb");
+    }
+    if (c.cacheSweepInterval < 5) throw std::runtime_error("CACHE_SWEEP_INTERVAL must be at least 5 (seconds)");
     if (c.apiRateLimit < 1 || c.uploadRateLimit < 1)
         throw std::runtime_error("API_RATE_LIMIT and UPLOAD_RATE_LIMIT must be at least 1");
 

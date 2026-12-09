@@ -4,6 +4,7 @@
 
 #include <memory>
 
+#include "cache/transform_cache.hpp"
 #include "metadata/metadata_store.hpp"
 #include "storage/storage.hpp"
 
@@ -13,6 +14,7 @@ namespace imagepp {
 struct Services {
     std::shared_ptr<storage::Storage> storage;         // image bytes
     std::shared_ptr<metadata::MetadataStore> metadata;  // what we know about each image
+    std::shared_ptr<cache::TransformCache> cache;       // transformation results (Stage 3)
 };
 
 void buildApp(express::App &app, const Services &services);  // config::load() must have run

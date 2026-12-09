@@ -1,6 +1,7 @@
 /* imagepp entry point (like server.js): load config, open storage, start listening.
      ./build/imagepp              or   nodemonpp   (rebuild + restart on every save)                 */
 #include <drogon/HttpAppFramework.h>
+#include <express/body.hpp>
 #include <vipspp/vipspp.hpp>
 
 #include <cstdio>
@@ -21,6 +22,16 @@ int main() {
         services.metadata = imagepp::metadata::make(c);
         std::printf("📇 Metadata: %s (%s)\n", services.metadata->driver().c_str(), c.dbPath.c_str());
 
+        services.cache = std::make_shared<imagepp::cache::TransformCache>(
+            services.storage, services.metadata,
+            imagepp::cache::CacheOptions{.enabled = c.cacheEnabled,
+                                         .maxBytes = express::parseBytes(c.cacheMaxSize),
+                                         .sweepIntervalSeconds = c.cacheSweepInterval});
+        services.cache->startSweeper();
+        if (c.cacheEnabled)
+            std::printf("🗃️  Cache: on, up to %s (checked every %d s)\n", c.cacheMaxSize.c_str(), c.cacheSweepInterval);
+        else
+            std::printf("🗃️  Cache: OFF (CACHE_ENABLED=false): every transform is made again\n");
         std::printf("🎨 Transforms: vipspp %s on libvips %s (AVIF %s), up to %d at once\n", VIPSPP_VERSION,
                     vipspp::libvipsVersion().c_str(), vipspp::supports(vipspp::Format::Avif) ? "yes" : "no",
                     c.transformConcurrency);

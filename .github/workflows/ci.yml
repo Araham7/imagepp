@@ -58,6 +58,14 @@ jobs:
           curl -fs -o /tmp/t.webp localhost:4000/img/w_32,h_32,c_fill,f_webp/$ID
           vipsheader /tmp/t.webp | grep -q "32x32"
           head -c 12 /tmp/t.webp | tail -c 4 | grep -q WEBP
-          # bad transformation: 400
+          # bad transformation: 400, without caching headers
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:4000/img/w_99999/$ID)" = 400
+          ! curl -s -D - -o /dev/null localhost:4000/img/w_99999/$ID | grep -qi '^cache-control'
+          # cache: first MISS, then HIT with the same bytes
+          curl -fs -D /tmp/h1 -o /tmp/c1.webp localhost:4000/img/w_40,f_webp/$ID
+          curl -fs -D /tmp/h2 -o /tmp/c2.webp localhost:4000/img/f_webp,w_40/$ID
+          grep -qi '^x-cache: MISS' /tmp/h1
+          grep -qi '^x-cache: HIT' /tmp/h2
+          cmp /tmp/c1.webp /tmp/c2.webp
+          curl -fs -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/cache/stats | grep -q '"entries"'
           kill %1

@@ -7,12 +7,19 @@
    transformation of it always gives the same result. f_auto picks AVIF / WebP / the original format
    from the browser's Accept header, so it answers with Vary: Accept.
 
-   Transforms cost CPU, and this route is public: TRANSFORM_CONCURRENCY caps how many run at once
-   (more -> 503 + Retry-After). Stage 3 adds a disk cache so each result is only made once.        */
+   Stage 3: every result is made once and kept in the TransformCache (X-Cache: HIT / MISS).
+   Identical requests that arrive together share one render (single-flight). Renders are CPU work on
+   a public route: at most TRANSFORM_CONCURRENCY run at once; a request waits up to
+   TRANSFORM_QUEUE_TIMEOUT ms for a free slot, then gets 503 + Retry-After.                         */
 #include <vipspp/vipspp.hpp>
 
-#include <atomic>
+#include <drogon/utils/coroutine.h>
 
+#include <atomic>
+#include <chrono>
+
+#include "cache/single_flight.hpp"
+#include "cache/transform_cache.hpp"
 #include "config/config.hpp"
 #include "image/transform.hpp"
 #include "routes/ids.hpp"
@@ -35,7 +42,16 @@ class Slots {
       public:
         explicit Slot(std::atomic<int> *n) : n_(n) {}
         Slot(Slot &&o) noexcept : n_(o.n_) { o.n_ = nullptr; }
+        Slot &operator=(Slot &&o) noexcept {
+            if (this != &o) {
+                if (n_) n_->fetch_sub(1);
+                n_ = o.n_;
+                o.n_ = nullptr;
+            }
+            return *this;
+        }
         Slot(const Slot &) = delete;
+        Slot &operator=(const Slot &) = delete;
         ~Slot() {
             if (n_) n_->fetch_sub(1);
         }
@@ -63,19 +79,6 @@ std::string pickAutoFormat(const std::string &accept, const std::string &origina
     return original == "png" || original == "webp" || original == "jpeg" ? original : "jpeg";
 }
 
-// short, stable fingerprint of the transformation for the ETag (FNV-1a, 64 bit)
-std::string fingerprint(const std::string &text) {
-    std::uint64_t h = 1469598103934665603ull;
-    for (unsigned char ch : text) {
-        h ^= ch;
-        h *= 1099511628211ull;
-    }
-    static const char *hex = "0123456789abcdef";
-    std::string out;
-    for (int i = 60; i >= 0; i -= 4) out += hex[(h >> i) & 0xF];
-    return out;
-}
-
 vipspp::ResizeOptions resizeOptions(image::Crop c) {
     switch (c) {
         case image::Crop::Fill: return {.fit = vipspp::Fit::Cover};
@@ -86,9 +89,38 @@ vipspp::ResizeOptions resizeOptions(image::Crop c) {
     return {.fit = vipspp::Fit::Fill};
 }
 
+// decode, transform, encode (blocking: run inside express::offload)
+std::string render(const std::string &original, const image::Transform &t, vipspp::Format format, int maxDim) {
+    try {
+        auto img = vipspp::Image::load(original);
+        if (t.resizes()) img.resize(t.width, t.height, resizeOptions(t.crop));
+        // w_ alone on a very tall image (or h_ on a very wide one) can still blow up
+        if (img.width() > maxDim || img.height() > maxDim)
+            throw express::HttpError(400, "Result would be " + std::to_string(img.width()) + "x" + std::to_string(img.height()) +
+                                              "; the limit is " + std::to_string(maxDim) + " per side");
+        img.toFormat(format, t.quality);
+        return img.toBuffer();
+    } catch (const vipspp::Error &e) {
+        throw express::HttpError(422, std::string("Cannot transform this image: ") + e.what());
+    }
+}
+
+// Caching headers go on successful image responses only: an error (404 / 503 ...) must never be
+// cached "immutable", nor carry an image Content-Type.
 void cacheHeaders(express::Res &res, const std::string &etag) {
     res.set("ETag", etag);
     res.set("Cache-Control", "public, max-age=31536000, immutable");
+}
+
+void notModified(express::Res &res, const std::string &etag) {
+    cacheHeaders(res, etag);
+    res.sendStatus(304);
+}
+
+void imageHeaders(express::Res &res, const std::string &etag, const std::string &mime, const char *xcache = nullptr) {
+    cacheHeaders(res, etag);
+    res.set("Content-Type", mime);
+    if (xcache) res.set("X-Cache", xcache);
 }
 
 }  // namespace
@@ -113,24 +145,28 @@ express::Router delivery(const Services &services) {
         if (!found) throw express::HttpError(404, "Image not found");
 
         std::string etag = "\"" + id + "\"";
-        cacheHeaders(res, etag);
         if (req.header("if-none-match") == etag) {
-            res.sendStatus(304);
+            notModified(res, etag);
             co_return;
         }
-        res.set("Content-Type", found->rec.mime);
         if (found->path) {
+            imageHeaders(res, etag, found->rec.mime);
             res.sendFile(*found->path);
             co_return;
         }
         auto key = found->rec.storageKey;  // drivers without a local file (S3 later)
         auto bytes = co_await express::offload([store, key] { return store->get(key); });
         if (!bytes) throw express::HttpError(404, "Image not found");
+        imageHeaders(res, etag, found->rec.mime);
         res.send(std::move(*bytes));
     });
 
     // ---- transformed
-    r.get("/:transforms/:id", [store, meta, maxDim, slots](express::Req req, express::Res res) -> express::Task<> {
+    auto cache = services.cache;
+    auto flights = std::make_shared<cache::SingleFlight>();
+    auto queueTimeout = std::chrono::milliseconds(c.transformQueueTimeoutMs);
+    r.get("/:transforms/:id", [store, meta, cache, flights, maxDim, slots, queueTimeout](express::Req req, express::Res res)
+                                  -> express::Task<> {
         std::string id = req.param("id");
         if (!isImageId(id)) throw express::HttpError(404, "Image not found");
         image::Transform t;
@@ -151,36 +187,73 @@ express::Router delivery(const Services &services) {
             throw express::HttpError(415, "This server cannot produce " + format + " images");
         if (t.format == "auto") res.vary("Accept");
 
-        std::string etag = "\"" + id + "-" + fingerprint(t.canonical() + "|" + format) + "\"";
-        cacheHeaders(res, etag);
+        std::string fp = cache::TransformCache::fingerprint(t.canonical(), format);
+        std::string etag = "\"" + id + "-" + fp.substr(0, 16) + "\"";
+        std::string mime = vipspp::mimeType(*outFormat);
         if (req.header("if-none-match") == etag) {
-            res.sendStatus(304);
+            notModified(res, etag);
             co_return;
         }
 
-        auto slot = slots->tryTake();
-        if (!slot) throw express::HttpError(503, "Server busy, try again").header("Retry-After", "1");
-
-        auto key = rec->storageKey;
-        std::string out = co_await express::offload([store, key, t, outFormat, maxDim] {
-            auto bytes = store->get(key);
-            if (!bytes) throw express::HttpError(404, "Image not found");
-            try {
-                auto img = vipspp::Image::load(*bytes);
-                if (t.resizes()) img.resize(t.width, t.height, resizeOptions(t.crop));
-                // w_ alone on a very tall image (or h_ on a very wide one) can still blow up
-                if (img.width() > maxDim || img.height() > maxDim)
-                    throw express::HttpError(400, "Result would be " + std::to_string(img.width()) + "x" +
-                                                      std::to_string(img.height()) + "; the limit is " +
-                                                      std::to_string(maxDim) + " per side");
-                img.toFormat(*outFormat, t.quality);
-                return img.toBuffer();
-            } catch (const vipspp::Error &e) {
-                throw express::HttpError(422, std::string("Cannot transform this image: ") + e.what());
+        // 1. made before?
+        std::string key = cache::TransformCache::keyFor(id, fp, vipspp::extension(*outFormat));
+        if (cache->enabled()) {
+            auto hit = co_await express::offload([cache, key, format] { return cache->lookup(key, format); });
+            if (hit) {
+                imageHeaders(res, etag, mime, "HIT");
+                if (hit->path)
+                    res.sendFile(*hit->path);
+                else
+                    res.send(std::move(hit->bytes));
+                co_return;
             }
-        });
-        res.set("Content-Type", vipspp::mimeType(*outFormat));
-        res.send(std::move(out));
+        }
+        cache->countMiss();
+
+        // 2. somebody is making exactly this right now? wait for their result
+        auto [flight, leader] = flights->join(key);
+        if (!leader) {
+            cache->countShared();
+            auto shared = co_await cache::wait(flight);
+            imageHeaders(res, etag, mime, "MISS");
+            res.send(std::string(*shared));
+            co_return;
+        }
+
+        // 3. make it: wait for a free slot (not forever), render, keep it
+        try {
+            auto slot = slots->tryTake();
+            auto deadline = std::chrono::steady_clock::now() + queueTimeout;
+            trantor::EventLoop *loop = trantor::EventLoop::getEventLoopOfCurrentThread();
+            while (!slot && loop && std::chrono::steady_clock::now() < deadline) {
+                co_await drogon::sleepCoro(loop, 0.02);
+                slot = slots->tryTake();
+            }
+            if (!slot) throw express::HttpError(503, "Server busy, try again").header("Retry-After", "1");
+
+            auto storageKey = rec->storageKey;
+            auto out = co_await express::offload([store, cache, storageKey, key, id, t, outFormat, maxDim] {
+                auto original = store->get(storageKey);
+                if (!original) throw express::HttpError(404, "Image not found");
+                auto bytes = std::make_shared<const std::string>(render(*original, t, *outFormat, maxDim));
+                cache->countRender();
+                try {
+                    cache->store(key, id, *bytes);
+                } catch (const std::exception &e) {
+                    // a full disk must not break image delivery: serve it, just don't keep it
+                    std::fprintf(stderr, "⚠️  cache: could not keep %s: %s\n", key.c_str(), e.what());
+                }
+                return bytes;
+            });
+            flight->finish(out, nullptr);
+            flights->leave(key);
+            imageHeaders(res, etag, mime, "MISS");
+            res.send(std::string(*out));
+        } catch (...) {
+            flight->finish(nullptr, std::current_exception());
+            flights->leave(key);
+            throw;
+        }
     });
 
     return r;

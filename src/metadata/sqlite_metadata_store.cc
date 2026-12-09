@@ -96,6 +96,16 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) {
          "  created_at    INTEGER NOT NULL"
          ")");
     exec("CREATE INDEX IF NOT EXISTS images_created_at ON images(created_at DESC)");
+    // Stage 3: cached transformation results (bytes in Storage under `key`)
+    exec("CREATE TABLE IF NOT EXISTS derived ("
+         "  key         TEXT PRIMARY KEY,"
+         "  image_id    TEXT NOT NULL REFERENCES images(id) ON DELETE CASCADE,"
+         "  bytes       INTEGER NOT NULL,"
+         "  created_at  INTEGER NOT NULL,"
+         "  last_access INTEGER NOT NULL"
+         ")");
+    exec("CREATE INDEX IF NOT EXISTS derived_last_access ON derived(last_access)");
+    exec("CREATE INDEX IF NOT EXISTS derived_image ON derived(image_id)");
 }
 
 SqliteMetadataStore::~SqliteMetadataStore() {
@@ -151,6 +161,83 @@ std::int64_t SqliteMetadataStore::count() const {
     Stmt s(db_, "SELECT COUNT(*) FROM images");
     s.step();
     return s.int64(0);
+}
+
+void SqliteMetadataStore::upsertDerived(const DerivedRecord &r) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_,
+           "INSERT INTO derived (key, image_id, bytes, created_at, last_access) VALUES (?, ?, ?, ?, ?) "
+           "ON CONFLICT(key) DO UPDATE SET bytes = excluded.bytes, last_access = excluded.last_access");
+    s.bind(1, r.key).bind(2, r.imageId).bind(3, static_cast<std::int64_t>(r.bytes)).bind(4, r.createdAt).bind(5, r.lastAccess);
+    s.step();
+}
+
+void SqliteMetadataStore::touchDerived(const std::vector<std::string> &keys, std::int64_t when) {
+    if (keys.empty()) return;
+    std::lock_guard<std::mutex> lk(m_);
+    exec("BEGIN");
+    try {
+        Stmt s(db_, "UPDATE derived SET last_access = ? WHERE key = ?");
+        for (const auto &k : keys) {
+            sqlite3_reset(s.raw());
+            s.bind(1, when).bind(2, k);
+            s.step();
+        }
+        exec("COMMIT");
+    } catch (...) {
+        exec("ROLLBACK");
+        throw;
+    }
+}
+
+DerivedStats SqliteMetadataStore::derivedStats() const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM derived");
+    s.step();
+    return {s.int64(0), s.int64(1)};
+}
+
+std::vector<DerivedRecord> SqliteMetadataStore::leastRecentlyUsed(int limit) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "SELECT key, image_id, bytes, created_at, last_access FROM derived ORDER BY last_access ASC, key LIMIT ?");
+    s.bind(1, std::int64_t{limit});
+    std::vector<DerivedRecord> out;
+    while (s.step())
+        out.push_back({s.text(0), s.text(1), static_cast<std::uint64_t>(s.int64(2)), s.int64(3), s.int64(4)});
+    return out;
+}
+
+void SqliteMetadataStore::removeDerived(const std::vector<std::string> &keys) {
+    if (keys.empty()) return;
+    std::lock_guard<std::mutex> lk(m_);
+    exec("BEGIN");
+    try {
+        Stmt s(db_, "DELETE FROM derived WHERE key = ?");
+        for (const auto &k : keys) {
+            sqlite3_reset(s.raw());
+            s.bind(1, k);
+            s.step();
+        }
+        exec("COMMIT");
+    } catch (...) {
+        exec("ROLLBACK");
+        throw;
+    }
+}
+
+std::int64_t SqliteMetadataStore::removeDerivedOf(const std::string &imageId) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "DELETE FROM derived WHERE image_id = ?");
+    s.bind(1, imageId);
+    s.step();
+    return sqlite3_changes(db_);
+}
+
+std::int64_t SqliteMetadataStore::removeAllDerived() {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "DELETE FROM derived");
+    s.step();
+    return sqlite3_changes(db_);
 }
 
 void SqliteMetadataStore::healthCheck() const {

@@ -22,6 +22,13 @@ class SqliteMetadataStore : public MetadataStore {
     bool remove(const std::string &id) override;
     std::vector<ImageRecord> list(int limit, int offset) const override;
     std::int64_t count() const override;
+    void upsertDerived(const DerivedRecord &r) override;
+    void touchDerived(const std::vector<std::string> &keys, std::int64_t when) override;
+    DerivedStats derivedStats() const override;
+    std::vector<DerivedRecord> leastRecentlyUsed(int limit) const override;
+    void removeDerived(const std::vector<std::string> &keys) override;
+    std::int64_t removeDerivedOf(const std::string &imageId) override;
+    std::int64_t removeAllDerived() override;
     void healthCheck() const override;
 
   private:

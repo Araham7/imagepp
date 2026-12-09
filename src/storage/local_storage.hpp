@@ -15,6 +15,7 @@ class LocalStorage : public Storage {
     std::optional<std::string> get(const std::string &key) const override;
     std::optional<ObjectInfo> stat(const std::string &key) const override;
     bool remove(const std::string &key) override;
+    std::size_t removePrefix(const std::string &prefix) override;
     std::optional<std::string> localPath(const std::string &key) const override;
     void healthCheck() const override;
 

@@ -7,7 +7,32 @@ All notable changes to imagepp are listed here. The format follows
 ## [Unreleased]
 
 ### Planned
-- Stage 3: disk cache for transformed images.
+- Stage 4: per-app API keys and secrets, signed uploads and URLs, EXIF stripping of originals.
+
+## [0.5.0] - 2026-12-09 — Stage 3: transform cache
+
+### Added
+- Transform cache: results stored under `derived/<id>/` through the Storage interface and served
+  with `X-Cache: HIT` (first request `MISS`); key = SHA-256 of canonical transform + format.
+- `derived` table (size, last access) with `ON DELETE CASCADE`; last-access times written in batches.
+- LRU eviction above `CACHE_MAX_SIZE` down to 90 %, background sweeper every `CACHE_SWEEP_INTERVAL`
+  seconds and after every 100 new results.
+- Single-flight: identical concurrent requests share one render (non-blocking coroutine wait).
+- `TRANSFORM_QUEUE_TIMEOUT`: wait for a free transform slot before answering 503.
+- Broken cached files (wrong magic bytes) are deleted and rendered again; a failing cache write
+  doesn't fail the request.
+- `DELETE /api/v1/images/:id/cache`, `DELETE /api/v1/cache`, `GET /api/v1/cache/stats`; cache
+  numbers in `/health`; `CACHE_ENABLED=false` to turn it off.
+- Deleting an image deletes its cached results.
+- `Storage::removePrefix`.
+- Tests for the cache (hit/miss, broken files, eviction order, purge, cascade, disabled mode).
+
+### Changed
+- ETags of transformed images now come from the same SHA-256 fingerprint as the cache key.
+
+### Fixed
+- Error responses on `/img` (400 / 404 / 503) no longer carry `Cache-Control: immutable`, `ETag` or an
+  image `Content-Type`.
 
 ## [0.4.0] - 2026-12-09 — Stage 2: on-the-fly transforms
 
@@ -64,7 +89,8 @@ All notable changes to imagepp are listed here. The format follows
 - `GET /` and `GET /health` (503 when storage is not writable).
 - Storage tests.
 
-[Unreleased]: https://github.com/Araham7/imagepp/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Araham7/imagepp/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Araham7/imagepp/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Araham7/imagepp/releases/tag/v0.4.0
 [0.3.0]: https://github.com/Araham7/imagepp/releases/tag/v0.3.0
 [0.2.0]: https://github.com/Araham7/imagepp/releases/tag/v0.2.0
