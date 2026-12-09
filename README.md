@@ -1,6 +1,6 @@
 # imagepp
 
-[![CI](https://github.com/Araham7/imagepp/actions/workflows/ci.yml/badge.svg)](https://github.com/Araham7/imagepp/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/Araham7/imagepp/ci.yml?branch=main&label=CI)](https://github.com/Araham7/imagepp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Self-hosted image service in C++20 — Cloudinary-style uploads and URL transforms, built on
