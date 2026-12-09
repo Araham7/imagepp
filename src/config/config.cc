@@ -29,6 +29,9 @@ const Config &load(const std::string &envFile) {
     c.dbPath = env::get("DB_PATH", "./data/imagepp.db");
     c.maxUploadSize = env::get("MAX_UPLOAD_SIZE", "5mb");
     c.maxDimension = static_cast<int>(env::getInt("MAX_DIMENSION", 8000));
+    c.apiKey = env::get("API_KEY");
+    c.apiRateLimit = static_cast<int>(env::getInt("API_RATE_LIMIT", 600));
+    c.uploadRateLimit = static_cast<int>(env::getInt("UPLOAD_RATE_LIMIT", 60));
     c.publicUrl = env::get("PUBLIC_URL");
     while (!c.publicUrl.empty() && c.publicUrl.back() == '/') c.publicUrl.pop_back();
 
@@ -43,6 +46,15 @@ const Config &load(const std::string &envFile) {
         throw std::runtime_error("MAX_UPLOAD_SIZE must be a size like 5mb or 500kb");
     }
     if (c.maxDimension < 16 || c.maxDimension > 65535) throw std::runtime_error("MAX_DIMENSION must be 16..65535");
+    if (c.apiRateLimit < 1 || c.uploadRateLimit < 1)
+        throw std::runtime_error("API_RATE_LIMIT and UPLOAD_RATE_LIMIT must be at least 1");
+
+    // fail fast: never run production with an open or guessable API
+    if (c.isProduction() && (c.apiKey.size() < 32 || c.apiKey.rfind("change-me", 0) == 0))
+        throw std::runtime_error("API_KEY must be set to a random value of at least 32 characters in production "
+                                 "(generate one with: openssl rand -hex 32)");
+    if (!c.apiKey.empty() && c.apiKey.size() < 16)
+        throw std::runtime_error("API_KEY is too short: use at least 16 characters (openssl rand -hex 32)");
 
     gConfig = c;
     gLoaded = true;

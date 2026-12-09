@@ -38,9 +38,12 @@ jobs:
 
       - name: Smoke test (start server, upload, fetch)
         run: |
+          export API_KEY=$(openssl rand -hex 32)
           PORT=4000 ./build/imagepp &
           for i in $(seq 1 20); do curl -fs localhost:4000/health && break; sleep 0.5; done
-          ID=$(curl -fs -F file=@tests/fixtures/photo.png localhost:4000/api/v1/upload | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
+          # without the key: 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -F file=@tests/fixtures/photo.png localhost:4000/api/v1/upload)" = 401
+          ID=$(curl -fs -H "Authorization: Bearer $API_KEY" -F file=@tests/fixtures/photo.png localhost:4000/api/v1/upload | python3 -c "import sys,json;print(json.load(sys.stdin)['id'])")
           curl -fs -o /tmp/got.png localhost:4000/img/$ID
           cmp /tmp/got.png tests/fixtures/photo.png
           kill %1
