@@ -24,6 +24,7 @@
    Every route is rate limited per IP and needs a key with the right permission (security/auth.hpp):
    root API_KEY or an app "appId:secret". POST /upload also accepts a signed upload instead.          */
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <chrono>
 
@@ -31,6 +32,10 @@
 #include "image/image_info.hpp"
 #include "routes/ids.hpp"
 #include "image/clean_original.hpp"
+#include "image/render.hpp"
+#include "images/organize.hpp"
+#include "images/presets.hpp"
+#include "net/remote_fetch.hpp"
 #include "middlewares/auth.middleware.hpp"
 #include "routes/routes.hpp"
 
@@ -88,6 +93,68 @@ std::string accessParam(const std::string &a) {
     throw express::HttpError(400, "access must be 'public' or 'private'");
 }
 
+std::int64_t num(const std::string &v, const char *name) {
+    if (v.empty()) return 0;
+    try {
+        std::size_t used = 0;
+        long long n = std::stoll(v, &used);
+        if (used != v.size() || n < 0) throw std::invalid_argument(name);
+        return n;
+    } catch (const std::exception &) {
+        throw express::HttpError(400, std::string(name) + ": a whole number");
+    }
+}
+
+std::vector<std::string> queryList(const express::Req &req, const char *name) {
+    // ?tag=a,b
+    return images::tagsFromCsv(req.query(name));
+}
+
+metadata::SearchQuery searchQuery(const express::Req &req) {
+    metadata::SearchQuery q;
+    try {
+        if (req.queries().count("folder")) q.folder = images::normalizeFolder(req.query("folder"));
+        q.recursive = req.query("recursive") == "true" || req.query("recursive") == "1";
+        q.allTags = queryList(req, "tag");
+        q.anyTags = queryList(req, "anyTag");
+    } catch (const std::invalid_argument &e) {
+        throw express::HttpError(400, e.what());
+    }
+    q.format = req.query("format") == "jpg" ? "jpeg" : req.query("format");
+    q.access = req.query("access");
+    if (!q.access.empty() && q.access != "public" && q.access != "private") throw express::HttpError(400, "access: public or private");
+    q.text = req.query("q");
+    if (q.text.size() > 200) throw express::HttpError(400, "q: at most 200 characters");
+    q.contentHash = req.query("hash");
+    for (const auto &[k, v] : req.queries()) {
+        if (k.rfind("context.", 0) == 0) {
+            q.contextKey = k.substr(8);
+            q.contextValue = v;
+            for (char c : q.contextKey)
+                if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.'))
+                    throw express::HttpError(400, "context key: letters, digits, '-', '_', '.'");
+        }
+    }
+    q.minWidth = static_cast<int>(num(req.query("minWidth"), "minWidth"));
+    q.maxWidth = static_cast<int>(num(req.query("maxWidth"), "maxWidth"));
+    q.minHeight = static_cast<int>(num(req.query("minHeight"), "minHeight"));
+    q.maxHeight = static_cast<int>(num(req.query("maxHeight"), "maxHeight"));
+    q.minBytes = num(req.query("minBytes"), "minBytes");
+    q.maxBytes = num(req.query("maxBytes"), "maxBytes");
+    q.createdAfter = num(req.query("createdAfter"), "createdAfter");
+    q.createdBefore = num(req.query("createdBefore"), "createdBefore");
+    std::string sort = req.query("sort", "created_at");
+    if (sort == "created") sort = "created_at";
+    if (sort == "updated") sort = "updated_at";
+    if (sort != "created_at" && sort != "updated_at" && sort != "bytes" && sort != "width" && sort != "height" && sort != "id")
+        throw express::HttpError(400, "sort: created_at, updated_at, bytes, width, height or id");
+    q.sort = sort;
+    q.ascending = req.query("order") == "asc";
+    q.limit = std::clamp(std::atoi(req.query("limit", "20").c_str()), 1, 100);
+    q.offset = std::max(0, std::atoi(req.query("offset", "0").c_str()));
+    return q;
+}
+
 // the uploader's file name is only shown back, never used as a path: keep it short and printable
 std::string cleanName(const std::string &name) {
     std::string out;
@@ -113,6 +180,13 @@ express::Json imageJson(const metadata::ImageRecord &r, const express::Req &req)
         static_cast<int64_t>(r.bytes), "originalName", r.originalName, "createdAt", static_cast<int64_t>(r.createdAt),
         "updatedAt", static_cast<int64_t>(r.updatedAt ? r.updatedAt : r.createdAt));
     j["access"] = r.access.empty() ? "public" : r.access;
+    j["folder"] = r.folder;
+    express::Json tags(::Json::arrayValue);
+    for (const auto &t : r.tags) tags.append(t);
+    j["tags"] = tags;
+    j["context"] = images::contextToJson(r.context);
+    if (!r.contentHash.empty()) j["hash"] = r.contentHash;
+    if (!r.placeholder.empty()) j["placeholder"] = r.placeholder;
     if (r.trashed()) j["deletedAt"] = static_cast<int64_t>(r.deletedAt);
     return j;
 }
@@ -146,50 +220,185 @@ express::Router api(const Services &services) {
         {.windowMs = fifteenMinutes, .limit = c.uploadRateLimit, .message = "Too many uploads, try again later"});
 
     // memory storage: the bytes go to our Storage, not to a temp folder
-    auto upload = express::upload({.memory = true, .limits = {.fileSize = c.maxUploadSize, .files = 1, .fields = 20}});
+    auto upload = express::upload({.memory = true, .limits = {.fileSize = c.maxUploadSize, .files = 1, .fields = 30}});
     int maxDim = c.maxDimension;
 
-    // an API key with "upload", or a signed upload (browser straight to imagepp): key, timestamp,
-    // signature + the signed fields (id, access). Optional fields: id (choose the id), access.
+    // upload: multipart "file" (or "url"), optional id, folder, tags, context, access, preset,
+    // eager, onDuplicate. Who may: a key with "upload", a signed upload (key, timestamp,
+    // signature), or nobody at all with an unsigned preset ({file, preset} only).
     int ttl = c.uploadSignatureTtl;
-    r.post("/upload", uploadLimit, upload.single("file"), [store, meta, maxDim, auth, ttl, S](express::Req req, express::Res res) -> express::Task<> {
+    auto named = services.named;
+    auto eager = services.eager;
+    r.post("/upload", uploadLimit, upload.single("file"), [store, meta, maxDim, auth, ttl, named, eager, S](express::Req req, express::Res res) -> express::Task<> {
+        const auto &cfg = config::get();
         const express::Json &f = express::fields(req);
-        auto field = [&](const char *k) { return f.isObject() && f[k].isString() ? f[k].asString() : std::string(); };
+        std::map<std::string, std::string> fields;
+        if (f.isObject())
+            for (const auto &k : f.getMemberNames())
+                if (f[k].isString()) fields[k] = f[k].asString();
+        auto field = [&](const char *k) {
+            auto it = fields.find(k);
+            return it == fields.end() ? std::string() : it->second;
+        };
+
+        // ---- preset (needed first: it may allow unsigned uploads)
+        std::optional<images::Preset> preset;
+        if (!field("preset").empty()) {
+            std::string name = field("preset");
+            auto stored = co_await express::offload([meta, name] { return meta->findPreset(name); });
+            if (!stored) throw express::HttpError(400, "Unknown preset '" + name + "'");
+            preset = images::Preset::fromJson(name, express::parseJson(stored->settings), [](const std::string &) {});
+        }
+
+        // ---- who is uploading
         const auto *p = middlewares::principal(req);
-        bool signedUpload = false;
+        std::string how = "key";
         if (!p) {
-            std::map<std::string, std::string> all;
-            if (f.isObject())
-                for (const auto &k : f.getMemberNames())
-                    if (f[k].isString()) all[k] = f[k].asString();
-            auto now = nowSeconds();
-            auto who = co_await express::offload([auth, all, now, ttl] { return auth->verifyUpload(all, now, ttl); });
-            req.set("principal", security::Principal{"signed-upload:" + who.actor, who.name, security::Upload});
-            signedUpload = true;
+            bool signedTry = fields.count("signature") || fields.count("key");
+            if (!signedTry && preset && preset->allowUnsigned) {
+                for (const auto &[k, v] : fields)
+                    if (k != "preset") throw express::HttpError(400, "Unsigned uploads accept only 'file' and 'preset' (field '" + k + "' given)");
+                req.set("principal", security::Principal{"unsigned-preset:" + preset->name, preset->name, security::Upload});
+                how = "unsigned";
+            } else {
+                auto now = nowSeconds();
+                auto who = co_await express::offload([auth, fields, now, ttl] { return auth->verifyUpload(fields, now, ttl); });
+                req.set("principal", security::Principal{"signed-upload:" + who.actor, who.name, security::Upload});
+                how = "signed";
+            }
         } else if (!p->can(security::Upload)) {
             throw express::HttpError(403, "This key may not upload (needs the 'upload' permission)");
         }
 
-        auto v = std::make_shared<images::NewVersion>(readUpload(req, maxDim));
+        // ---- settings: preset, then the request's own fields
         metadata::ImageRecord rec;
+        std::vector<std::string> eagerList;
+        std::string onDuplicate = cfg.onDuplicate;
+        std::string incoming;
+        try {
+            if (preset) {
+                if (preset->folder) rec.folder = *preset->folder;
+                rec.tags = preset->tags;
+                rec.context = preset->context;
+                if (preset->access) rec.access = *preset->access;
+                eagerList = preset->eager;
+                if (!preset->onDuplicate.empty()) onDuplicate = preset->onDuplicate;
+                incoming = preset->transformation;
+            }
+            if (fields.count("folder")) rec.folder = images::normalizeFolder(field("folder"));
+            if (fields.count("tags")) {
+                auto extra = images::tagsFromCsv(field("tags"));
+                rec.tags.insert(rec.tags.end(), extra.begin(), extra.end());
+            }
+            rec.tags = images::normalizeTags(rec.tags);
+            if (fields.count("context")) rec.context = images::contextFromText(field("context"));
+            if (fields.count("access")) rec.access = accessParam(field("access"));
+            if (fields.count("eager")) {
+                auto extra = images::splitEager(field("eager"));
+                eagerList.insert(eagerList.end(), extra.begin(), extra.end());
+            }
+            if (eagerList.size() > 10) throw std::invalid_argument("eager: at most 10 transformations");
+            for (const auto &e : eagerList) eager->validate(e);
+            if (fields.count("onDuplicate")) {
+                onDuplicate = field("onDuplicate");
+                if (onDuplicate != "allow" && onDuplicate != "reject" && onDuplicate != "reuse")
+                    throw std::invalid_argument("onDuplicate: allow, reject or reuse");
+            }
+        } catch (const image::TransformError &e) {
+            throw express::HttpError(400, std::string("Bad transformation: ") + e.what());
+        } catch (const std::invalid_argument &e) {
+            throw express::HttpError(400, e.what());
+        }
+        if (rec.access.empty()) rec.access = "public";
         rec.id = field("id").empty() ? newImageId() : field("id");
         if (!isImageId(rec.id)) throw express::HttpError(422, "id must be 1-64 letters, digits, '-' or '_' (and not v + digits)");
-        rec.access = accessParam(field("access"));
-        rec.originalName = cleanName(express::file(req, "file")->originalname);
+
+        // ---- the bytes: a file, or a URL
+        auto bytes = std::make_shared<std::string>();
+        const express::UploadedFile *file = express::file(req, "file");
+        std::string url = field("url");
+        if (file && !url.empty()) throw express::HttpError(400, "Send a 'file' or a 'url', not both");
+        std::uint64_t limit = express::parseBytes(cfg.maxUploadSize);
+        if (preset && preset->maxBytes) limit = std::min<std::uint64_t>(limit, preset->maxBytes);
+        if (file) {
+            *bytes = file->buffer;
+            rec.originalName = cleanName(file->originalname);
+        } else if (!url.empty()) {
+            if (!cfg.remoteUpload) throw express::HttpError(400, "Upload from URL is turned off on this server");
+            if (how == "unsigned") throw express::HttpError(400, "Unsigned uploads can't fetch URLs");
+            net::FetchOptions fo{.maxBytes = limit, .allowPrivate = cfg.remoteUploadAllowPrivate};
+            auto got = co_await express::offload([url, fo] {
+                try {
+                    return net::fetchRemote(url, fo);
+                } catch (const net::FetchError &e) {
+                    throw express::HttpError(e.status(), e.what());
+                }
+            });
+            *bytes = std::move(got.bytes);
+            rec.originalName = cleanName(got.fileName);
+        } else {
+            throw express::HttpError(400, "Send the image as multipart/form-data in the 'file' field (or a 'url')");
+        }
+        if (bytes->size() > limit) throw express::HttpError(413, "Image is larger than " + std::to_string(limit) + " bytes");
+        auto info = image::detect(*bytes);
+        if (!info) throw express::HttpError(415, "Unsupported file: only JPEG, PNG and WebP images are accepted");
+        if (preset && !preset->allowedFormats.empty() &&
+            std::find(preset->allowedFormats.begin(), preset->allowedFormats.end(), info->name) == preset->allowedFormats.end())
+            throw express::HttpError(415, "This preset accepts only some formats; " + info->name + " is not one of them");
+        if (info->width > maxDim || info->height > maxDim)
+            throw express::HttpError(422, "Image is " + std::to_string(info->width) + "x" + std::to_string(info->height) +
+                                              "; the limit is " + std::to_string(maxDim) + "x" + std::to_string(maxDim));
         rec.createdAt = nowSeconds();
         rec.updatedAt = rec.createdAt;
 
-        rec = co_await express::offload([store, meta, rec, v]() mutable {
-            clean(*v);
-            rec.format = v->info.name;
-            rec.mime = v->info.mime;
-            rec.width = v->info.width;
-            rec.height = v->info.height;
-            rec.bytes = v->bytes.size();
+        // ---- process, check duplicates, store (blocking work)
+        auto lookup = named ? named->lookupFn() : image::NamedLookup{};
+        struct Outcome {
+            metadata::ImageRecord rec;
+            std::vector<std::string> duplicates;
+            bool reused = false;
+        };
+        auto out = co_await express::offload([store, meta, rec, bytes, info = *info, incoming, onDuplicate, lookup, maxDim]() mutable {
+            images::NewVersion v{std::move(*bytes), info, rec.originalName};
+            if (!incoming.empty()) {
+                // the preset's transformation replaces the original (e.g. limit it to 1024 px)
+                try {
+                    auto t = image::parseTransform(incoming, maxDim, lookup).resolved({}, maxDim);
+                    std::string fmt = t.format.empty() || t.format == "auto" ? image::defaultFormatOf(info.name) : t.format;
+                    v.bytes = image::render(v.bytes, t, *vipspp::formatFromString(fmt), maxDim);
+                    auto again = image::detect(v.bytes);
+                    if (!again) throw express::HttpError(422, "The preset's transformation made an unreadable image");
+                    v.info = *again;
+                } catch (const image::TransformError &e) {
+                    throw express::HttpError(400, std::string("Preset transformation: ") + e.what());
+                } catch (const image::RenderLimitError &e) {
+                    throw express::HttpError(400, e.what());
+                } catch (const vipspp::Error &e) {
+                    throw express::HttpError(422, std::string("Cannot transform this image: ") + e.what());
+                }
+            } else {
+                clean(v);
+            }
+            Outcome o;
+            rec.contentHash = images::ImageService::contentHash(v.bytes);
+            for (const auto &d : meta->findByHash(rec.contentHash)) o.duplicates.push_back(d.id);
+            if (!o.duplicates.empty() && onDuplicate == "reject")
+                throw express::HttpError(409, "The same image is already stored as '" + o.duplicates.front() + "'");
+            if (!o.duplicates.empty() && onDuplicate == "reuse") {
+                o.rec = *meta->find(o.duplicates.front());
+                o.reused = true;
+                return o;
+            }
+            rec.format = v.info.name;
+            rec.mime = v.info.mime;
+            rec.width = v.info.width;
+            rec.height = v.info.height;
+            rec.bytes = v.bytes.size();
+            rec.placeholder = images::ImageService::placeholderFor(v.bytes);
             // a random key, not the id: ids can be renamed, keys never move
-            rec.storageKey = images::ImageService::newOriginalKey(v->info.ext);
+            rec.storageKey = images::ImageService::newOriginalKey(v.info.ext);
             if (meta->findAny(rec.id)) throw express::HttpError(409, "An image with id '" + rec.id + "' already exists");
-            store->put(rec.storageKey, v->bytes);  // bytes first, then the row: a row never points at nothing
+            store->put(rec.storageKey, v.bytes);  // bytes first, then the row: a row never points at nothing
             try {
                 meta->insert(rec);
             } catch (const metadata::MetadataError &) {
@@ -199,27 +408,58 @@ express::Router api(const Services &services) {
                 store->remove(rec.storageKey);
                 throw;
             }
-            return rec;
+            o.rec = meta->find(rec.id).value_or(rec);
+            return o;
         });
-        audit(S, req, "image.upload", rec.id, signedUpload ? "{\"signed\":true}" : "");
-        res.status(201).json(imageJson(rec, req));
+
+        auto j = imageJson(out.rec, req);
+        if (out.reused) {
+            j["reused"] = true;
+            audit(S, req, "image.upload_reused", out.rec.id, "{\"how\":\"" + how + "\"}");
+            res.status(200).json(j);
+            co_return;
+        }
+        if (!out.duplicates.empty()) {
+            express::Json d(::Json::arrayValue);
+            for (const auto &id : out.duplicates) d.append(id);
+            j["duplicateOf"] = d;
+        }
+        if (!eagerList.empty()) {
+            eager->enqueue(out.rec, eagerList);
+            express::Json e(::Json::arrayValue);
+            for (const auto &t : eagerList)
+                e.append(express::obj("transformation", t, "url", baseUrl(req) + "/img/" + t + "/" + out.rec.id, "status", "queued"));
+            j["eager"] = e;
+        }
+        audit(S, req, "image.upload", out.rec.id, "{\"how\":\"" + how + "\"}");
+        res.status(201).json(j);
     });
 
-    r.get("/images", need(Read), [meta](express::Req req, express::Res res) -> express::Task<> {
-        int limit = std::clamp(std::atoi(req.query("limit", "20").c_str()), 1, 100);
-        int offset = std::max(0, std::atoi(req.query("offset", "0").c_str()));
-        auto [rows, total] = co_await express::offload([meta, limit, offset] {
-            return std::make_pair(meta->list(limit, offset), meta->count());
-        });
+    // list + search: GET /api/v1/images?folder=avatars&recursive=true&tag=a,b&anyTag=x,y&format=png
+    //   &access=private&context.userId=42&q=text&minWidth=&maxWidth=&minBytes=&createdAfter=&sort=bytes&order=asc
+    auto search = [meta](express::Req req, express::Res res) -> express::Task<> {
+        auto q = searchQuery(req);
+        auto [rows, total] = co_await express::offload([meta, q] { return std::make_pair(meta->search(q), meta->countSearch(q)); });
         express::Json list(::Json::arrayValue);
         for (const auto &row : rows) list.append(imageJson(row, req));
         res.json(express::obj("total", static_cast<int64_t>(total), "count", static_cast<int64_t>(rows.size()), "limit",
-                              limit, "offset", offset, "images", list));
-    });
+                              q.limit, "offset", q.offset, "images", list));
+    };
+    r.get("/images", need(Read), search);
+    r.get("/search", need(Read), search);
 
-    r.get("/images/:id", need(Read), [meta](express::Req req, express::Res res) -> express::Task<> {
+    r.get("/images/:id", need(Read), [meta, store](express::Req req, express::Res res) -> express::Task<> {
         std::string id = checkedId(req);
-        auto rec = co_await express::offload([meta, id] { return meta->find(id); });
+        auto rec = co_await express::offload([meta, store, id]() -> std::optional<metadata::ImageRecord> {
+            auto r = meta->find(id);
+            if (r && r->placeholder.empty()) {  // made before Stage 6: make the placeholder once, now
+                if (auto bytes = store->get(r->storageKey)) {
+                    r->placeholder = images::ImageService::placeholderFor(*bytes);
+                    if (!r->placeholder.empty()) meta->setPlaceholder(id, r->placeholder);
+                }
+            }
+            return r;
+        });
         if (!rec) throw express::HttpError(404, "Image not found");
         res.json(imageJson(*rec, req));
     });
@@ -366,6 +606,7 @@ express::Router api(const Services &services) {
         res.json(cacheJson(s));
     });
 
+    organizeRoutes(r, services);
     securityRoutes(r, services);
     return r;
 }

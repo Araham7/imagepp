@@ -5,7 +5,9 @@
 #include <memory>
 
 #include "cache/transform_cache.hpp"
+#include "images/eager.hpp"
 #include "images/image_service.hpp"
+#include "images/named_transforms.hpp"
 #include "security/audit_log.hpp"
 #include "security/auth.hpp"
 #include "metadata/metadata_store.hpp"
@@ -21,6 +23,8 @@ struct Services {
     std::shared_ptr<images::ImageService> images;       // trash, versions, rename (Stage 3.5)
     std::shared_ptr<security::Authenticator> auth;      // keys, apps, signatures (Stage 4)
     std::shared_ptr<security::AuditLog> audit;          // who did what (Stage 4)
+    std::shared_ptr<images::NamedTransforms> named;     // t_<name> (Stage 5)
+    std::shared_ptr<images::EagerRenderer> eager;       // transformations made right after upload (Stage 5)
 };
 
 void buildApp(express::App &app, const Services &services);  // config::load() must have run

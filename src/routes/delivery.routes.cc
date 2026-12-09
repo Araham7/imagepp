@@ -31,6 +31,7 @@
 #include "cache/single_flight.hpp"
 #include "cache/transform_cache.hpp"
 #include "config/config.hpp"
+#include "image/render.hpp"
 #include "image/transform.hpp"
 #include "routes/ids.hpp"
 #include "routes/routes.hpp"
@@ -84,37 +85,38 @@ class Slots {
 };
 
 // f_auto: the best format this browser says it accepts
-std::string pickAutoFormat(const std::string &accept, const std::string &original) {
-    if (accept.find("image/avif") != std::string::npos && vipspp::supports(vipspp::Format::Avif)) return "avif";
-    if (accept.find("image/webp") != std::string::npos) return "webp";
-    return original == "png" || original == "webp" || original == "jpeg" ? original : "jpeg";
-}
-
-vipspp::ResizeOptions resizeOptions(image::Crop c) {
-    switch (c) {
-        case image::Crop::Fill: return {.fit = vipspp::Fit::Cover};
-        case image::Crop::Thumb: return {.fit = vipspp::Fit::Cover, .position = vipspp::Position::Attention};
-        case image::Crop::Fit: return {.fit = vipspp::Fit::Inside};
-        case image::Crop::Scale: break;
-    }
-    return {.fit = vipspp::Fit::Fill};
-}
+using image::defaultFormatOf;
+using image::pickAutoFormat;
 
 // decode, transform, encode (blocking: run inside express::offload)
-std::string render(const std::string &original, const image::Transform &t, vipspp::Format format, int maxDim) {
+std::string renderHttp(const std::string &original, const image::Transform &t, vipspp::Format format, int maxDim) {
     try {
-        auto img = vipspp::Image::load(original);
-        if (t.resizes()) img.resize(t.width, t.height, resizeOptions(t.crop));
-        // w_ alone on a very tall image (or h_ on a very wide one) can still blow up
-        if (img.width() > maxDim || img.height() > maxDim)
-            throw express::HttpError(400, "Result would be " + std::to_string(img.width()) + "x" + std::to_string(img.height()) +
-                                              "; the limit is " + std::to_string(maxDim) + " per side");
-        img.toFormat(format, t.quality);
-        return img.toBuffer();
+        return image::render(original, t, format, maxDim);
+    } catch (const image::RenderLimitError &e) {
+        throw express::HttpError(400, e.what());
     } catch (const vipspp::Error &e) {
         throw express::HttpError(422, std::string("Cannot transform this image: ") + e.what());
     }
 }
+
+image::ClientHints hintsOf(const express::Req &req) {
+    image::ClientHints h;
+    auto num = [](const std::string &v) {
+        try {
+            return v.empty() ? 0.0 : std::stod(v);
+        } catch (const std::exception &) {
+            return 0.0;
+        }
+    };
+    std::string w = req.header("sec-ch-width");
+    if (w.empty()) w = req.header("width");
+    h.width = static_cast<int>(std::clamp(num(w), 0.0, 100000.0));
+    std::string d = req.header("sec-ch-dpr");
+    if (d.empty()) d = req.header("dpr");
+    h.dpr = std::clamp(num(d), 0.0, 10.0);
+    return h;
+}
+
 
 // Caching headers go on successful image responses only: an error (404 / 503 ...) must never be
 // cached, nor carry an image Content-Type.
@@ -175,7 +177,46 @@ struct Ctx {
     std::chrono::milliseconds queueTimeout{2000};
     std::shared_ptr<security::Authenticator> auth;
     std::string signedDelivery = "off";
+    image::NamedLookup named;  // t_<name> (Stage 5)
+    std::function<bool(const std::string &)> unsignedNamed;  // "t_avatar" alone and allowed without signature
 };
+
+// /img/[tx/]initials:<name>: letters on a colour from the name. A pure function of the URL, so
+// cached for a year; not kept in the disk cache (it's tiny and fast to draw).
+express::Task<> serveInitials(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::string name,
+                              std::string transforms) {
+    for (auto &c : name)
+        if (c == '_' || c == '+') c = ' ';
+    if (name.empty() || name.size() > 100) throw express::HttpError(400, "initials: give a name of 1-100 characters");
+    image::Transform t;
+    try {
+        if (!transforms.empty()) t = image::parseTransform(transforms, ctx->maxDim, ctx->named).resolved(hintsOf(req), ctx->maxDim);
+    } catch (const image::TransformError &e) {
+        throw express::HttpError(400, std::string("Bad transformation: ") + e.what());
+    }
+    std::string format = t.format.empty() ? "png" : t.format == "auto" ? pickAutoFormat(req.header("accept"), "png") : t.format;
+    if (t.format == "auto") res.vary("Accept");
+    auto outFormat = vipspp::formatFromString(format);
+    if (!outFormat || !vipspp::supports(*outFormat)) throw express::HttpError(415, "This server cannot produce " + format + " images");
+    std::string fp = cache::TransformCache::fingerprint("initials|" + name + "|" + t.canonical(), format);
+    Caching caching{"\"initials-" + fp.substr(0, 20) + "\"", true, ctx->maxAge, false, 0};
+    if (req.header("if-none-match") == caching.etag) {
+        notModified(res, caching);
+        co_return;
+    }
+    int maxDim = ctx->maxDim;
+    auto bytes = co_await express::offload([name, t, outFormat, maxDim] {
+        try {
+            return image::renderInitials(name, t, *outFormat, maxDim);
+        } catch (const image::RenderLimitError &e) {
+            throw express::HttpError(400, e.what());
+        } catch (const vipspp::Error &e) {
+            throw express::HttpError(422, std::string("Cannot draw initials: ") + e.what());
+        }
+    });
+    imageHeaders(res, caching, vipspp::mimeType(*outFormat));
+    res.send(std::move(bytes));
+}
 
 express::Task<> serveOriginal(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::string id,
                               std::optional<int> version, Access access) {
@@ -212,21 +253,30 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
                                  std::string transforms, std::optional<int> version, Access access) {
     if (!isImageId(id)) throw express::HttpError(404, "Image not found");
     int maxDim = ctx->maxDim;
-    image::Transform t;
+    image::Transform parsed, t;
     try {
-        t = image::parseTransform(transforms, maxDim);
+        parsed = image::parseTransform(transforms, maxDim, ctx->named);
+        t = parsed.resolved(hintsOf(req), maxDim);
     } catch (const image::TransformError &e) {
         throw express::HttpError(400, std::string("Bad transformation: ") + e.what());
     }
+    if (parsed.widthAuto) res.vary("Sec-CH-Width"), res.vary("Width");
+    if (parsed.dprAuto) res.vary("Sec-CH-DPR"), res.vary("DPR");
 
     auto svc = ctx->images;
     auto store = ctx->store;
     auto cache = ctx->cache;
     auto rec = co_await express::offload([svc, id, version] { return svc->resolve(id, version); });
+    bool fallback = false;
+    if (!rec && !t.defaultImage.empty()) {  // d_<id>: show the default image instead
+        auto def = t.defaultImage;
+        rec = co_await express::offload([svc, def] { return svc->resolve(def, std::nullopt); });
+        fallback = rec.has_value();
+    }
     if (!rec) throw express::HttpError(404, version ? "Image version not found" : "Image not found");
     checkPrivate(*rec, access);
 
-    std::string format = t.format.empty() ? (rec->format == "png" || rec->format == "webp" ? rec->format : "jpeg")
+    std::string format = t.format.empty() ? defaultFormatOf(rec->format)
                          : t.format == "auto" ? pickAutoFormat(req.header("accept"), rec->format)
                                               : t.format;
     auto outFormat = vipspp::formatFromString(format);
@@ -235,8 +285,9 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
     if (t.format == "auto") res.vary("Accept");
 
     // the version is part of the fingerprint: v2 and v3 of one id never share a cached result
-    std::string fp = cache::TransformCache::fingerprint(t.canonical() + "|v" + std::to_string(rec->version), format);
-    Caching caching{"\"" + versionTag(*rec) + "-" + fp.substr(0, 16) + "\"", version.has_value(), ctx->maxAge,
+    std::string fp = cache::TransformCache::versionedFingerprint(t.canonical(), rec->version, format);
+    // a stand-in (d_) may be replaced by the real image any moment: never "immutable"
+    Caching caching{"\"" + versionTag(*rec) + "-" + fp.substr(0, 16) + "\"", version.has_value() && !fallback, ctx->maxAge,
                     rec->access == "private", access.expires};
     std::string mime = vipspp::mimeType(*outFormat);
     if (req.header("if-none-match") == caching.etag) {
@@ -245,7 +296,8 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
     }
 
     // 1. made before?
-    std::string key = cache::TransformCache::keyFor(id, fp, vipspp::extension(*outFormat));
+    std::string imageId = rec->id;  // the default image's id when d_ stepped in
+    std::string key = cache::TransformCache::keyFor(imageId, fp, vipspp::extension(*outFormat));
     if (cache->enabled()) {
         auto hit = co_await express::offload([cache, key, format] { return cache->lookup(key, format); });
         if (hit) {
@@ -282,13 +334,13 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
         if (!slot) throw express::HttpError(503, "Server busy, try again").header("Retry-After", "1");
 
         auto storageKey = rec->storageKey;
-        auto out = co_await express::offload([store, cache, storageKey, key, id, t, outFormat, maxDim] {
+        auto out = co_await express::offload([store, cache, storageKey, key, imageId, t, outFormat, maxDim] {
             auto original = store->get(storageKey);
             if (!original) throw express::HttpError(404, "Image not found");
-            auto bytes = std::make_shared<const std::string>(render(*original, t, *outFormat, maxDim));
+            auto bytes = std::make_shared<const std::string>(renderHttp(*original, t, *outFormat, maxDim));
             cache->countRender();
             try {
-                cache->store(key, id, *bytes);
+                cache->store(key, imageId, *bytes);
             } catch (const std::exception &e) {
                 // a full disk must not break image delivery: serve it, just don't keep it
                 std::fprintf(stderr, "⚠️  cache: could not keep %s: %s\n", key.c_str(), e.what());
@@ -333,13 +385,20 @@ express::Task<> dispatch(std::shared_ptr<Ctx> ctx, express::Req req, express::Re
     std::string transforms = segs.size() == 2 ? segs[0] : "";
     std::string id = segs.back();
 
-    if (!access.isSigned && (ctx->signedDelivery == "all" || (ctx->signedDelivery == "transforms" && !transforms.empty())))
+    // SIGNED_DELIVERY=transforms: named transformations marked "unsigned allowed" stay open
+    bool openNamed = !transforms.empty() && ctx->unsignedNamed && ctx->unsignedNamed(transforms);
+    if (!access.isSigned &&
+        (ctx->signedDelivery == "all" || (ctx->signedDelivery == "transforms" && !transforms.empty() && !openNamed)))
         throw express::HttpError(401, ctx->signedDelivery == "all" ? "This server serves signed URLs only"
                                                                    : "Transformations need a signed URL on this server");
-    if (transforms.empty())
+    if (id.rfind("initials:", 0) == 0) {
+        if (version) throw express::HttpError(404, "Not found");
+        co_await serveInitials(ctx, req, res, id.substr(9), transforms);
+    } else if (transforms.empty()) {
         co_await serveOriginal(ctx, req, res, id, version, access);
-    else
+    } else {
         co_await serveTransformed(ctx, req, res, id, transforms, version, access);
+    }
 }
 
 }  // namespace
@@ -356,6 +415,11 @@ express::Router delivery(const Services &services) {
     ctx->maxAge = c.deliveryMaxAge;
     ctx->queueTimeout = std::chrono::milliseconds(c.transformQueueTimeoutMs);
     ctx->auth = services.auth;
+    if (services.named) {
+        auto named = services.named;
+        ctx->named = named->lookupFn();
+        ctx->unsignedNamed = [named](const std::string &seg) { return named->openWithoutSignature(seg); };
+    }
     ctx->signedDelivery = c.signedDelivery;
     express::Router r;
 

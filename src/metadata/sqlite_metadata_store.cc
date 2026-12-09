@@ -2,6 +2,8 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
+#include <chrono>
 #include <filesystem>
 
 #include "config/config.hpp"
@@ -49,7 +51,23 @@ class Stmt {
 
 const char *COLUMNS =
     "id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, updated_at, deleted_at, "
-    "access";
+    "access, folder, context, content_hash, placeholder, "
+    "(SELECT group_concat(tag, ',') FROM image_tags WHERE image_tags.image_id = images.id)";
+const char *PCOLUMNS = "name, settings, created_at, updated_at";
+const char *NCOLUMNS = "name, transformation, allow_unsigned, created_at, updated_at";
+
+std::vector<std::string> splitTags(const std::string &csv) {
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    while (start < csv.size()) {
+        auto comma = csv.find(',', start);
+        if (comma == std::string::npos) comma = csv.size();
+        if (comma > start) out.push_back(csv.substr(start, comma - start));
+        start = comma + 1;
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
 const char *ACOLUMNS = "id, name, permissions, salt, created_at, last_used_at, revoked_at";
 const char *VCOLUMNS = "image_id, version, format, mime, width, height, bytes, storage_key, original_name, created_at";
 
@@ -68,6 +86,11 @@ ImageRecord readRow(const Stmt &s) {
     r.updatedAt = s.int64(10);
     r.deletedAt = s.int64(11);
     r.access = s.text(12);
+    r.folder = s.text(13);
+    r.context = s.text(14);
+    r.contentHash = s.text(15);
+    r.placeholder = s.text(16);
+    r.tags = splitTags(s.text(17));
     return r;
 }
 
@@ -206,6 +229,25 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) {
          "  detail TEXT NOT NULL DEFAULT ''"
          ")");
     exec("CREATE INDEX IF NOT EXISTS audit_at ON audit_log(at)");
+
+    // Stage 5 + 6: folders, tags, custom metadata, duplicates, presets, named transforms, placeholders
+    if (!hasColumn("images", "folder")) exec("ALTER TABLE images ADD COLUMN folder TEXT NOT NULL DEFAULT ''");
+    if (!hasColumn("images", "context")) exec("ALTER TABLE images ADD COLUMN context TEXT NOT NULL DEFAULT ''");
+    if (!hasColumn("images", "content_hash")) exec("ALTER TABLE images ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''");
+    if (!hasColumn("images", "placeholder")) exec("ALTER TABLE images ADD COLUMN placeholder TEXT NOT NULL DEFAULT ''");
+    exec("CREATE INDEX IF NOT EXISTS images_folder ON images(folder)");
+    exec("CREATE INDEX IF NOT EXISTS images_hash ON images(content_hash)");
+    exec("CREATE TABLE IF NOT EXISTS image_tags ("
+         "  image_id TEXT NOT NULL REFERENCES images(id) ON DELETE CASCADE ON UPDATE CASCADE,"
+         "  tag      TEXT NOT NULL,"
+         "  PRIMARY KEY (image_id, tag)"
+         ")");
+    exec("CREATE INDEX IF NOT EXISTS image_tags_tag ON image_tags(tag)");
+    exec("CREATE TABLE IF NOT EXISTS presets ("
+         "  name TEXT PRIMARY KEY, settings TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
+    exec("CREATE TABLE IF NOT EXISTS named_transforms ("
+         "  name TEXT PRIMARY KEY, transformation TEXT NOT NULL, allow_unsigned INTEGER NOT NULL DEFAULT 1,"
+         "  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
 }
 
 bool SqliteMetadataStore::hasColumn(const char *table, const char *column) const {
@@ -231,12 +273,21 @@ void SqliteMetadataStore::insert(const ImageRecord &r) {
     std::lock_guard<std::mutex> lk(m_);
     Stmt s(db_,
            "INSERT INTO images (id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, "
-           "updated_at, deleted_at, access) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+           "updated_at, deleted_at, access, folder, context, content_hash, placeholder) "
+           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     s.bind(1, r.id).bind(2, r.format).bind(3, r.mime).bind(4, std::int64_t{r.width}).bind(5, std::int64_t{r.height});
     s.bind(6, static_cast<std::int64_t>(r.bytes)).bind(7, r.storageKey).bind(8, r.originalName).bind(9, r.createdAt);
     s.bind(10, std::int64_t{r.version}).bind(11, r.updatedAt ? r.updatedAt : r.createdAt).bind(12, r.deletedAt);
     s.bind(13, r.access.empty() ? std::string("public") : r.access);
-    s.step();
+    s.bind(14, r.folder).bind(15, r.context).bind(16, r.contentHash).bind(17, r.placeholder);
+    transaction(db_, [&] {
+        s.step();
+        for (const auto &t : r.tags) {
+            Stmt tg(db_, "INSERT OR IGNORE INTO image_tags (image_id, tag) VALUES (?, ?)");
+            tg.bind(1, r.id).bind(2, t);
+            tg.step();
+        }
+    });
 }
 
 std::optional<ImageRecord> SqliteMetadataStore::findWhere(const std::string &id, const char *extra) const {
@@ -324,10 +375,10 @@ void SqliteMetadataStore::replaceCurrent(const ImageRecord &c, const VersionReco
         v.step();
         Stmt u(db_,
                "UPDATE images SET format = ?, mime = ?, width = ?, height = ?, bytes = ?, storage_key = ?, "
-               "original_name = ?, version = ?, updated_at = ? WHERE id = ?");
+               "original_name = ?, version = ?, updated_at = ?, content_hash = ?, placeholder = ? WHERE id = ?");
         u.bind(1, c.format).bind(2, c.mime).bind(3, std::int64_t{c.width}).bind(4, std::int64_t{c.height});
         u.bind(5, static_cast<std::int64_t>(c.bytes)).bind(6, c.storageKey).bind(7, c.originalName);
-        u.bind(8, std::int64_t{c.version}).bind(9, c.updatedAt).bind(10, c.id);
+        u.bind(8, std::int64_t{c.version}).bind(9, c.updatedAt).bind(10, c.contentHash).bind(11, c.placeholder).bind(12, c.id);
         u.step();
         if (sqlite3_changes(db_) == 0) throw MetadataError("replace: image " + c.id + " does not exist");
     });
@@ -577,6 +628,297 @@ std::int64_t SqliteMetadataStore::pruneAudit(std::int64_t before) {
     s.bind(1, before);
     s.step();
     return sqlite3_changes(db_);
+}
+
+// ---------------------------------------------------------------- Stage 5
+
+namespace {
+
+// "a%b_" -> "a\%b\_" for LIKE ... ESCAPE '\'
+std::string likeEscape(const std::string &s) {
+    std::string out;
+    for (char c : s) {
+        if (c == '%' || c == '_' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out;
+}
+
+struct Where {
+    std::string sql;
+    std::vector<std::string> texts;     // bound in order (texts and ints interleaved via kinds)
+    std::vector<std::int64_t> ints;
+    std::vector<char> kinds;            // 't' / 'i'
+    void text(const std::string &clause, const std::string &v) {
+        sql += clause;
+        texts.push_back(v);
+        kinds.push_back('t');
+    }
+    void num(const std::string &clause, std::int64_t v) {
+        sql += clause;
+        ints.push_back(v);
+        kinds.push_back('i');
+    }
+    int bind(Stmt &s) const {
+        int i = 1;
+        std::size_t ti = 0, ii = 0;
+        for (char k : kinds) {
+            if (k == 't') s.bind(i++, texts[ti++]);
+            else s.bind(i++, ints[ii++]);
+        }
+        return i;
+    }
+};
+
+Where searchWhere(const SearchQuery &q) {
+    Where w;
+    w.sql = " WHERE deleted_at = 0";
+    if (q.folder) {
+        if (q.recursive && !q.folder->empty()) {
+            w.text(" AND (folder = ?", *q.folder);
+            w.text(" OR folder LIKE ? ESCAPE '\\')", likeEscape(*q.folder) + "/%");
+        } else if (!q.recursive) {
+            w.text(" AND folder = ?", *q.folder);
+        }
+    }
+    for (const auto &t : q.allTags) w.text(" AND EXISTS (SELECT 1 FROM image_tags x WHERE x.image_id = images.id AND x.tag = ?)", t);
+    if (!q.anyTags.empty()) {
+        w.sql += " AND EXISTS (SELECT 1 FROM image_tags x WHERE x.image_id = images.id AND x.tag IN (";
+        for (std::size_t i = 0; i < q.anyTags.size(); i++) w.text(i ? ", ?" : "?", q.anyTags[i]);
+        w.sql += "))";
+    }
+    if (!q.format.empty()) w.text(" AND format = ?", q.format);
+    if (!q.access.empty()) w.text(" AND access = ?", q.access);
+    if (!q.contentHash.empty()) w.text(" AND content_hash = ?", q.contentHash);
+    if (!q.contextKey.empty()) {
+        std::string path = "$.\"" + q.contextKey + "\"";
+        if (q.contextValue.empty()) w.text(" AND context != '' AND json_extract(context, ?) IS NOT NULL", path);
+        else {
+            w.text(" AND context != '' AND json_extract(context, ?) = ?", path);
+            w.texts.push_back(q.contextValue);
+            w.kinds.push_back('t');
+        }
+    }
+    if (!q.text.empty()) {
+        std::string pat = "%" + likeEscape(q.text) + "%";
+        w.text(" AND (id LIKE ? ESCAPE '\\'", pat);
+        w.text(" OR original_name LIKE ? ESCAPE '\\')", pat);
+    }
+    if (q.minWidth) w.num(" AND width >= ?", q.minWidth);
+    if (q.maxWidth) w.num(" AND width <= ?", q.maxWidth);
+    if (q.minHeight) w.num(" AND height >= ?", q.minHeight);
+    if (q.maxHeight) w.num(" AND height <= ?", q.maxHeight);
+    if (q.minBytes) w.num(" AND bytes >= ?", q.minBytes);
+    if (q.maxBytes) w.num(" AND bytes <= ?", q.maxBytes);
+    if (q.createdAfter) w.num(" AND created_at >= ?", q.createdAfter);
+    if (q.createdBefore) w.num(" AND created_at < ?", q.createdBefore);
+    return w;
+}
+
+std::int64_t nowSecs() {
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+}  // namespace
+
+std::vector<ImageRecord> SqliteMetadataStore::search(const SearchQuery &q) const {
+    static const char *const sorts[] = {"created_at", "updated_at", "bytes", "width", "height", "id"};
+    std::string sort = "created_at";
+    for (const char *c : sorts)
+        if (q.sort == c) sort = c;
+    std::lock_guard<std::mutex> lk(m_);
+    Where w = searchWhere(q);
+    std::string dir = q.ascending ? " ASC" : " DESC";
+    Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images" + w.sql + " ORDER BY " + sort + dir + ", id" + dir +
+                 " LIMIT ? OFFSET ?")
+                    .c_str());
+    int i = w.bind(s);
+    s.bind(i, std::int64_t{q.limit}).bind(i + 1, std::int64_t{q.offset});
+    std::vector<ImageRecord> out;
+    while (s.step()) out.push_back(readRow(s));
+    return out;
+}
+
+std::int64_t SqliteMetadataStore::countSearch(const SearchQuery &q) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Where w = searchWhere(q);
+    Stmt s(db_, ("SELECT COUNT(*) FROM images" + w.sql).c_str());
+    w.bind(s);
+    s.step();
+    return s.int64(0);
+}
+
+bool SqliteMetadataStore::setFolder(const std::string &id, const std::string &folder) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "UPDATE images SET folder = ? WHERE id = ?");
+    s.bind(1, folder).bind(2, id);
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
+std::int64_t SqliteMetadataStore::moveFolder(const std::string &from, const std::string &to) {
+    std::lock_guard<std::mutex> lk(m_);
+    std::int64_t n = 0;
+    transaction(db_, [&] {
+        Stmt a(db_, "UPDATE images SET folder = ? WHERE folder = ?");
+        a.bind(1, to).bind(2, from);
+        a.step();
+        n += sqlite3_changes(db_);
+        if (!from.empty()) {
+            // sub-folders: "from/x/y" -> "to/x/y"
+            Stmt b(db_, "UPDATE images SET folder = ? || substr(folder, ?) WHERE folder LIKE ? ESCAPE '\\'");
+            b.bind(1, to).bind(2, static_cast<std::int64_t>(from.size() + 1)).bind(3, likeEscape(from) + "/%");
+            b.step();
+            n += sqlite3_changes(db_);
+        }
+    });
+    return n;
+}
+
+std::vector<FolderCount> SqliteMetadataStore::folders() const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "SELECT folder, COUNT(*) FROM images WHERE deleted_at = 0 GROUP BY folder ORDER BY folder");
+    std::vector<FolderCount> out;
+    while (s.step()) out.push_back(FolderCount{s.text(0), s.int64(1)});
+    return out;
+}
+
+void SqliteMetadataStore::setTags(const std::string &id, const std::vector<std::string> &tags) {
+    std::lock_guard<std::mutex> lk(m_);
+    transaction(db_, [&] {
+        Stmt d(db_, "DELETE FROM image_tags WHERE image_id = ?");
+        d.bind(1, id);
+        d.step();
+        for (const auto &t : tags) {
+            Stmt a(db_, "INSERT OR IGNORE INTO image_tags (image_id, tag) VALUES (?, ?)");
+            a.bind(1, id).bind(2, t);
+            a.step();
+        }
+    });
+}
+
+void SqliteMetadataStore::addTags(const std::string &id, const std::vector<std::string> &tags) {
+    std::lock_guard<std::mutex> lk(m_);
+    transaction(db_, [&] {
+        for (const auto &t : tags) {
+            Stmt a(db_, "INSERT OR IGNORE INTO image_tags (image_id, tag) VALUES (?, ?)");
+            a.bind(1, id).bind(2, t);
+            a.step();
+        }
+    });
+}
+
+void SqliteMetadataStore::removeTags(const std::string &id, const std::vector<std::string> &tags) {
+    std::lock_guard<std::mutex> lk(m_);
+    transaction(db_, [&] {
+        for (const auto &t : tags) {
+            Stmt d(db_, "DELETE FROM image_tags WHERE image_id = ? AND tag = ?");
+            d.bind(1, id).bind(2, t);
+            d.step();
+        }
+    });
+}
+
+std::vector<std::pair<std::string, std::int64_t>> SqliteMetadataStore::tagCounts() const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "SELECT t.tag, COUNT(*) FROM image_tags t JOIN images i ON i.id = t.image_id WHERE i.deleted_at = 0 "
+                "GROUP BY t.tag ORDER BY t.tag");
+    std::vector<std::pair<std::string, std::int64_t>> out;
+    while (s.step()) out.emplace_back(s.text(0), s.int64(1));
+    return out;
+}
+
+bool SqliteMetadataStore::setContext(const std::string &id, const std::string &json) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "UPDATE images SET context = ? WHERE id = ?");
+    s.bind(1, json).bind(2, id);
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
+bool SqliteMetadataStore::setPlaceholder(const std::string &id, const std::string &dataUri) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "UPDATE images SET placeholder = ? WHERE id = ?");
+    s.bind(1, dataUri).bind(2, id);
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
+std::vector<ImageRecord> SqliteMetadataStore::findByHash(const std::string &hash) const {
+    if (hash.empty()) return {};
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images WHERE content_hash = ? AND deleted_at = 0 ORDER BY created_at").c_str());
+    s.bind(1, hash);
+    std::vector<ImageRecord> out;
+    while (s.step()) out.push_back(readRow(s));
+    return out;
+}
+
+void SqliteMetadataStore::upsertPreset(const PresetRecord &p) {
+    std::lock_guard<std::mutex> lk(m_);
+    std::int64_t now = nowSecs();
+    Stmt s(db_, "INSERT INTO presets (name, settings, created_at, updated_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET settings = excluded.settings, updated_at = excluded.updated_at");
+    s.bind(1, p.name).bind(2, p.settings).bind(3, now).bind(4, now);
+    s.step();
+}
+
+std::optional<PresetRecord> SqliteMetadataStore::findPreset(const std::string &name) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + PCOLUMNS + " FROM presets WHERE name = ?").c_str());
+    s.bind(1, name);
+    if (!s.step()) return std::nullopt;
+    return PresetRecord{s.text(0), s.text(1), s.int64(2), s.int64(3)};
+}
+
+std::vector<PresetRecord> SqliteMetadataStore::listPresets() const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + PCOLUMNS + " FROM presets ORDER BY name").c_str());
+    std::vector<PresetRecord> out;
+    while (s.step()) out.push_back(PresetRecord{s.text(0), s.text(1), s.int64(2), s.int64(3)});
+    return out;
+}
+
+bool SqliteMetadataStore::removePreset(const std::string &name) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "DELETE FROM presets WHERE name = ?");
+    s.bind(1, name);
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
+void SqliteMetadataStore::upsertNamedTransform(const NamedTransformRecord &n) {
+    std::lock_guard<std::mutex> lk(m_);
+    std::int64_t now = nowSecs();
+    Stmt s(db_, "INSERT INTO named_transforms (name, transformation, allow_unsigned, created_at, updated_at) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET transformation = excluded.transformation, "
+                "allow_unsigned = excluded.allow_unsigned, updated_at = excluded.updated_at");
+    s.bind(1, n.name).bind(2, n.transformation).bind(3, std::int64_t{n.allowUnsigned ? 1 : 0}).bind(4, now).bind(5, now);
+    s.step();
+}
+
+std::optional<NamedTransformRecord> SqliteMetadataStore::findNamedTransform(const std::string &name) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + NCOLUMNS + " FROM named_transforms WHERE name = ?").c_str());
+    s.bind(1, name);
+    if (!s.step()) return std::nullopt;
+    return NamedTransformRecord{s.text(0), s.text(1), s.int64(2) != 0, s.int64(3), s.int64(4)};
+}
+
+std::vector<NamedTransformRecord> SqliteMetadataStore::listNamedTransforms() const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + NCOLUMNS + " FROM named_transforms ORDER BY name").c_str());
+    std::vector<NamedTransformRecord> out;
+    while (s.step()) out.push_back(NamedTransformRecord{s.text(0), s.text(1), s.int64(2) != 0, s.int64(3), s.int64(4)});
+    return out;
+}
+
+bool SqliteMetadataStore::removeNamedTransform(const std::string &name) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "DELETE FROM named_transforms WHERE name = ?");
+    s.bind(1, name);
+    s.step();
+    return sqlite3_changes(db_) > 0;
 }
 
 }  // namespace imagepp::metadata

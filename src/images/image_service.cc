@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 
+#include "image/render.hpp"
 #include "routes/ids.hpp"
 
 namespace imagepp::images {
@@ -62,6 +63,18 @@ std::int64_t ImageService::purgeAt(const metadata::ImageRecord &r) const {
 
 std::string ImageService::newOriginalKey(const std::string &ext) {
     return "originals/" + express::crypto::randomBytes(12).toString("base64url") + "." + ext;
+}
+
+std::string ImageService::contentHash(const std::string &bytes) {
+    return express::crypto::createHash("sha256").update(bytes, "binary").digest("hex");
+}
+
+std::string ImageService::placeholderFor(const std::string &bytes) {
+    try {
+        return image::placeholderDataUri(bytes);
+    } catch (const std::exception &) {
+        return "";
+    }
 }
 
 // ---------------------------------------------------------------- trash
@@ -168,6 +181,8 @@ metadata::ImageRecord ImageService::replaceLocked(const metadata::ImageRecord &c
     next.originalName = v.originalName;
     next.version = cur.version + 1;
     next.updatedAt = nowSeconds();
+    next.contentHash = contentHash(v.bytes);
+    next.placeholder = placeholderFor(v.bytes);
 
     storage_->put(next.storageKey, v.bytes);  // bytes first, then the rows
     try {

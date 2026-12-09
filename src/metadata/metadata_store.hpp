@@ -42,8 +42,52 @@ struct ImageRecord {
     std::int64_t deletedAt = 0;   // 0 = live; otherwise in the trash since then (unix seconds)
     // Stage 4
     std::string access = "public";  // "private": delivered only through signed URLs
+    // Stage 5
+    std::string folder;              // "" = top level, "avatars/users"
+    std::vector<std::string> tags;   // sorted
+    std::string context;             // custom metadata: a JSON object of strings ("" = none)
+    std::string contentHash;         // sha256 of the stored bytes (duplicate detection)
+    // Stage 6
+    std::string placeholder;         // tiny blurred preview, data: URI ("" = not made)
 
     bool trashed() const { return deletedAt != 0; }
+};
+
+// GET /api/v1/images filters (Stage 5); every field optional
+struct SearchQuery {
+    std::optional<std::string> folder;  // exact folder ("" = top level)
+    bool recursive = false;             // with folder: sub-folders too
+    std::vector<std::string> allTags;   // has every one of these
+    std::vector<std::string> anyTags;   // has at least one of these
+    std::string format, access;
+    std::string contextKey, contextValue;  // context[key] == value (value "" = key exists)
+    std::string text;                      // id or original file name contains
+    std::string contentHash;
+    int minWidth = 0, maxWidth = 0, minHeight = 0, maxHeight = 0;
+    std::int64_t minBytes = 0, maxBytes = 0, createdAfter = 0, createdBefore = 0;
+    std::string sort = "created_at";  // created_at | updated_at | bytes | width | height | id
+    bool ascending = false;
+    int limit = 20, offset = 0;
+};
+
+struct FolderCount {
+    std::string path;
+    std::int64_t images = 0;  // directly in this folder
+};
+
+// a stored upload preset (Stage 5): settings is a JSON object, validated by the API
+struct PresetRecord {
+    std::string name;
+    std::string settings;
+    std::int64_t createdAt = 0, updatedAt = 0;
+};
+
+// a named transformation: /img/t_<name>/<id> (Stage 5)
+struct NamedTransformRecord {
+    std::string name;
+    std::string transformation;
+    bool allowUnsigned = true;  // usable without a signature when SIGNED_DELIVERY=transforms
+    std::int64_t createdAt = 0, updatedAt = 0;
 };
 
 // an app that talks to imagepp (Stage 4). Its secret is never stored: it is derived from
@@ -136,6 +180,29 @@ class MetadataStore {
     virtual std::vector<VersionRecord> versions(const std::string &id) const = 0;
     virtual std::optional<VersionRecord> findVersion(const std::string &id, int version) const = 0;
     virtual bool removeVersion(const std::string &id, int version) = 0;
+
+    // ---- organize (Stage 5)
+    virtual std::vector<ImageRecord> search(const SearchQuery &q) const = 0;
+    virtual std::int64_t countSearch(const SearchQuery &q) const = 0;
+    virtual bool setFolder(const std::string &id, const std::string &folder) = 0;
+    // every image in `from` (and its sub-folders) moves under `to`; returns how many
+    virtual std::int64_t moveFolder(const std::string &from, const std::string &to) = 0;
+    virtual std::vector<FolderCount> folders() const = 0;  // live images
+    virtual void setTags(const std::string &id, const std::vector<std::string> &tags) = 0;
+    virtual void addTags(const std::string &id, const std::vector<std::string> &tags) = 0;
+    virtual void removeTags(const std::string &id, const std::vector<std::string> &tags) = 0;
+    virtual std::vector<std::pair<std::string, std::int64_t>> tagCounts() const = 0;
+    virtual bool setContext(const std::string &id, const std::string &json) = 0;
+    virtual bool setPlaceholder(const std::string &id, const std::string &dataUri) = 0;
+    virtual std::vector<ImageRecord> findByHash(const std::string &hash) const = 0;  // live
+    virtual void upsertPreset(const PresetRecord &p) = 0;
+    virtual std::optional<PresetRecord> findPreset(const std::string &name) const = 0;
+    virtual std::vector<PresetRecord> listPresets() const = 0;
+    virtual bool removePreset(const std::string &name) = 0;
+    virtual void upsertNamedTransform(const NamedTransformRecord &n) = 0;
+    virtual std::optional<NamedTransformRecord> findNamedTransform(const std::string &name) const = 0;
+    virtual std::vector<NamedTransformRecord> listNamedTransforms() const = 0;
+    virtual bool removeNamedTransform(const std::string &name) = 0;
 
     // ---- access (Stage 4): "public" | "private"
     virtual bool setAccess(const std::string &id, const std::string &access) = 0;

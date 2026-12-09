@@ -16,6 +16,8 @@ express::Router delivery(const Services &services);  // /img/<id> and /img/<tran
 express::Json imageJson(const metadata::ImageRecord &r, const express::Req &req);
 std::string baseUrl(const express::Req &req);
 
+// folders, tags, bulk edits, presets, named transforms (organize.routes.cc), mounted inside api()
+void organizeRoutes(express::Router &r, const Services &services);
 // apps, signing, audit (security.routes.cc), mounted inside api()
 void securityRoutes(express::Router &r, const Services &services);
 // one audit log line for this request's caller

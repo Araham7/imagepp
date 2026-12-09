@@ -7,7 +7,36 @@ All notable changes to imagepp are listed here. The format follows
 ## [Unreleased]
 
 ### Planned
-- Stage 5: tags, folders (move), custom metadata, search, upload presets, named and eager transforms.
+- Stage 7: SDKs (JS/React with upload widget, Node, C++) and a CLI.
+
+## [0.8.0] - 2026-12-09 — Stages 5 + 6: organize and avatars
+
+### Added
+- **Folders, tags, context**: upload fields `folder`, `tags`, `context` (JSON or `k=v|k=v`);
+  `PATCH /api/v1/images/:id`, `POST /api/v1/images/bulk`, `GET /api/v1/folders`,
+  `POST /api/v1/folders/move`, `GET /api/v1/tags`.
+- **Search** on `GET /api/v1/images` (and `/search`): folder (+recursive), all / any tags, format,
+  access, `context.<key>`, text, hash, sizes, dates, sort, order.
+- **Duplicates**: SHA-256 `hash` per image, `duplicateOf` in upload responses, `onDuplicate=allow|reject|reuse`
+  (`ON_DUPLICATE`), `GET /api/v1/images/:id/duplicates`.
+- **Upload presets** (`/api/v1/presets`): folder, tags, context, access, incoming transformation,
+  eager list, duplicate policy, allowed formats, size limit, unsigned uploads.
+- **Named transformations** (`/api/v1/transforms`, `t_<name>`), open without a signature under
+  `SIGNED_DELIVERY=transforms` unless disabled.
+- **Eager transformations**: rendered into the cache right after upload (background worker).
+- **Upload from URL** (`url` field): http(s) only, 3 redirects, size cap, private / local addresses
+  refused (`REMOTE_UPLOAD`, `REMOTE_UPLOAD_ALLOW_PRIVATE`), DNS pinned (no rebinding), no proxies.
+- **Avatar transforms**: `g_face` / `g_faces` (OpenCV, optional; attention crop fallback),
+  `c_thumb` face zoom, `g_auto` / `g_center` / edge and corner gravity, `c_pad`, `c_crop`, `r_<n>` /
+  `r_max`, `bo_<n>_<color>`, `b_<color>`, `co_<color>`, `e_blur[:n]`, `e_grayscale`, `dpr_<x>`,
+  `dpr_auto`, `w_auto[:n]` (client hints, with `Vary`), `d_<id>` default images.
+- **Initials avatars**: `/img/[tx/]initials:<name>`, colour from the name.
+- **Placeholders**: tiny blurred `placeholder` data URI on every image (lazily for older ones).
+- Tests: transform parser (67 checks), rendering incl. faces (32), organize / presets / eager / SSRF (71).
+
+### Changed
+- Needs vipspp 0.2.0 and libcurl; OpenCV is optional.
+- Rendering moved to `image/render.*` (shared by delivery, eager and preset transformations).
 
 ## [0.7.0] - 2026-12-09 — Stage 4: security
 

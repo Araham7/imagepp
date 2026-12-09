@@ -22,7 +22,10 @@ On Ubuntu 24.04:
 ```bash
 sudo apt install build-essential cmake pkg-config libdrogon-dev libtrantor-dev libjsoncpp-dev \
   uuid-dev zlib1g-dev libbrotli-dev libc-ares-dev libssl-dev libsodium-dev libcrypt-dev \
-  libhiredis-dev libsqlite3-dev libpq-dev libmariadb-dev libyaml-cpp-dev libvips-dev libheif-plugin-aomenc
+  libhiredis-dev libsqlite3-dev libpq-dev libmariadb-dev libyaml-cpp-dev libvips-dev libheif-plugin-aomenc \
+  libcurl4-openssl-dev
+# optional, for g_face (real face detection; without it g_face uses the attention crop)
+sudo apt install libopencv-objdetect-dev libopencv-imgproc-dev opencv-data
 git clone https://github.com/Araham7/expresspp && cd expresspp
 cmake -S . -B build -DEXPRESSPP_BUILD_TESTS=OFF -DEXPRESSPP_BUILD_EXAMPLES=OFF
 cmake --build build -j && sudo cmake --install build && cd ..

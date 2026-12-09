@@ -54,6 +54,11 @@ struct Config {
     bool auditLog = true;
     int auditRetentionDays = 90;    // 0 = keep forever
 
+    // Stage 5
+    bool remoteUpload = true;              // upload from a URL ("url" field)
+    bool remoteUploadAllowPrivate = false; // allow URLs that resolve to private / local addresses
+    std::string onDuplicate = "allow";     // default for uploads: allow | reject | reuse
+
     // public base URL for links in API responses ("https://img.example.com"); empty = from the request
     std::string publicUrl;
 
