@@ -25,7 +25,8 @@ All notable changes to imagepp are listed here. The format follows
   `SIGNED_DELIVERY=transforms` unless disabled.
 - **Eager transformations**: rendered into the cache right after upload (background worker).
 - **Upload from URL** (`url` field): http(s) only, 3 redirects, size cap, private / local addresses
-  refused (`REMOTE_UPLOAD`, `REMOTE_UPLOAD_ALLOW_PRIVATE`), DNS pinned (no rebinding), no proxies.
+  refused (`REMOTE_UPLOAD`, `REMOTE_UPLOAD_ALLOW_PRIVATE`), DNS pinned to the checked addresses
+  (no rebinding; IPv6 and IPv4 both tried), no proxies.
 - **Avatar transforms**: `g_face` / `g_faces` (OpenCV, optional; attention crop fallback),
   `c_thumb` face zoom, `g_auto` / `g_center` / edge and corner gravity, `c_pad`, `c_crop`, `r_<n>` /
   `r_max`, `bo_<n>_<color>`, `b_<color>`, `co_<color>`, `e_blur[:n]`, `e_grayscale`, `dpr_<x>`,
