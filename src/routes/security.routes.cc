@@ -44,13 +44,14 @@ express::Json appJson(const metadata::AppRecord &a) {
     return j;
 }
 
-// percent-encode what can't stand in a URL path as is ('%', spaces, non-ASCII ...); '/' stays
+// percent-encode what can't stand in a URL path as is ('%', spaces, '+' (the server reads it as a
+// space), non-ASCII ...); '/' stays
 std::string encodePath(const std::string &path) {
     static const char *digits = "0123456789ABCDEF";
     std::string out;
     for (unsigned char c : path) {
         bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                    std::string_view("-_.~,:!$&'()*+=@/").find(static_cast<char>(c)) != std::string_view::npos;
+                    std::string_view("-_.~,:!$&'()*=@/").find(static_cast<char>(c)) != std::string_view::npos;
         if (safe) out += static_cast<char>(c);
         else {
             out += '%';
