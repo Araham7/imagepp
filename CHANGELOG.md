@@ -6,6 +6,9 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Needs vipspp 0.3.0 (independent image copies, watermark / overlay / text support for later stages).
+
 ### Planned
 - Stage 7: SDKs (JS/React with upload widget, Node, C++) and a CLI.
 

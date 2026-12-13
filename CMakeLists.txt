@@ -10,7 +10,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(expresspp CONFIG REQUIRED)  # Express++ (+ dotenv, morgan, cors, helmet, multer, crypto ...)
-find_package(vipspp 0.2.0 CONFIG REQUIRED)   # image transforms on libvips (github.com/Araham7/vipspp)
+find_package(vipspp 0.3.0 CONFIG REQUIRED)   # image transforms on libvips (github.com/Araham7/vipspp)
 # metadata database (apt: libsqlite3-dev). pkg-config, not find_package(SQLite3): Drogon ships its own
 # FindSQLite3.cmake, and loading both clashes ("SQLite3_lib already exists")
 find_package(PkgConfig REQUIRED)
