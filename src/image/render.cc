@@ -35,9 +35,94 @@ std::optional<vipspp::Position> positionOf(Gravity g) {
     }
 }
 
-void finish(vipspp::Image &img, const Transform &t, vipspp::Format format, int maxDim) {
+vipspp::Gravity layerGravity(Gravity g) {
+    switch (g) {
+        case Gravity::North: return vipspp::Gravity::North;
+        case Gravity::NorthEast: return vipspp::Gravity::NorthEast;
+        case Gravity::East: return vipspp::Gravity::East;
+        case Gravity::SouthEast: return vipspp::Gravity::SouthEast;
+        case Gravity::South: return vipspp::Gravity::South;
+        case Gravity::SouthWest: return vipspp::Gravity::SouthWest;
+        case Gravity::West: return vipspp::Gravity::West;
+        case Gravity::NorthWest: return vipspp::Gravity::NorthWest;
+        default: return vipspp::Gravity::Centre;
+    }
+}
+
+int utf8Chars(const std::string &s) {
+    int n = 0;
+    for (unsigned char c : s) n += (c & 0xC0) != 0x80;
+    return n;
+}
+
+// the text of a layer as a transparent image just big enough for it
+vipspp::Image textImage(const Layer &l, int baseW, int baseH, int targetWidth) {
+    vipspp::TextOptions o;
+    o.font = l.font + (l.bold ? " bold" : "") + (l.italic ? " italic" : "");
+    o.size = std::clamp(l.fontSize, 4, 1000);
+    o.color = hexColor(l.color, {255, 255, 255, 255});
+    o.shadow = l.shadow;
+    o.shadowOffset = std::max(1, o.size / 16);
+    o.outline = std::clamp(l.outlineWidth, 0, 20);
+    o.outlineColor = hexColor(l.outlineColor, {0, 0, 0, 255});
+    int pad = o.outline + (o.shadow ? o.shadowOffset + 8 : 0) + 4;
+    // never draw (much) more than can be seen: the canvas is at most twice the picture
+    int maxW = std::clamp(2 * baseW, 64, 16000), maxH = std::clamp(2 * baseH, 64, 16000);
+    int cw, ch;
+    if (targetWidth > 0) {
+        cw = std::min(targetWidth + 2 * pad, maxW);
+        ch = std::clamp(std::max(o.size * 2, baseH), 16, maxH);
+        o.widthPercent = std::clamp(100.0 * (cw - 2 * pad) / cw, 1.0, 100.0);
+    } else {
+        cw = std::clamp(int(o.size * 0.9 * (utf8Chars(l.text) + 1)) + 2 * pad, 16, maxW);
+        ch = std::clamp(o.size * 2 + 2 * pad, 16, maxH);
+    }
+    return vipspp::Image::create(cw, ch, {0, 0, 0, 0}).text(l.text, o).trim(1);
+}
+
+}  // namespace
+
+void drawLayers(vipspp::Image &img, const std::vector<Layer> &layers, const LayerImages *images) {
+    for (const auto &l : layers) {
+        int W = img.width(), H = img.height();
+        int target = 0;
+        if (l.width) target = l.widthRelative ? std::max(1, int(std::lround(W * l.width / 1000.0))) : l.width;
+        std::optional<vipspp::Image> top;
+        if (l.kind == LayerKind::Text) {
+            top = textImage(l, W, H, target);
+        } else {
+            const std::string *bytes = nullptr;
+            if (images) {
+                auto it = images->find(l.imageId);
+                if (it != images->end()) bytes = &it->second;
+            }
+            if (!bytes) throw RenderLimitError("layer image " + l.imageId + " is not available");
+            top = vipspp::Image::load(*bytes);
+            if (target) top->resize(target, 0);
+        }
+        if (l.angle % 360 != 0) top->rotate(double(l.angle), vipspp::Color{0, 0, 0, 0});
+        vipspp::OverlayOptions ov;
+        ov.gravity = layerGravity(l.gravity);
+        ov.x = l.xRelative ? int(std::lround(W * l.x / 1000.0)) : l.x;
+        ov.y = l.yRelative ? int(std::lround(H * l.y / 1000.0)) : l.y;
+        ov.opacity = l.opacity / 100.0;
+        ov.blend = l.blend == "multiply" ? vipspp::BlendMode::Multiply
+                   : l.blend == "screen" ? vipspp::BlendMode::Screen
+                                         : vipspp::BlendMode::Over;
+        if (l.tiled) {
+            ov.tile = true;
+            ov.tileSpacing = std::min(4096, std::max(top->width(), top->height()) / 2);
+        }
+        img.overlay(*top, ov);
+    }
+}
+
+namespace {
+
+void finish(vipspp::Image &img, const Transform &t, vipspp::Format format, int maxDim, const LayerImages *layers = nullptr) {
     if (t.effect == "grayscale") img.grayscale();
     else if (t.effect == "blur") img.blur(std::clamp(t.effectStrength / 20.0, 0.3, 100.0));
+    if (!t.layers.empty()) drawLayers(img, t.layers, layers);
     if (t.radius) img.round(t.radius < 0 ? vipspp::RoundMax : t.radius);
     if (t.borderWidth) img.border(t.borderWidth, hexColor(t.borderColor, {0, 0, 0, 255}));
     img.background(hexColor(t.background, {255, 255, 255, 255}));
@@ -50,7 +135,8 @@ void finish(vipspp::Image &img, const Transform &t, vipspp::Format format, int m
 
 }  // namespace
 
-std::string render(std::string_view original, const Transform &t, vipspp::Format format, int maxDim, RenderStats *stats) {
+std::string render(std::string_view original, const Transform &t, vipspp::Format format, int maxDim, RenderStats *stats,
+                   const LayerImages *layers) {
     auto img = vipspp::Image::load(original);
 
     // faces, when asked for and a detector exists
@@ -129,7 +215,7 @@ std::string render(std::string_view original, const Transform &t, vipspp::Format
             img.resize(w, h, o);
         }
     }
-    finish(img, t, format, maxDim);
+    finish(img, t, format, maxDim, layers);
     return img.toBuffer();
 }
 
@@ -171,6 +257,7 @@ std::string renderInitials(const std::string &name, const Transform &t, vipspp::
     auto img = vipspp::Image::initials(initialsOf(name), size, hexColor(t.background, colorFor(name)),
                                        hexColor(t.color, {255, 255, 255, 255}));
     Transform look = t;
+    look.layers.clear();  // initials have no layers (the route refuses them)
     look.background.clear();  // already the square's colour; JPEG corners stay white
     finish(img, look, format, maxDim);
     return img.toBuffer();

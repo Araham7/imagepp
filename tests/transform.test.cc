@@ -2,6 +2,8 @@
 #include "check.hpp"
 #include "image/transform.hpp"
 
+#include <string>
+
 using namespace imagepp::image;
 
 static bool bad(const char *text, int maxDim = 2500) {
@@ -124,6 +126,77 @@ int main() {
     try { parseTransform("t_nope", 2500, named); } catch (const TransformError &) { unknownNamed = true; }
     try { parseTransform("t_loop", 2500, named); } catch (const TransformError &) { nested = true; }
     test::check(unknownNamed && nested && bad("t_avatar"), "unknown / nested / no lookup -> 400");
+
+
+    // ---- Stage 10: layers (own "/"-separated components)
+    auto lt = parseTransform("w_400/l_logo,g_south_east,o_60,w_0.2,x_0.03,y_10", 2500);
+    test::check(lt.width == 400 && lt.layers.size() == 1, "base + one layer component");
+    if (lt.layers.size() == 1) {
+        const auto &l = lt.layers[0];
+        test::check(l.kind == LayerKind::Image && l.imageId == "logo" && l.gravity == Gravity::SouthEast && l.opacity == 60 &&
+                        l.widthRelative && l.width == 200 && l.xRelative && l.x == 30 && !l.yRelative && l.y == 10,
+                    "image layer parameters");
+        test::check(l.canonical() == "l_logo,g_south_east,o_60,w_0.2,x_0.03,y_10", "layer canonical: " + l.canonical());
+    }
+    test::check(lt.canonical() == "w_400/l_logo,g_south_east,o_60,w_0.2,x_0.03,y_10", "canonical with layer: " + lt.canonical());
+    test::check(parseTransform("l_logo,y_10,x_0.03,w_0.2,o_60,g_south_east/w_400", 2500).canonical() == lt.canonical(),
+                "layer parameter order and component order don't change the key");
+    test::check(parseTransform("l_logo,g_south_east", 2500).width == 0, "a layer doesn't resize the base");
+    auto tx = parseTransform("l_text:Arial_40_bold:Hello%20World%2C%20me,co_yellow,e_shadow,bo_2_black,g_south,a_-15", 2500);
+    test::check(tx.layers.size() == 1 && tx.layers[0].kind == LayerKind::Text && tx.layers[0].text == "Hello World, me" &&
+                    tx.layers[0].font == "sans" && tx.layers[0].fontSize == 40 && tx.layers[0].bold && !tx.layers[0].italic &&
+                    tx.layers[0].shadow && tx.layers[0].outlineWidth == 2 && tx.layers[0].angle == -15 &&
+                    tx.layers[0].color == "ffff00ff",
+                "text layer parsed, text percent-decoded");
+    test::check(tx.layers[0].canonical() ==
+                    "l_text:sans_40_bold:Hello%20World%2C%20me,a_-15,bo_2_000000ff,co_ffff00ff,e_shadow,g_south",
+                "text layer canonical: " + tx.layers[0].canonical());
+    test::check(parseTransform("l_text:times_20_italic:%C2%A9%20%E0%A4%85,fl_tiled,e_multiply", 2500).layers[0].text == "\xC2\xA9 \xE0\xA4\x85",
+                "UTF-8 text, serif italic, tiled, multiply");
+    test::check(parseTransform("l_text:sans_20:Hi there", 2500).layers[0].text == "Hi there", "a plain space works too");
+    auto two = parseTransform("l_a/w_100/l_text:mono_12:x,g_north", 2500);
+    test::check(two.layers.size() == 2 && two.layers[0].imageId == "a" && two.layers[1].font == "monospace" && two.width == 100,
+                "two layers keep their order");
+    test::check(parseTransform("w_200,fl_no_watermark", 2500).noWatermark, "fl_no_watermark");
+    test::check(bad("l_logo,w_50,w_60"), "a layer parameter given twice -> 400");
+    auto dl = parseTransform("dpr_2.0,w_100/l_logo,w_50,x_10,y_-4", 2500).resolved({}, 2500);
+    test::check(dl.layers[0].width == 100 && dl.layers[0].x == 20 && dl.layers[0].y == -8, "dpr scales layer pixels, keeps signs");
+    test::check(dl.layers[0].canonical() == "l_logo,w_100,x_20,y_-8", "resolved layer canonical");
+
+    auto inLayer = parseTransform("w_100,l_logo", 2500);
+    test::check(inLayer.width == 0 && inLayer.layers.size() == 1 && inLayer.layers[0].width == 100,
+                "in a component with l_ every parameter belongs to the layer (Cloudinary rule)");
+    test::check(bad("l_logo,l_other"), "two l_ in one layer -> 400");
+    test::check(bad("l_logo,c_fill"), "base parameter in a layer -> 400");
+    test::check(bad("l_logo,g_face"), "g_face in a layer -> 400");
+    test::check(bad("l_logo,o_101") && bad("l_logo,o_-1"), "opacity 0..100");
+    test::check(bad("l_logo,w_0") && bad("l_logo,w_1.5") && bad("l_logo,w_0.0001") && bad("l_logo,w_2501"), "layer w_ limits");
+    test::check(bad("l_logo,x_1.5") && bad("l_logo,x_2501") && bad("l_logo,x_abc"), "layer x_ limits");
+    test::check(bad("l_logo,a_361") && bad("l_logo,a_1.5"), "angle -360..360");
+    test::check(bad("l_logo,fl_no_watermark") && bad("fl_tiled"), "fl_ values belong to their component");
+    test::check(bad("l_logo,co_red") && bad("l_logo,e_shadow") && bad("l_logo,bo_2_red"), "text-only options on an image layer -> 400");
+    test::check(bad("l_bad!id") && bad("l_v12") && bad("l_"), "bad layer ids -> 400");
+    test::check(bad("l_text:comic_20:x") && bad("l_text:arial_3:x") && bad("l_text:arial_501:x") && bad("l_text:arial_20_wide:x"),
+                "font allowlist, size 4..500, style bold/italic");
+    test::check(bad("l_text:arial_20:") && bad("l_text:arial_20") && bad("l_text:arial_20:%ZZ") && bad("l_text:arial_20:a%0Ab"),
+                "empty text, missing text, broken escape, control characters -> 400");
+    test::check(bad(("l_text:arial_20:" + std::string(201, 'a')).c_str()), "text at most 200 bytes");
+    test::check(bad("l_text:arial_20:%FF%FE"), "invalid UTF-8 -> 400");
+    test::check(bad("l_a/l_b/l_c/l_d/l_e/l_f"), "at most 5 layers");
+    test::check(!bad("l_a/l_b/l_c/l_d/l_e"), "5 layers are fine");
+    test::check(bad("w_100//l_a") && bad("w_100/") && bad("/w_100"), "empty components -> 400");
+    test::check(bad("w_100/w_200"), "a parameter given twice across components -> 400");
+    test::check(bad("a_1/b_2/c_3/d_4/e_5/f_6/g_7/h_8/i_9"), "at most 8 components");
+
+    // layers inside named transformations
+    NamedLookup marks = [](const std::string &name) -> std::optional<std::string> {
+        if (name == "stamp") return std::string("w_300/l_logo,g_south_east,o_50");
+        return std::nullopt;
+    };
+    auto st = parseTransform("t_stamp,f_webp", 2500, marks);
+    test::check(st.width == 300 && st.format == "webp" && st.layers.size() == 1 && st.layers[0].imageId == "logo",
+                "a named transformation can carry layers");
+    test::check(parseTransform("t_stamp/l_text:sans_10:x", 2500, marks).layers.size() == 2, "named layers + URL layers");
 
     return test::report();
 }

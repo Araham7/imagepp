@@ -7,7 +7,8 @@
      POST   /api/v1/folders/move {"from": "old", "to": "new"}                      write
      GET    /api/v1/tags                                                           read
      GET/PUT/DELETE /api/v1/presets[/:name]                                        admin (GET: read)
-     GET/PUT/DELETE /api/v1/transforms[/:name]   {"transformation", "allowUnsigned"?}   admin (GET: read) */
+     GET/PUT/DELETE /api/v1/transforms[/:name]   {"transformation", "allowUnsigned"?}   admin (GET: read)
+     GET/PUT/DELETE /api/v1/watermarks[/:name]   {"layer", "folders"?, "tags"?, "all"?, "enabled"?}  admin (GET: read) */
 #include <express/express.hpp>
 
 #include <map>
@@ -279,6 +280,48 @@ void organizeRoutes(express::Router &r, const Services &services) {
         bool ok = co_await express::offload([named, name] { return named->remove(name); });
         if (!ok) throw express::HttpError(404, "Named transformation not found");
         audit(S, req, "transform.delete", name);
+        res.sendStatus(204);
+    });
+
+    // ---- automatic watermarks (Stage 10)
+    auto wm = services.watermarks;
+    r.get("/watermarks", need(Read), [wm](express::Req, express::Res res) -> express::Task<> {
+        express::Json list(::Json::arrayValue);
+        if (wm)
+            for (const auto &w : wm->list()) list.append(w.toJson());
+        res.json(express::obj("watermarks", list));
+        co_return;
+    });
+    r.get("/watermarks/:name", need(Read), [wm](express::Req req, express::Res res) -> express::Task<> {
+        auto w = wm ? wm->find(req.param("name")) : std::nullopt;
+        if (!w) throw express::HttpError(404, "Watermark not found");
+        res.json(w->toJson());
+        co_return;
+    });
+    r.put("/watermarks/:name", need(Admin), [wm, S](express::Req req, express::Res res) -> express::Task<> {
+        if (!wm) throw express::HttpError(503, "Watermarks are not available");
+        std::string name = req.param("name");
+        express::Json body = req.json();
+        if (!body.isObject())
+            throw express::HttpError(400, "Send JSON like {\"layer\": \"l_<logoId>,g_south_east,o_60,w_0.2\", \"folders\": [\"products\"]}");
+        auto saved = co_await express::offload([wm, name, body] {
+            try {
+                return wm->save(name, body);
+            } catch (const image::TransformError &e) {
+                throw express::HttpError(400, std::string("Bad layer: ") + e.what());
+            } catch (const std::invalid_argument &e) {
+                throw express::HttpError(400, e.what());
+            }
+        });
+        audit(S, req, "watermark.save", name, saved.settingsJson());
+        res.json(saved.toJson());
+    });
+    r.del("/watermarks/:name", need(Admin), [wm, S](express::Req req, express::Res res) -> express::Task<> {
+        std::string name = req.param("name");
+        if (!wm) throw express::HttpError(404, "Watermark not found");
+        bool ok = co_await express::offload([wm, name] { return wm->remove(name); });
+        if (!ok) throw express::HttpError(404, "Watermark not found");
+        audit(S, req, "watermark.delete", name);
         res.sendStatus(204);
     });
 }

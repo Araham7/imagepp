@@ -37,6 +37,7 @@
 #include "images/presets.hpp"
 #include "net/remote_fetch.hpp"
 #include "middlewares/auth.middleware.hpp"
+#include "images/layers.hpp"
 #include "routes/routes.hpp"
 
 namespace imagepp::routes {
@@ -365,7 +366,15 @@ express::Router api(const Services &services) {
                 try {
                     auto t = image::parseTransform(incoming, maxDim, lookup).resolved({}, maxDim);
                     std::string fmt = t.format.empty() || t.format == "auto" ? image::defaultFormatOf(info.name) : t.format;
-                    v.bytes = image::render(v.bytes, t, *vipspp::formatFromString(fmt), maxDim);
+                    // layers of the preset (e.g. a watermark baked into the stored original): chosen by an admin
+                    image::LayerImages layerImages;
+                    try {
+                        auto recs = images::resolveLayers(t, [meta](const std::string &lid) { return meta->find(lid); }, true);
+                        layerImages = images::loadLayers(*store, recs);
+                    } catch (const images::LayerError &e) {
+                        throw express::HttpError(400, std::string("Preset transformation: ") + e.what());
+                    }
+                    v.bytes = image::render(v.bytes, t, *vipspp::formatFromString(fmt), maxDim, nullptr, &layerImages);
                     auto again = image::detect(v.bytes);
                     if (!again) throw express::HttpError(422, "The preset's transformation made an unreadable image");
                     v.info = *again;

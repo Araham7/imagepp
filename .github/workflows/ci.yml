@@ -140,4 +140,23 @@ jobs:
           FETCHED=$(curl -s -H "$H" -F url=http://localhost:4000/img/$T -F folder=fetched localhost:4000/api/v1/upload)
           echo "$FETCHED"
           echo "$FETCHED" | grep -q '"duplicateOf"'
+          # Stage 10: layers + automatic watermarks
+          S=$(curl -fs -H "$H" -F file=@tests/fixtures/scene.jpg -F folder=products/shoes localhost:4000/api/v1/upload | J "d['id']")
+          curl -fs -H "$H" -F file=@tests/fixtures/logo.png -F id=ci-logo localhost:4000/api/v1/upload >/dev/null
+          curl -fs -o /tmp/plain.jpg localhost:4000/img/$S && cmp /tmp/plain.jpg tests/fixtures/scene.jpg
+          curl -fs -o /tmp/l.png "localhost:4000/img/f_png/l_ci-logo,g_south_east/$S"
+          vipsheader /tmp/l.png | grep -q "400x300"
+          test "$(vips getpoint /tmp/l.png 360 280 | cut -d' ' -f1 | cut -d. -f1)" -gt 170
+          curl -fs -o /dev/null "localhost:4000/img/w_200/l_text:arial_30_bold:%C2%A9%20CI%2520test,co_white,e_shadow,g_south/$S"
+          test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:4000/img/l_ci-logo,o_500/$S")" = 400
+          curl -fs -X PUT -H "$H" -H 'Content-Type: application/json' -d '{"layer":"l_ci-logo,g_south_east","folders":["products"]}' localhost:4000/api/v1/watermarks/shop >/dev/null
+          curl -fs -o /tmp/w.jpg localhost:4000/img/$S
+          ! cmp -s /tmp/w.jpg tests/fixtures/scene.jpg
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:4000/img/fl_no_watermark/$S)" = 403
+          ADMIN=$(curl -fs -H "$H" -H 'Content-Type: application/json' -d '{"name":"ci-admin","permissions":["admin"]}' localhost:4000/api/v1/apps)
+          AD="Authorization: Bearer $(echo "$ADMIN" | J "d['id']+':'+d['secret']")"
+          CLEAN=$(curl -fs -H "$AD" -H 'Content-Type: application/json' -d "{\"id\":\"$S\",\"transformation\":\"fl_no_watermark\"}" localhost:4000/api/v1/sign/url | J "d['url']")
+          curl -fs -o /dev/null "$CLEAN"
+          curl -fs -X DELETE -H "$H" localhost:4000/api/v1/watermarks/shop -o /dev/null -w '%{http_code}' | grep -q 204
+          curl -fs -o /tmp/back.jpg localhost:4000/img/$S && cmp /tmp/back.jpg tests/fixtures/scene.jpg
           kill %1

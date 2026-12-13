@@ -9,6 +9,8 @@
      DELETE /api/v1/apps/:id                                  admin: revoke (kept for the audit log)
 
      POST   /api/v1/sign/url     {"id", "transformation"?, "version"?, "expiresIn"?}   read
+            transformation as the server reads it ("w_400/l_text:arial_30:Hi%20there"); the URL
+            returned has it percent-encoded for the wire
             -> {url, expiresAt}   signed with the calling app's secret
      POST   /api/v1/sign/upload  {"id"?, "access"?}           upload
             -> {uploadUrl, fields: {key, timestamp, signature, ...}}  for a browser to post with "file"
@@ -40,6 +42,23 @@ express::Json appJson(const metadata::AppRecord &a) {
                                    "active", a.revokedAt == 0);
     if (a.revokedAt) j["revokedAt"] = static_cast<int64_t>(a.revokedAt);
     return j;
+}
+
+// percent-encode what can't stand in a URL path as is ('%', spaces, non-ASCII ...); '/' stays
+std::string encodePath(const std::string &path) {
+    static const char *digits = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : path) {
+        bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                    std::string_view("-_.~,:!$&'()*+=@/").find(static_cast<char>(c)) != std::string_view::npos;
+        if (safe) out += static_cast<char>(c);
+        else {
+            out += '%';
+            out += digits[c >> 4];
+            out += digits[c & 15];
+        }
+    }
+    return out;
 }
 
 // IMAGEPP_URL=imagepp://<appId>:<secret>@host[:port][?secure=true]   (like CLOUDINARY_URL)
@@ -172,7 +191,8 @@ void securityRoutes(express::Router &r, const Services &services) {
         std::string id = b["id"].asString();
         if (!isImageId(id)) throw express::HttpError(404, "Image not found");
         std::string tx = b["transformation"].isString() ? b["transformation"].asString() : "";
-        if (tx.find('/') != std::string::npos || tx.size() > 500) throw express::HttpError(400, "transformation: one segment like w_200,f_webp");
+        if (tx.size() > 1500 || tx.find("//") != std::string::npos || (!tx.empty() && (tx.front() == '/' || tx.back() == '/')))
+            throw express::HttpError(400, "transformation: like w_200,f_webp or w_400/l_logo,g_south_east (at most 1500 characters)");
         int version = b["version"].isInt() ? b["version"].asInt() : 0;
         if (b.isMember("version") && version < 1) throw express::HttpError(400, "version: a number from 1");
         std::int64_t expiresIn = b["expiresIn"].isInt64() ? b["expiresIn"].asInt64() : 0;
@@ -188,7 +208,8 @@ void securityRoutes(express::Router &r, const Services &services) {
         if (!found) throw express::HttpError(404, "Image not found");
         std::string rest = (version ? "v" + std::to_string(version) + "/" : "") + (tx.empty() ? "" : tx + "/") + id;
         std::int64_t expires = expiresIn ? nowSeconds() + expiresIn : 0;
-        std::string url = baseUrl(req) + "/img/" + security::urlToken(appId, *found, rest, expires) + "/" + rest;
+        // the signature covers the path as the server sees it (decoded); the URL carries it encoded
+        std::string url = baseUrl(req) + "/img/" + security::urlToken(appId, *found, rest, expires) + "/" + encodePath(rest);
         express::Json j = express::obj("url", url);
         if (expires) j["expiresAt"] = static_cast<int64_t>(expires);
         res.json(j);

@@ -17,6 +17,11 @@
    Trashed images answer 404 like deleted ones. f_auto picks AVIF / WebP / the original format from
    the browser's Accept header, so it answers with Vary: Accept.
 
+   Stage 10: layers (l_<id>, l_text:...) and automatic watermarks (images/watermarks.hpp). An image
+   that a watermark matches is watermarked on every delivery, /img/<id> included (rendered in its own
+   format); only a URL signed by an admin app may add fl_no_watermark. Layer images and watermarks are
+   part of the cache key, so a new logo version or a changed watermark never serves a stale picture.
+
    Stage 3: every result is made once and kept in the TransformCache (X-Cache: HIT / MISS).
    Identical requests that arrive together share one render (single-flight). Renders are CPU work on
    a public route: at most TRANSFORM_CONCURRENCY run at once; a request waits up to
@@ -27,12 +32,15 @@
 
 #include <atomic>
 #include <chrono>
+#include <set>
 
 #include "cache/single_flight.hpp"
 #include "cache/transform_cache.hpp"
 #include "config/config.hpp"
 #include "image/render.hpp"
 #include "image/transform.hpp"
+#include "images/layers.hpp"
+#include "images/watermarks.hpp"
 #include "routes/ids.hpp"
 #include "routes/routes.hpp"
 #include "security/signing.hpp"
@@ -89,9 +97,10 @@ using image::defaultFormatOf;
 using image::pickAutoFormat;
 
 // decode, transform, encode (blocking: run inside express::offload)
-std::string renderHttp(const std::string &original, const image::Transform &t, vipspp::Format format, int maxDim) {
+std::string renderHttp(const std::string &original, const image::Transform &t, vipspp::Format format, int maxDim,
+                       const image::LayerImages *layers) {
     try {
-        return image::render(original, t, format, maxDim);
+        return image::render(original, t, format, maxDim, nullptr, layers);
     } catch (const image::RenderLimitError &e) {
         throw express::HttpError(400, e.what());
     } catch (const vipspp::Error &e) {
@@ -124,6 +133,7 @@ image::ClientHints hintsOf(const express::Req &req) {
 struct Access {
     bool isSigned = false;
     std::int64_t expires = 0;  // signed URL valid until (0 = forever)
+    unsigned perms = 0;        // the signing app's permissions
 };
 
 struct Caching {
@@ -178,6 +188,7 @@ struct Ctx {
     std::shared_ptr<security::Authenticator> auth;
     std::string signedDelivery = "off";
     image::NamedLookup named;  // t_<name> (Stage 5)
+    std::shared_ptr<images::Watermarks> watermarks;  // Stage 10 (may be null)
     std::function<bool(const std::string &)> unsignedNamed;  // "t_avatar" alone and allowed without signature
 };
 
@@ -194,6 +205,7 @@ express::Task<> serveInitials(std::shared_ptr<Ctx> ctx, express::Req req, expres
     } catch (const image::TransformError &e) {
         throw express::HttpError(400, std::string("Bad transformation: ") + e.what());
     }
+    if (!t.layers.empty()) throw express::HttpError(400, "Bad transformation: initials avatars have no layers");
     std::string format = t.format.empty() ? "png" : t.format == "auto" ? pickAutoFormat(req.header("accept"), "png") : t.format;
     if (t.format == "auto") res.vary("Accept");
     auto outFormat = vipspp::formatFromString(format);
@@ -218,6 +230,9 @@ express::Task<> serveInitials(std::shared_ptr<Ctx> ctx, express::Req req, expres
     res.send(std::move(bytes));
 }
 
+express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::string id,
+                                 std::string transforms, std::optional<int> version, Access access);
+
 express::Task<> serveOriginal(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::string id,
                               std::optional<int> version, Access access) {
     if (!isImageId(id)) throw express::HttpError(404, "Image not found");
@@ -231,6 +246,11 @@ express::Task<> serveOriginal(std::shared_ptr<Ctx> ctx, express::Req req, expres
     if (!found) throw express::HttpError(404, version ? "Image version not found" : "Image not found");
 
     checkPrivate(found->rec, access);
+    if (ctx->watermarks && !ctx->watermarks->layersFor(found->rec).empty()) {
+        // a watermarked image is never sent as it was uploaded
+        co_await serveTransformed(ctx, req, res, id, "", version, access);
+        co_return;
+    }
     Caching caching{"\"" + versionTag(found->rec) + "\"", version.has_value(), ctx->maxAge,
                     found->rec.access == "private", access.expires};
     if (req.header("if-none-match") == caching.etag) {
@@ -255,11 +275,15 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
     int maxDim = ctx->maxDim;
     image::Transform parsed, t;
     try {
-        parsed = image::parseTransform(transforms, maxDim, ctx->named);
+        if (!transforms.empty()) parsed = image::parseTransform(transforms, maxDim, ctx->named);
         t = parsed.resolved(hintsOf(req), maxDim);
     } catch (const image::TransformError &e) {
         throw express::HttpError(400, std::string("Bad transformation: ") + e.what());
     }
+    static_assert(security::Admin == 8u, "mayBypassWatermark checks bit 8");
+    if (t.noWatermark && !images::mayBypassWatermark(access.isSigned, access.perms))
+        throw express::HttpError(403, "fl_no_watermark works only in a URL signed by an app with the admin permission");
+    if (transforms.empty()) t.quality = 90;  // the original, watermarked: keep it close to the upload
     if (parsed.widthAuto) res.vary("Sec-CH-Width"), res.vary("Width");
     if (parsed.dprAuto) res.vary("Sec-CH-DPR"), res.vary("DPR");
 
@@ -276,6 +300,28 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
     if (!rec) throw express::HttpError(404, version ? "Image version not found" : "Image not found");
     checkPrivate(*rec, access);
 
+    // automatic watermarks of this image (not with fl_no_watermark), drawn after the URL's own layers
+    std::set<std::string> trusted;
+    if (ctx->watermarks && !t.noWatermark)
+        for (auto &l : ctx->watermarks->layersFor(*rec)) {
+            if (l.kind == image::LayerKind::Image) trusted.insert(l.imageId);
+            t.layers.push_back(std::move(l));
+        }
+    std::vector<metadata::ImageRecord> layerRecs;
+    if (t.hasImageLayers()) {
+        bool isSigned = access.isSigned;
+        auto tt = t;
+        try {
+            layerRecs = co_await express::offload([svc, tt, isSigned, trusted] {
+                return images::resolveLayers(
+                    tt, [svc](const std::string &lid) { return svc->resolve(lid, std::nullopt); }, isSigned, trusted);
+            });
+        } catch (const images::LayerError &e) {
+            // a missing logo of an automatic watermark must not turn into a clean picture
+            throw express::HttpError(e.status == 401 ? 401 : (trusted.empty() ? 404 : 500), e.what());
+        }
+    }
+
     std::string format = t.format.empty() ? defaultFormatOf(rec->format)
                          : t.format == "auto" ? pickAutoFormat(req.header("accept"), rec->format)
                                               : t.format;
@@ -285,7 +331,7 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
     if (t.format == "auto") res.vary("Accept");
 
     // the version is part of the fingerprint: v2 and v3 of one id never share a cached result
-    std::string fp = cache::TransformCache::versionedFingerprint(t.canonical(), rec->version, format);
+    std::string fp = cache::TransformCache::versionedFingerprint(t.canonical() + images::layerTag(layerRecs), rec->version, format);
     // a stand-in (d_) may be replaced by the real image any moment: never "immutable"
     Caching caching{"\"" + versionTag(*rec) + "-" + fp.substr(0, 16) + "\"", version.has_value() && !fallback, ctx->maxAge,
                     rec->access == "private", access.expires};
@@ -334,10 +380,16 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
         if (!slot) throw express::HttpError(503, "Server busy, try again").header("Retry-After", "1");
 
         auto storageKey = rec->storageKey;
-        auto out = co_await express::offload([store, cache, storageKey, key, imageId, t, outFormat, maxDim] {
+        auto out = co_await express::offload([store, cache, storageKey, key, imageId, t, outFormat, maxDim, layerRecs] {
             auto original = store->get(storageKey);
             if (!original) throw express::HttpError(404, "Image not found");
-            auto bytes = std::make_shared<const std::string>(renderHttp(*original, t, *outFormat, maxDim));
+            image::LayerImages layerImages;
+            try {
+                layerImages = images::loadLayers(*store, layerRecs);
+            } catch (const images::LayerError &e) {
+                throw express::HttpError(500, e.what());
+            }
+            auto bytes = std::make_shared<const std::string>(renderHttp(*original, t, *outFormat, maxDim, &layerImages));
             cache->countRender();
             try {
                 cache->store(key, imageId, *bytes);
@@ -371,18 +423,24 @@ express::Task<> dispatch(std::shared_ptr<Ctx> ctx, express::Req req, express::Re
         auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         auto auth = ctx->auth;
         auto t = *token;
-        auto check = co_await express::offload([auth, t, rest, now] { return auth->verifyUrl(t, rest, now); });
-        if (check == security::UrlCheck::Expired) throw express::HttpError(401, "This link has expired");
-        if (check != security::UrlCheck::Ok) throw express::HttpError(401, "Invalid signature");
-        access = Access{true, token->expires};
+        auto checked = co_await express::offload([auth, t, rest, now] {
+            unsigned perms = 0;
+            auto c = auth->verifyUrl(t, rest, now, &perms);
+            return std::make_pair(c, perms);
+        });
+        if (checked.first == security::UrlCheck::Expired) throw express::HttpError(401, "This link has expired");
+        if (checked.first != security::UrlCheck::Ok) throw express::HttpError(401, "Invalid signature");
+        access = Access{true, token->expires, checked.second};
     }
     std::optional<int> version;
     if (segs.size() >= 2) {
         version = parseVersionToken(segs.front());
         if (version) segs.erase(segs.begin());
     }
-    if (segs.size() > 2 || (version && segs.empty())) throw express::HttpError(404, "Not found");
-    std::string transforms = segs.size() == 2 ? segs[0] : "";
+    if (segs.size() > 9 || (version && segs.empty())) throw express::HttpError(404, "Not found");
+    // everything between the version and the id: one or more "/"-separated components
+    std::string transforms;
+    for (std::size_t i = 0; i + 1 < segs.size(); i++) transforms += (i ? "/" : "") + segs[i];
     std::string id = segs.back();
 
     // SIGNED_DELIVERY=transforms: named transformations marked "unsigned allowed" stay open
@@ -421,13 +479,17 @@ express::Router delivery(const Services &services) {
         ctx->unsignedNamed = [named](const std::string &seg) { return named->openWithoutSignature(seg); };
     }
     ctx->signedDelivery = c.signedDelivery;
+    ctx->watermarks = services.watermarks;
     express::Router r;
 
-    // /img/[s--signature--/][v<n>/][transformation/]<id>: 1 to 4 path segments
-    for (const char *path : {"/:a", "/:a/:b", "/:a/:b/:c", "/:a/:b/:c/:d"}) {
+    // /img/[s--signature--/][v<n>/][component/...]<id>: 1 to 11 path segments
+    static const char *const names[] = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"};
+    std::string path;
+    for (const char *n : names) {
+        path += std::string("/:") + n;
         r.get(path, [ctx](express::Req req, express::Res res) -> express::Task<> {
             std::vector<std::string> segs;
-            for (const char *k : {"a", "b", "c", "d"}) {
+            for (const char *k : names) {
                 std::string v = req.param(k);
                 if (!v.empty()) segs.push_back(v);
             }

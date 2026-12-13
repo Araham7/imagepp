@@ -118,6 +118,70 @@ user has no image yet (never cached as immutable, so the real one appears as soo
 API response: show it while the real image loads. Images from before 0.8.0 get one the first time
 `GET /api/v1/images/:id` asks.
 
+## Watermarks and overlays
+
+Nothing is ever added to a picture unless you ask for it: either in the URL (a **layer**), or with
+an **automatic watermark** for a folder or tag.
+
+### Layers in the URL
+
+A layer is a component of its own, separated by `/`. Everything in a component that starts with
+`l_` belongs to the layer; components before and after keep their normal meaning.
+
+```
+/img/w_800/l_brand-logo,g_south_east,o_60,w_0.2,x_0.03,y_0.03/<id>    logo: corner, 60 %, 1/5 of the width
+/img/l_text:arial_36_bold:%C2%A9%20Araham,co_white,e_shadow,g_south/<id>   text with a shadow
+/img/l_brand-logo,fl_tiled,a_-30,o_40,w_0.15/<id>                       tiled diagonal pattern
+/img/w_400/l_logo,g_north_west/l_text:sans_20:SALE,co_red,g_south_east/<id>   two layers
+```
+
+| Parameter | Meaning |
+|-----------|---------|
+| `l_<id>` | another image of this server (e.g. a transparent PNG logo). A **private** image only in a signed URL |
+| `l_text:<font>_<size>[_bold][_italic]:<text>` | font: `arial helvetica verdana sans` / `times georgia serif` / `courier mono monospace`; size 4–500 px; text percent-encoded, ≤ 200 bytes, no markup |
+| `g_` | `center` (default) `north north_east east south_east south south_west west north_west` |
+| `x_` `y_` | distance from that edge: pixels (`x_20`, `x_-20`) or a fraction of the picture (`x_0.03`) |
+| `w_` | layer width: pixels, or a fraction of the picture width (`w_0.2`) |
+| `o_` | opacity 0–100 |
+| `a_` | angle −360…360, clockwise |
+| `fl_tiled` | repeat over the whole picture |
+| `e_multiply` `e_screen` | blend mode |
+| `co_` `e_shadow` `bo_<n>_<color>` | text only: colour, drop shadow, outline |
+
+At most 5 layers; they are drawn on the resized picture after `e_` and before `r_` / `bo_`, and
+work in named transformations (`t_`), presets and eager renders too. In a URL the text is decoded
+once by the server and once more by the layer, so a `,` `/` or `%` in the text is written `%252C`
+`%252F` `%2525` (the SDKs do this for you; spaces may be `%20`). `POST /api/v1/sign/url` takes the
+transformation as the server reads it (`l_text:arial_30:Hi%20there`) and returns it encoded.
+
+### Automatic watermarks
+
+So nobody gets the clean picture by deleting `l_` from a URL: a watermark with rules. Every
+delivery of a matching image is watermarked - transformed URLs, `/img/v<n>/<id>` and the plain
+`/img/<id>` (rendered in its own format). Initials avatars never.
+
+```bash
+curl -X PUT -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
+     -d '{"layer": "l_brand-logo,g_south_east,o_60,w_0.2,x_0.03,y_0.03", "folders": ["products"]}' \
+     http://localhost:4000/api/v1/watermarks/shop
+```
+
+| Field | |
+|-------|-|
+| `layer` | one layer component, as in a URL (the logo must exist; it may be private) |
+| `folders` | folders (and their sub-folders): `["products"]` matches `products/shoes` |
+| `tags` | images with any of these tags |
+| `all` | `true`: every image |
+| `enabled` | `false` switches it off without deleting it |
+
+An image gets every enabled watermark that matches (at most 3, by name). The clean picture is
+available only with `fl_no_watermark` in a URL **signed by an app with the admin permission**
+(`POST /api/v1/sign/url` with an admin app key); anything else gets 403. Changing a watermark or
+replacing its logo changes the cache key, so the disk cache never serves an old picture (browsers and
+CDNs keep theirs until `max-age`; versioned URLs are immutable, so purge a CDN after changing a
+watermark). If a watermark's logo is deleted, matching images answer 500 instead of going out clean.
+Saves and deletes are in the audit log (`watermark.save`, `watermark.delete`).
+
 ## Organize: folders, tags, metadata, search
 
 ```bash
@@ -346,6 +410,7 @@ uploads. Over the limit: **429** with `Retry-After`. Behind Nginx / Cloudflare s
 | `GET /api/v1/tags` 🔑         | tags with counts                               | 200 · 401                         |
 | `GET/PUT/DELETE /api/v1/presets[/:name]` 🔑 | upload presets (PUT/DELETE: admin) | 200 · 204 · 400 · 401 · 403 · 404 |
 | `GET/PUT/DELETE /api/v1/transforms[/:name]` 🔑 | named transformations (PUT/DELETE: admin) | 200 · 204 · 400 · 401 · 403 · 404 |
+| `GET/PUT/DELETE /api/v1/watermarks[/:name]` 🔑 | automatic watermarks (PUT/DELETE: admin) | 200 · 204 · 400 · 401 · 403 · 404 |
 | `GET /api/v1/apps/me` 🔑      | the calling key and its permissions            | 200 · 401                         |
 | `POST /api/v1/apps` 🔑        | new app `{"name", "permissions"}` → secret (once) | 201 · 400 · 401 · 403 · 503    |
 | `GET /api/v1/apps` · `GET /api/v1/apps/:id` 🔑 | list / one app (no secrets)   | 200 · 401 · 403 · 404             |
@@ -360,6 +425,7 @@ uploads. Over the limit: **429** with `Retry-After`. Behind Nginx / Cloudflare s
 | `GET /api/v1/cache/stats` 🔑  | cache size and hit counters                    | 200 · 401                         |
 | `GET /img/:id`              | the original image (public)                    | 200 · 304 · 404                   |
 | `GET /img/:transformation/:id` | resized / converted image (public)          | 200 · 304 · 400 · 404 · 422 · 503 |
+| `GET /img/:component/…/:id` | several components, e.g. layers: `w_800/l_logo,g_south_east` | 200 · 304 · 400 · 401 · 403 · 404 |
 | `GET /img/v:n/:id` · `GET /img/v:n/:transformation/:id` | one exact version (public, immutable) | 200 · 304 · 400 · 404 · 422 · 503 |
 | `GET /img/[tx/]initials:<name>` | initials avatar (public)                   | 200 · 304 · 400                   |
 | `GET /img/s--…--/…`         | signed URL (needed for private images / `SIGNED_DELIVERY`) | 200 · 304 · 401 · 404 · 503 |
@@ -438,11 +504,13 @@ src/
   images/presets.*               upload presets
   images/named_transforms.*      t_<name>, cached in memory
   images/eager.*                 background renders right after upload
+  images/layers.*                layer images (l_<id>): lookup, private rules, cache tag, bytes
+  images/watermarks.*            automatic watermarks: rules per folder / tag, kept in memory
   metadata/metadata_store.hpp    MetadataStore interface (swap SQLite for another DB later)
   metadata/sqlite_metadata_store.*
   image/image_info.*             magic bytes + width/height from JPEG / PNG / WebP headers
   image/transform.*              parse w_/h_/c_/f_/q_ URL transformations
-  image/render.*                 transform pipeline, initials avatars, placeholders
+  image/render.*                 transform pipeline, layers, initials avatars, placeholders
   image/faces.*                  OpenCV face detection (g_face)
   image/strip_metadata.*         lossless EXIF/GPS/XMP removal for JPEG / PNG / WebP
   image/clean_original.*         strip, or re-encode when a file can't be parsed
@@ -458,7 +526,7 @@ src/
   security/signing.*             app secrets, signed URL tokens, upload signatures (pure functions)
   security/audit_log.*           batched audit log writer
   middlewares/error.*            404 + error JSON, imagepp errors -> HTTP status
-tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize  (+ fixtures/)
+tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark  (+ fixtures/)
 ```
 
 ### Two interfaces, swappable backends
@@ -483,10 +551,10 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 4. **Security** ✅ apps with permissions, signed URLs + uploads, private + expiring links, lossless EXIF/GPS strip, audit log
 5. **Organize** ✅ folders + move, tags, context, search, bulk edits, duplicates, presets (unsigned too), named + eager transforms, upload from URL
 6. **Avatars** ✅ g_face (OpenCV), c_thumb zoom, r_ / bo_ / b_ / c_pad / c_crop / gravity, e_blur / e_grayscale, dpr + client hints, d_ fallbacks, initials avatars, placeholders
-7. SDKs (JS + upload widget, Node, C++ client), CLI
+7. **SDKs** ✅ [imagepp-sdk](https://github.com/Araham7/imagepp-sdk): `@imagepp/js`, `node`, `react`, `cli`, C++ client (upload widget: 7b)
 8. S3 / MinIO storage, own-DB driver, CDN + invalidation, Docker, backups
 9. Dashboard (media library, trash, versions, keys, usage reports)
-10. Add-ons: watermark, filters, background removal, webhooks, moderation, auto-tagging, OCR
+10. Add-ons: **watermarks + image / text overlays** ✅; filters, background removal, webhooks, moderation, auto-tagging, OCR
 11. Video + audio: streaming/resumable uploads, ffmpeg transcoding, thumbnails, HLS
 
 ## Contributing

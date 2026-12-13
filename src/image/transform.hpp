@@ -30,6 +30,22 @@
    Other
      d_<id>          default image when <id> doesn't exist (same transformation applied)
      t_<name>        a named transformation (POST /api/v1/transforms); other parameters override it
+     fl_no_watermark skip the automatic watermark (only in a URL signed by an admin app)
+
+   Layers (overlays, watermarks): a component of its own, separated by "/", e.g.
+     /img/w_800/l_logo123,g_south_east,o_60,w_0.2,x_0.03,y_0.03/<id>
+     /img/l_text:arial_40_bold:%C2%A9%20Araham,co_white,e_shadow,g_south/<id>
+     l_<imageId>                        another image of this server (a private one only in a signed URL)
+     l_text:<font>_<size>[_bold][_italic]:<text>
+                                        font: arial helvetica sans | times georgia serif | courier mono
+                                        monospace; size 4..500 px; text percent-encoded, at most 200
+                                        bytes (in the URL write , / % as %252C %252F %2525)
+     g_<gravity>   center north north_east east south_east south south_west west north_west
+     x_ / y_       offset from that edge: pixels (x_20, x_-20) or a fraction of the image (x_0.03)
+     o_<0..100>    opacity                w_<px> or w_<0.001..1.0> (fraction of the image width)
+     a_<-360..360> angle (clockwise)      fl_tiled  repeat over the whole image
+     e_multiply | e_screen   blend mode;  text only: co_<color>, e_shadow, bo_<n>_<color> (outline)
+   At most 5 layers. Layers are drawn on the resized picture, after e_, before r_ and bo_.
 
    Colours: 3/4/6/8 hex digits, "rgb:" prefix allowed, or white black transparent red green blue
    yellow orange purple pink gray. Anything else, a repeated parameter or a value out of range is a
@@ -40,6 +56,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace imagepp::image {
 
@@ -58,6 +75,33 @@ enum class Gravity {
 struct ClientHints {
     int width = 0;      // Sec-CH-Width / Width (CSS px x DPR, as the browser sends it); 0 = none
     double dpr = 0;     // Sec-CH-DPR / DPR; 0 = none
+};
+
+enum class LayerKind { Image, Text };
+
+// one l_ component
+struct Layer {
+    LayerKind kind = LayerKind::Image;
+    std::string imageId;          // l_<id>
+    std::string text;             // l_text: decoded UTF-8
+    std::string font = "sans";    // sans | serif | monospace
+    int fontSize = 0;
+    bool bold = false, italic = false;
+    Gravity gravity = Gravity::Center;  // one of the 9 compass points / centre
+    int x = 0, y = 0;             // pixels, or thousandths of the image size when *Relative
+    bool xRelative = false, yRelative = false;
+    int width = 0;                // pixels, or thousandths of the image width when widthRelative
+    bool widthRelative = false;
+    int opacity = 100;            // 0..100
+    int angle = 0;                // -360..360, clockwise
+    bool tiled = false;
+    std::string blend;            // "" | "multiply" | "screen"
+    bool shadow = false;          // text
+    int outlineWidth = 0;         // text
+    std::string outlineColor;     // canonical hex
+    std::string color;            // text colour, canonical hex ("" = white)
+
+    std::string canonical() const;  // "l_logo,g_south_east,o_60,w_0.2"
 };
 
 struct Transform {
@@ -80,6 +124,8 @@ struct Transform {
     std::string defaultImage;     // d_<id>
     std::string format;  // "" = same as the original, "auto", "jpeg", "png", "webp", "avif"
     int quality = 0;     // 0 = auto
+    bool noWatermark = false;     // fl_no_watermark
+    std::vector<Layer> layers;    // l_ components, drawn in order
 
     bool resizes() const { return width > 0 || height > 0 || widthAuto; }
     bool usesHints() const { return widthAuto || dprAuto; }
@@ -88,8 +134,15 @@ struct Transform {
     Transform resolved(const ClientHints &hints, int maxDimension) const;
     // the same transform always gives the same text, in a fixed order: "c_fill,f_webp,h_200,w_200"
     // (d_ is left out: it picks which image, not what is done to it)
+    // layers follow as "/"-separated components: "w_200/l_logo,g_south_east"
     std::string canonical() const;
+    bool hasImageLayers() const;
 };
+
+inline constexpr int MAX_LAYERS = 5;
+
+// one layer component on its own ("l_logo,g_south_east,o_50"); throws TransformError
+Layer parseLayer(std::string_view component, int maxDimension);
 
 // t_<name> -> its transformation text, nullopt if unknown
 using NamedLookup = std::function<std::optional<std::string>(const std::string &name)>;

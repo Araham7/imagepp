@@ -17,6 +17,8 @@
 
 #include "cache/transform_cache.hpp"
 #include "image/transform.hpp"
+#include "images/layers.hpp"
+#include "images/watermarks.hpp"
 #include "metadata/metadata_store.hpp"
 #include "storage/storage.hpp"
 
@@ -30,6 +32,9 @@ class EagerRenderer {
     EagerRenderer(const EagerRenderer &) = delete;
     EagerRenderer &operator=(const EagerRenderer &) = delete;
 
+    // layer images (l_<id>) and automatic watermarks, so eager results match delivery exactly
+    void setLayerSources(RecordLookup lookup, std::shared_ptr<Watermarks> watermarks);
+
     // check now (throws image::TransformError), render later
     void validate(const std::string &transformation) const;
     void enqueue(const metadata::ImageRecord &image, const std::vector<std::string> &transformations);
@@ -41,6 +46,11 @@ class EagerRenderer {
                                                              const std::string &transformation) const;
 
   private:
+    struct Prepared {
+        image::Transform t;
+        std::vector<metadata::ImageRecord> layers;
+    };
+    Prepared prepare(const metadata::ImageRecord &image, const std::string &transformation) const;
     struct Job {
         metadata::ImageRecord image;
         std::vector<std::string> transformations;
@@ -52,6 +62,8 @@ class EagerRenderer {
     std::shared_ptr<cache::TransformCache> cache_;
     image::NamedLookup named_;
     int maxDim_;
+    RecordLookup lookup_;
+    std::shared_ptr<Watermarks> watermarks_;
     std::mutex m_;
     std::condition_variable cv_, idle_;
     std::deque<Job> queue_;

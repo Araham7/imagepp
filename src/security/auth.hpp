@@ -66,7 +66,8 @@ class Authenticator {
     // signed upload form fields (key, timestamp, signature, ...): the app's principal, or 401
     Principal verifyUpload(const std::map<std::string, std::string> &fields, std::int64_t now, int ttlSeconds);
 
-    UrlCheck verifyUrl(const UrlToken &token, const std::string &rest, std::int64_t now);
+    // perms (optional): the signing app's permissions when the check is Ok
+    UrlCheck verifyUrl(const UrlToken &token, const std::string &rest, std::int64_t now, unsigned *perms = nullptr);
 
     // apps (need MASTER_SECRET; 503 otherwise)
     NewApp createApp(const std::string &name, unsigned perms);

@@ -202,12 +202,13 @@ Principal Authenticator::verifyUpload(const std::map<std::string, std::string> &
     return p;
 }
 
-UrlCheck Authenticator::verifyUrl(const UrlToken &token, const std::string &rest, std::int64_t now) {
+UrlCheck Authenticator::verifyUrl(const UrlToken &token, const std::string &rest, std::int64_t now, unsigned *perms) {
     auto found = app(token.appId);
     if (!found) return UrlCheck::UnknownApp;
     if (!safeEqual(token.mac, urlMac(found->second, rest, token.expires))) return UrlCheck::BadSignature;
     if (!principalOf(found->first).can(Read)) return UrlCheck::NoPermission;
     if (token.expires && now > token.expires) return UrlCheck::Expired;
+    if (perms) *perms = principalOf(found->first).perms;
     return UrlCheck::Ok;
 }
 

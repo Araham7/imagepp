@@ -122,6 +122,74 @@ int main() {
     auto custom = renderInitials("x", T("w_32,b_000000,co_ffffff"), vipspp::Format::Png, 2500);
     test::check(px(custom, 1, 1)[0] < 10, "b_ sets the initials background");
 
+
+    // ---- Stage 10: layers (overlays, text, watermarks)
+    {
+        const std::string scene = fixture("scene.jpg");  // 400x300: sky over grass
+        const std::string logo = fixture("logo.png");    // 80x40, red box (10..69, 10..29), rest transparent
+        LayerImages li{{"logo", logo}};
+        auto L = [&](const char *text, vipspp::Format f = vipspp::Format::Png) { return render(scene, T(text), f, 2500, nullptr, &li); };
+        auto red = [](const std::vector<double> &p) { return p[0] > 170 && p[1] < 90 && p[2] < 90; };
+        auto same = [](const std::vector<double> &a, const std::vector<double> &b) {
+            for (int i = 0; i < 3; i++)
+                if (std::abs(a[i] - b[i]) > 6) return false;
+            return true;
+        };
+        auto plain = render(scene, Transform{}, vipspp::Format::Png, 2500);
+        auto se = L("l_logo,g_south_east");
+        test::check(dims(se) == std::make_pair(400, 300), "a layer keeps the base size");
+        test::check(red(px(se, 360, 280)), "logo drawn in the south-east corner");
+        test::check(same(px(se, 40, 20), px(plain, 40, 20)) && same(px(se, 200, 150), px(plain, 200, 150)),
+                    "opposite corner and centre unchanged");
+        test::check(same(px(se, 395, 295), px(plain, 395, 295)), "the logo's transparent margin doesn't cover the photo");
+        auto half = L("l_logo,g_south_east,o_50");
+        auto hp = px(half, 360, 280), op = px(plain, 360, 280);
+        test::check(!red(hp) && hp[0] > op[0] + 40 && hp[1] < op[1] - 40, "o_50: half red, half photo");
+        auto off = L("l_logo,g_south_east,x_100,y_50");
+        test::check(red(px(off, 260, 230)) && !red(px(off, 360, 280)), "x_ / y_ move it away from the corner");
+        auto rel = L("l_logo,g_south_east,w_0.5");
+        test::check(red(px(rel, 300, 250)) && red(px(rel, 240, 240)), "w_0.5: logo half as wide as the picture");
+        auto relOff = L("l_logo,g_north_west,x_0.25,y_0.1");
+        test::check(red(px(relOff, 100 + 40, 30 + 20)) && !red(px(relOff, 40, 20)), "fractional x_ / y_");
+        auto tiled = L("l_logo,fl_tiled,o_100");
+        int quad[4] = {0, 0, 0, 0};
+        for (int y = 0; y < 300; y += 5)
+            for (int x = 0; x < 400; x += 5)
+                if (red(px(tiled, x, y))) quad[(x >= 200) + 2 * (y >= 150)]++;
+        test::check(quad[0] > 5 && quad[1] > 5 && quad[2] > 5 && quad[3] > 5, "fl_tiled covers the whole picture");
+        auto mult = L("l_logo,g_south_east,e_multiply");
+        test::check(!same(px(mult, 360, 280), px(se, 360, 280)) && px(mult, 360, 280)[1] < op[1], "e_multiply blends");
+        auto turned = L("l_logo,g_south_east,a_90");
+        test::check(red(px(turned, 380, 250)) && !red(px(turned, 340, 285)), "a_90 turns the logo upright");
+        auto resized = L("w_200/l_logo,g_south_east");
+        test::check(dims(resized) == std::make_pair(200, 150) && red(px(resized, 160, 130)), "layer on the resized picture");
+        auto rounded = L("w_100,h_100,c_fill,r_max/l_logo,g_north_west,x_-10,y_-10");
+        test::check(px(rounded, 2, 2)[3] == 0 && red(px(rounded, 30, 10)), "layers are drawn before r_ (corners stay round)");
+        // text
+        auto countRed = [&](const std::string &b, int x0, int y0, int x1, int y1) {
+            int n = 0;
+            for (int y = y0; y < y1; y += 2)
+                for (int x = x0; x < x1; x += 2) n += red(px(b, x, y));
+            return n;
+        };
+        auto text = L("l_text:sans_40_bold:WATERMARK,co_ff0000,g_center");
+        test::check(countRed(text, 100, 120, 300, 180) > 30 && countRed(text, 0, 0, 100, 60) == 0, "text layer drawn in the centre");
+        auto textFit = L("l_text:sans_20:WIDE,co_ff0000,w_0.9,g_south");
+        int left = countRed(textFit, 0, 150, 100, 300), right = countRed(textFit, 300, 150, 400, 300);
+        test::check(left > 5 && right > 5, "w_0.9 on text stretches it across the picture");
+        auto shadowed = L("l_text:sans_40:Hi,co_ffffff,e_shadow,g_center");
+        test::check(dims(shadowed) == std::make_pair(400, 300), "text with a shadow renders");
+        bool missing = false;
+        try {
+            render(scene, T("l_nope"), vipspp::Format::Png, 2500, nullptr, &li);
+        } catch (const RenderLimitError &) {
+            missing = true;
+        }
+        test::check(missing, "a layer image that wasn't loaded is an error, never silently skipped");
+        auto jpg = L("l_logo,g_south_east", vipspp::Format::Jpeg);
+        test::check(vipspp::metadata(jpg).format == "jpeg" && red(px(jpg, 360, 280)), "layer + JPEG output");
+    }
+
     // ---- placeholder
     auto lqip = placeholderDataUri(face);
     test::check(lqip.rfind("data:image/webp;base64,", 0) == 0 && lqip.size() < 1200, "placeholder data URI is tiny");

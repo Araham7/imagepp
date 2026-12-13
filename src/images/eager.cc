@@ -3,6 +3,7 @@
 #include <vipspp/vipspp.hpp>
 
 #include <cstdio>
+#include <set>
 
 #include "image/render.hpp"
 
@@ -23,14 +24,39 @@ EagerRenderer::~EagerRenderer() {
     if (worker_.joinable()) worker_.join();
 }
 
+void EagerRenderer::setLayerSources(RecordLookup lookup, std::shared_ptr<Watermarks> watermarks) {
+    lookup_ = std::move(lookup);
+    watermarks_ = std::move(watermarks);
+}
+
 void EagerRenderer::validate(const std::string &text) const {
     auto t = image::parseTransform(text, maxDim_, named_);
     if (t.usesHints()) throw image::TransformError("eager transformations can't use w_auto / dpr_auto");
+    if (t.noWatermark) throw image::TransformError("eager transformations can't use fl_no_watermark");
+}
+
+// the transformation as delivery will make it: automatic watermarks added, layer images found
+EagerRenderer::Prepared EagerRenderer::prepare(const metadata::ImageRecord &img, const std::string &text) const {
+    Prepared p;
+    p.t = image::parseTransform(text, maxDim_, named_).resolved({}, maxDim_);
+    std::set<std::string> trusted;
+    if (watermarks_ && !p.t.noWatermark)
+        for (auto &l : watermarks_->layersFor(img)) {
+            if (l.kind == image::LayerKind::Image) trusted.insert(l.imageId);
+            p.t.layers.push_back(std::move(l));
+        }
+    if (p.t.hasImageLayers()) {
+        if (!lookup_) throw LayerError(404, "layer images are not available here");
+        p.layers = resolveLayers(p.t, lookup_, true, trusted);
+    }
+    return p;
 }
 
 std::vector<std::pair<std::string, std::string>> EagerRenderer::keysFor(const metadata::ImageRecord &img,
                                                                         const std::string &text) const {
-    auto t = image::parseTransform(text, maxDim_, named_).resolved({}, maxDim_);
+    auto prepared = prepare(img, text);
+    const auto &t = prepared.t;
+    std::string keyText = t.canonical() + layerTag(prepared.layers);
     std::vector<std::string> formats;
     if (t.format == "auto") {
         if (vipspp::supports(vipspp::Format::Avif)) formats.push_back("avif");
@@ -43,7 +69,7 @@ std::vector<std::pair<std::string, std::string>> EagerRenderer::keysFor(const me
     for (const auto &f : formats) {
         auto fmt = vipspp::formatFromString(f);
         if (!fmt || !vipspp::supports(*fmt)) continue;
-        auto fp = cache::TransformCache::versionedFingerprint(t.canonical(), img.version, f);
+        auto fp = cache::TransformCache::versionedFingerprint(keyText, img.version, f);
         out.emplace_back(cache::TransformCache::keyFor(img.id, fp, vipspp::extension(*fmt)), f);
     }
     return out;
@@ -66,14 +92,16 @@ void EagerRenderer::run(const Job &job) {
     std::optional<std::string> original;
     for (const auto &text : job.transformations) {
         try {
-            auto t = image::parseTransform(text, maxDim_, named_).resolved({}, maxDim_);
+            auto prepared = prepare(job.image, text);
+            std::optional<image::LayerImages> layerImages;
             for (const auto &[key, format] : keysFor(job.image, text)) {
                 if (cache_->lookup(key, format)) continue;
                 if (!original) {
                     original = storage_->get(job.image.storageKey);
                     if (!original) return;  // deleted meanwhile
                 }
-                auto out = image::render(*original, t, *vipspp::formatFromString(format), maxDim_);
+                if (!layerImages) layerImages = loadLayers(*storage_, prepared.layers);
+                auto out = image::render(*original, prepared.t, *vipspp::formatFromString(format), maxDim_, nullptr, &*layerImages);
                 cache_->store(key, job.image.id, out);
                 made_++;
             }

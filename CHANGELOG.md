@@ -6,11 +6,26 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
-### Changed
-- Needs vipspp 0.3.0 (independent image copies, watermark / overlay / text support for later stages).
+## [0.9.0] - 2026-12-13 — Stage 10 (part): watermarks and overlays
 
-### Planned
-- Stage 7: SDKs (JS/React with upload widget, Node, C++) and a CLI.
+### Added
+- **Layers in URLs**: `l_<imageId>` (another image, e.g. a transparent logo) and
+  `l_text:<font>_<size>[_bold][_italic]:<text>`, with `g_ x_ y_ o_ w_ a_ fl_tiled e_multiply e_screen`
+  and, for text, `co_ e_shadow bo_`. Fractions for `x_ y_ w_` (`w_0.2` = a fifth of the width).
+  Up to 5 layers, in their own `/`-separated components; also in named transformations, presets and
+  eager renders. A private image is a layer only in a signed URL.
+- **Several components per URL**: `/img/w_800/l_logo,g_south_east/<id>` (up to 8).
+- **Automatic watermarks**: `GET/PUT/DELETE /api/v1/watermarks[/:name]` with `layer` + `folders` /
+  `tags` / `all` / `enabled`. Matching images are watermarked on every delivery, `/img/<id>` included;
+  only `fl_no_watermark` in a URL signed by an admin app gets the clean picture. Audit-logged.
+- The layer images (with their versions) and the watermarks are part of the cache key: a changed
+  watermark or a new logo version never serves an old picture from the disk cache.
+- `POST /api/v1/sign/url` accepts several components and returns the path percent-encoded.
+
+### Changed
+- Needs vipspp 0.3.1 (overlay / text / watermark; 0.3.1 fixes a use-after-free when the layer image
+  was gone before encoding, and text that should grow to a width).
+- The transformation text may be up to 1500 characters (text layers).
 
 ## [0.8.0] - 2026-12-09 — Stages 5 + 6: organize and avatars
 

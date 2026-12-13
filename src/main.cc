@@ -50,6 +50,14 @@ int main() {
         services.named = std::make_shared<imagepp::images::NamedTransforms>(services.metadata, c.maxTransformDimension);
         services.eager = std::make_shared<imagepp::images::EagerRenderer>(services.storage, services.cache,
                                                                           services.named->lookupFn(), c.maxTransformDimension);
+        services.watermarks = std::make_shared<imagepp::images::Watermarks>(services.metadata, c.maxTransformDimension);
+        {
+            auto svc = services.images;
+            services.eager->setLayerSources([svc](const std::string &id) { return svc->resolve(id, std::nullopt); },
+                                            services.watermarks);
+        }
+        std::printf("💧 Watermarks: %zu saved%s\n", services.watermarks->list().size(),
+                    services.watermarks->any() ? " (applied automatically to matching images)" : "");
         std::printf("🧑 Faces: %s\n", imagepp::image::FaceDetector::instance().available()
                                           ? "OpenCV detector (g_face, g_faces)"
                                           : "no detector: g_face uses the attention crop");

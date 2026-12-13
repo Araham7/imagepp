@@ -53,6 +53,9 @@ class SqliteMetadataStore : public MetadataStore {
     std::optional<NamedTransformRecord> findNamedTransform(const std::string &name) const override;
     std::vector<NamedTransformRecord> listNamedTransforms() const override;
     bool removeNamedTransform(const std::string &name) override;
+    void upsertWatermark(const WatermarkRecord &w) override;
+    std::vector<WatermarkRecord> listWatermarks() const override;
+    bool removeWatermark(const std::string &name) override;
     void insertApp(const AppRecord &a) override;
     std::optional<AppRecord> findApp(const std::string &id) const override;
     std::vector<AppRecord> listApps() const override;

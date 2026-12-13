@@ -90,6 +90,13 @@ struct NamedTransformRecord {
     std::int64_t createdAt = 0, updatedAt = 0;
 };
 
+// an automatic watermark (Stage 10): settings is a JSON object, validated by images::Watermarks
+struct WatermarkRecord {
+    std::string name;
+    std::string settings;
+    std::int64_t createdAt = 0, updatedAt = 0;
+};
+
 // an app that talks to imagepp (Stage 4). Its secret is never stored: it is derived from
 // MASTER_SECRET + id + salt (see security/signing.hpp), so a stolen database reveals no secrets.
 struct AppRecord {
@@ -203,6 +210,11 @@ class MetadataStore {
     virtual std::optional<NamedTransformRecord> findNamedTransform(const std::string &name) const = 0;
     virtual std::vector<NamedTransformRecord> listNamedTransforms() const = 0;
     virtual bool removeNamedTransform(const std::string &name) = 0;
+
+    // ---- automatic watermarks (Stage 10)
+    virtual void upsertWatermark(const WatermarkRecord &w) = 0;
+    virtual std::vector<WatermarkRecord> listWatermarks() const = 0;
+    virtual bool removeWatermark(const std::string &name) = 0;
 
     // ---- access (Stage 4): "public" | "private"
     virtual bool setAccess(const std::string &id, const std::string &access) = 0;

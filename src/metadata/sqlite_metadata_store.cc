@@ -248,6 +248,8 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) {
     exec("CREATE TABLE IF NOT EXISTS named_transforms ("
          "  name TEXT PRIMARY KEY, transformation TEXT NOT NULL, allow_unsigned INTEGER NOT NULL DEFAULT 1,"
          "  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
+    exec("CREATE TABLE IF NOT EXISTS watermarks ("
+         "  name TEXT PRIMARY KEY, settings TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
 }
 
 bool SqliteMetadataStore::hasColumn(const char *table, const char *column) const {
@@ -916,6 +918,31 @@ std::vector<NamedTransformRecord> SqliteMetadataStore::listNamedTransforms() con
 bool SqliteMetadataStore::removeNamedTransform(const std::string &name) {
     std::lock_guard<std::mutex> lk(m_);
     Stmt s(db_, "DELETE FROM named_transforms WHERE name = ?");
+    s.bind(1, name);
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
+void SqliteMetadataStore::upsertWatermark(const WatermarkRecord &w) {
+    std::lock_guard<std::mutex> lk(m_);
+    std::int64_t now = nowSecs();
+    Stmt s(db_, "INSERT INTO watermarks (name, settings, created_at, updated_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET settings = excluded.settings, updated_at = excluded.updated_at");
+    s.bind(1, w.name).bind(2, w.settings).bind(3, now).bind(4, now);
+    s.step();
+}
+
+std::vector<WatermarkRecord> SqliteMetadataStore::listWatermarks() const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "SELECT name, settings, created_at, updated_at FROM watermarks ORDER BY name");
+    std::vector<WatermarkRecord> out;
+    while (s.step()) out.push_back(WatermarkRecord{s.text(0), s.text(1), s.int64(2), s.int64(3)});
+    return out;
+}
+
+bool SqliteMetadataStore::removeWatermark(const std::string &name) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "DELETE FROM watermarks WHERE name = ?");
     s.bind(1, name);
     s.step();
     return sqlite3_changes(db_) > 0;

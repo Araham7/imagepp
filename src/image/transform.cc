@@ -3,6 +3,7 @@
 #include <vipspp/vipspp.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -164,15 +165,247 @@ void apply(Transform &t, const std::string &key, std::string_view value, int max
         } else {
             throw TransformError("e_ must be blur, blur:<n> or grayscale");
         }
+    } else if (key == "fl") {
+        if (value != "no_watermark") throw TransformError("fl_ must be no_watermark here (fl_tiled belongs in a layer component)");
+        t.noWatermark = true;
+    } else if (key == "l") {
+        throw TransformError("l_ starts a layer: put it in a component of its own (w_400/l_logo,g_south_east/<id>)");
     } else if (key == "d") {
         std::string id(value);
         if (!routes::isImageId(id)) throw TransformError("d_ must be an image id");
         t.defaultImage = id;
     } else {
-        throw TransformError("unknown parameter '" + key + "_' (use w h c g f q r bo b co e d t dpr)");
+        throw TransformError("unknown parameter '" + key + "_' (use w h c g f q r bo b co e d t dpr fl, or l_ for a layer)");
     }
 }
 
+
+// ---------------------------------------------------------------- layers
+
+bool isUnreserved(unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '~';
+}
+
+// "%C2%A9 me" -> "© me"; throws on a broken escape
+std::string percentDecode(std::string_view v) {
+    std::string out;
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < v.size(); i++) {
+        if (v[i] == '%') {
+            if (i + 2 >= v.size() || hex(v[i + 1]) < 0 || hex(v[i + 2]) < 0) throw TransformError("l_text: broken %-escape in the text");
+            out += static_cast<char>(hex(v[i + 1]) * 16 + hex(v[i + 2]));
+            i += 2;
+        } else {
+            out += v[i];
+        }
+    }
+    return out;
+}
+
+std::string percentEncode(const std::string &s) {
+    static const char *digits = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : s) {
+        if (isUnreserved(c) || c == '_') out += static_cast<char>(c);
+        else {
+            out += '%';
+            out += digits[c >> 4];
+            out += digits[c & 15];
+        }
+    }
+    return out;
+}
+
+bool validUtf8Text(const std::string &s) {
+    for (std::size_t i = 0; i < s.size();) {
+        unsigned char c = s[i];
+        if (c < 0x20 || c == 0x7f) return false;  // no control characters (no new lines either)
+        int len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+        if (len == 0 || i + len > s.size()) return false;
+        for (int k = 1; k < len; k++)
+            if ((static_cast<unsigned char>(s[i + k]) >> 6) != 2) return false;
+        i += len;
+    }
+    return true;
+}
+
+// "-20" / "20" pixels or "0.05" / "-0.5" fraction (thousandths); returns {value, relative}
+std::pair<int, bool> pixelsOrFraction(std::string_view v, const std::string &param, int maxPixels, int maxMilli, bool allowNegative) {
+    std::string_view num = v;
+    bool neg = false;
+    if (!num.empty() && num[0] == '-') {
+        if (!allowNegative) throw TransformError(param + " can't be negative");
+        neg = true;
+        num.remove_prefix(1);
+    }
+    auto dot = num.find('.');
+    if (dot == std::string_view::npos) {
+        int n = parseNumber(num, param, 5);
+        if (n > maxPixels) throw TransformError(param + " is more than " + std::to_string(maxPixels) + " pixels");
+        return {neg ? -n : n, false};
+    }
+    std::string_view whole = num.substr(0, dot), frac = num.substr(dot + 1);
+    if (whole.size() != 1 || (whole[0] != '0' && whole[0] != '1') || frac.empty() || frac.size() > 3)
+        throw TransformError("invalid value for " + param + ": '" + std::string(v) + "' (a fraction like 0.25)");
+    int milli = (whole[0] - '0') * 1000;
+    int scale = 100;
+    for (char c : frac) {
+        if (c < '0' || c > '9') throw TransformError("invalid value for " + param + ": '" + std::string(v) + "'");
+        milli += (c - '0') * scale;
+        scale /= 10;
+    }
+    if (milli > maxMilli) throw TransformError(param + " fraction must be at most " + std::to_string(maxMilli / 1000) + ".0");
+    return {neg ? -milli : milli, true};
+}
+
+std::string milliText(int m) {
+    std::string sign = m < 0 ? "-" : "";
+    m = std::abs(m);
+    std::string frac = std::to_string(1000 + m % 1000).substr(1);  // 3 digits
+    while (frac.size() > 1 && frac.back() == '0') frac.pop_back();
+    return sign + std::to_string(m / 1000) + "." + frac;
+}
+
+const std::pair<const char *, const char *> FONTS[] = {
+    {"arial", "sans"},  {"helvetica", "sans"}, {"sans", "sans"},       {"verdana", "sans"},   {"times", "serif"},
+    {"georgia", "serif"}, {"serif", "serif"},  {"courier", "monospace"}, {"mono", "monospace"}, {"monospace", "monospace"},
+};
+
+// "arial_40_bold" -> font, size, style
+void parseTextStyle(std::string_view style, Layer &l) {
+    std::vector<std::string_view> bits;
+    std::size_t start = 0;
+    for (;;) {
+        auto u = style.find('_', start);
+        bits.push_back(style.substr(start, u == std::string_view::npos ? std::string_view::npos : u - start));
+        if (u == std::string_view::npos) break;
+        start = u + 1;
+    }
+    if (bits.size() < 2 || bits.size() > 4)
+        throw TransformError("l_text needs <font>_<size>[_bold][_italic]: l_text:arial_40:Hello");
+    std::string font(bits[0]);
+    for (auto &c : font) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const char *family = nullptr;
+    for (const auto &[n, f] : FONTS)
+        if (font == n) family = f;
+    if (!family) throw TransformError("l_text font must be arial, helvetica, verdana, sans, times, georgia, serif, courier, mono or monospace");
+    l.font = family;
+    l.fontSize = parseNumber(bits[1], "l_text size", 3);
+    if (l.fontSize < 4 || l.fontSize > 500) throw TransformError("l_text size must be 4..500");
+    for (std::size_t i = 2; i < bits.size(); i++) {
+        if (bits[i] == "bold" && !l.bold) l.bold = true;
+        else if (bits[i] == "italic" && !l.italic) l.italic = true;
+        else throw TransformError("l_text style must be bold and/or italic");
+    }
+}
+
+}  // namespace
+
+Layer parseLayer(std::string_view component, int maxDimension) {
+    if (component.empty()) throw TransformError("empty layer");
+    Layer l;
+    bool haveL = false;
+    std::map<std::string, std::string_view> seen;
+    for (std::string_view part : split(component)) {
+        if (part.empty()) throw TransformError("empty parameter (stray comma) in a layer");
+        std::string key = keyOf(part);
+        std::string_view value = part.substr(key.size() + 1);
+        if (!seen.emplace(key, value).second) throw TransformError(key + "_ given twice in one layer");
+        std::string name = key + "_";
+        if (key == "l") {
+            haveL = true;
+            if (value.rfind("text:", 0) == 0) {
+                l.kind = LayerKind::Text;
+                std::string_view rest = value.substr(5);
+                auto colon = rest.find(':');
+                if (colon == std::string_view::npos) throw TransformError("l_text needs a style and a text: l_text:arial_40:Hello");
+                parseTextStyle(rest.substr(0, colon), l);
+                l.text = percentDecode(rest.substr(colon + 1));
+                if (l.text.empty()) throw TransformError("l_text: the text is empty");
+                if (l.text.size() > 200) throw TransformError("l_text: at most 200 bytes of text");
+                if (!validUtf8Text(l.text)) throw TransformError("l_text: the text must be UTF-8 without control characters");
+            } else {
+                std::string id(value);
+                if (!routes::isImageId(id)) throw TransformError("l_ must be an image id or text:<font>_<size>:<text>");
+                l.imageId = id;
+            }
+        } else if (key == "g") {
+            bool ok = false;
+            for (const auto &[n, g] : GRAVITIES)
+                if (value == n && g != Gravity::Auto && g != Gravity::Face && g != Gravity::Faces) l.gravity = g, ok = true;
+            if (!ok) throw TransformError("layer g_ must be center, north, north_east, east, south_east, south, south_west, west or north_west");
+        } else if (key == "x" || key == "y") {
+            auto [v, rel] = pixelsOrFraction(value, name, maxDimension, 1000, true);
+            (key == "x" ? l.x : l.y) = v;
+            (key == "x" ? l.xRelative : l.yRelative) = rel;
+        } else if (key == "w") {
+            auto [v, rel] = pixelsOrFraction(value, name, maxDimension, 1000, false);
+            if (v < 1) throw TransformError("layer w_ must be at least 1 pixel or 0.001");
+            l.width = v;
+            l.widthRelative = rel;
+        } else if (key == "o") {
+            l.opacity = parseNumber(value, name, 3);
+            if (l.opacity > 100) throw TransformError("o_ must be 0..100");
+        } else if (key == "a") {
+            std::string_view num = value;
+            bool neg = !num.empty() && num[0] == '-';
+            if (neg) num.remove_prefix(1);
+            int a = parseNumber(num, name, 3);
+            if (a > 360) throw TransformError("a_ must be -360..360");
+            l.angle = neg ? -a : a;
+        } else if (key == "fl") {
+            if (value != "tiled") throw TransformError("in a layer fl_ must be tiled");
+            l.tiled = true;
+        } else if (key == "e") {
+            if (value == "multiply" || value == "screen") l.blend = std::string(value);
+            else if (value == "shadow") l.shadow = true;
+            else throw TransformError("in a layer e_ must be multiply, screen or shadow");
+        } else if (key == "co") {
+            l.color = canonicalColor(value, name);
+        } else if (key == "bo") {
+            auto u = value.find('_');
+            if (u == std::string_view::npos) throw TransformError("layer bo_ needs width and colour: bo_2_black");
+            std::string_view w = value.substr(0, u);
+            if (w.size() > 2 && w.substr(w.size() - 2) == "px") w.remove_suffix(2);
+            l.outlineWidth = parseNumber(w, name, 2);
+            if (l.outlineWidth < 1 || l.outlineWidth > 20) throw TransformError("layer bo_ width must be 1..20");
+            l.outlineColor = canonicalColor(value.substr(u + 1), name);
+        } else {
+            throw TransformError("'" + key + "_' doesn't work in a layer (use l g x y o w a fl e co bo)");
+        }
+    }
+    if (!haveL) throw TransformError("a layer needs l_");
+    if (l.kind == LayerKind::Image && (l.shadow || l.outlineWidth || !l.color.empty()))
+        throw TransformError("co_, e_shadow and bo_ work only on text layers");
+    return l;
+}
+
+std::string Layer::canonical() const {
+    std::string out = kind == LayerKind::Text
+                          ? "l_text:" + font + "_" + std::to_string(fontSize) + (bold ? "_bold" : "") + (italic ? "_italic" : "") + ":" +
+                                percentEncode(text)
+                          : "l_" + imageId;
+    auto add = [&](const std::string &p) { out += "," + p; };
+    if (angle) add("a_" + std::to_string(angle));
+    if (outlineWidth) add("bo_" + std::to_string(outlineWidth) + "_" + outlineColor);
+    if (!color.empty()) add("co_" + color);
+    if (!blend.empty()) add("e_" + blend);
+    if (shadow) add("e_shadow");
+    if (tiled) add("fl_tiled");
+    if (gravity != Gravity::Center && gravity != Gravity::None) add(std::string("g_") + gravityName(gravity));
+    if (opacity != 100) add("o_" + std::to_string(opacity));
+    if (width) add("w_" + (widthRelative ? milliText(width) : std::to_string(width)));
+    if (x) add("x_" + (xRelative ? milliText(x) : std::to_string(x)));
+    if (y) add("y_" + (yRelative ? milliText(y) : std::to_string(y)));
+    return out;
+}
+
+namespace {
 }  // namespace
 
 std::string canonicalColor(std::string_view value, const std::string &param) {
@@ -202,6 +435,14 @@ Transform Transform::resolved(const ClientHints &hints, int maxDimension) const 
         r.height = scale(r.height);
         r.radius = scale(r.radius);
         r.borderWidth = scale(r.borderWidth);
+        for (auto &l : r.layers) {
+            auto signedScale = [&](int v) { return v < 0 ? -scale(-v) : scale(v); };
+            if (!l.xRelative) l.x = signedScale(l.x);
+            if (!l.yRelative) l.y = signedScale(l.y);
+            if (!l.widthRelative) l.width = scale(l.width);
+            l.fontSize = std::min(1000, scale(l.fontSize));
+            l.outlineWidth = std::min(20, scale(l.outlineWidth));
+        }
         if (r.width > maxDimension || r.height > maxDimension)
             throw TransformError("with dpr the size is over " + std::to_string(maxDimension) + " pixels");
     }
@@ -227,41 +468,90 @@ std::string Transform::canonical() const {
     if (radius) add(radius < 0 ? "r_max" : "r_" + std::to_string(radius));
     if (widthAuto) add("w_auto:" + std::to_string(widthAutoFallback));
     else if (width) add("w_" + std::to_string(width));
+    if (noWatermark) add("fl_no_watermark");
+    for (const auto &l : layers) out += "/" + l.canonical();
     return out;
 }
 
+bool Transform::hasImageLayers() const {
+    for (const auto &l : layers)
+        if (l.kind == LayerKind::Image) return true;
+    return false;
+}
+
+namespace {
+std::vector<std::string_view> components(std::string_view text) {
+    std::vector<std::string_view> out;
+    std::size_t start = 0;
+    for (;;) {
+        auto end = text.find('/', start);
+        out.push_back(text.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start));
+        if (end == std::string_view::npos) break;
+        start = end + 1;
+    }
+    return out;
+}
+
+bool isLayerComponent(std::string_view comp) {
+    for (std::string_view part : split(comp))
+        if (part.rfind("l_", 0) == 0) return true;
+    return false;
+}
+}  // namespace
+
 Transform parseTransform(std::string_view text, int maxDimension, const NamedLookup &named) {
     if (text.empty()) throw TransformError("empty transformation");
-    if (text.size() > 300) throw TransformError("transformation too long");
+    if (text.size() > 1500) throw TransformError("transformation too long");
+    auto comps = components(text);
+    if (comps.size() > 8) throw TransformError("at most 8 components separated by /");
 
-    // named transformations first, then the URL's own parameters override them
+    // named transformations first, then the URL's own parameters override them.
+    // Layers (from t_ and the URL) are drawn in the order they appear.
     std::map<std::string, std::string> fromNamed;  // key -> value
     std::map<std::string, std::string_view> own;
-    for (std::string_view part : split(text)) {
-        if (part.empty()) throw TransformError("empty parameter (stray comma)");
-        std::string key = keyOf(part);
-        std::string_view value = part.substr(key.size() + 1);
-        if (key == "t") {
-            std::string name(value);
-            std::optional<std::string> expansion = named ? named(name) : std::nullopt;
-            if (!expansion) throw TransformError("unknown named transformation t_" + name);
-            for (std::string_view np : split(*expansion)) {
-                if (np.empty()) continue;
-                std::string nk = keyOf(np);
-                if (nk == "t") throw TransformError("named transformations can't contain t_");
-                fromNamed[nk] = std::string(np.substr(nk.size() + 1));
-            }
-            if (own.count("t")) throw TransformError("t_ given twice");
-            own["t"] = value;
+    std::vector<Layer> layers;
+    for (std::string_view comp : comps) {
+        if (comp.empty()) throw TransformError("empty component (stray /)");
+        if (isLayerComponent(comp)) {
+            layers.push_back(parseLayer(comp, maxDimension));
             continue;
         }
-        if (!own.emplace(key, value).second) throw TransformError(key + "_ given twice");
+        for (std::string_view part : split(comp)) {
+            if (part.empty()) throw TransformError("empty parameter (stray comma)");
+            std::string key = keyOf(part);
+            std::string_view value = part.substr(key.size() + 1);
+            if (key == "t") {
+                std::string name(value);
+                std::optional<std::string> expansion = named ? named(name) : std::nullopt;
+                if (!expansion) throw TransformError("unknown named transformation t_" + name);
+                if (own.count("t")) throw TransformError("t_ given twice");
+                for (std::string_view ncomp : components(*expansion)) {
+                    if (ncomp.empty()) continue;
+                    if (isLayerComponent(ncomp)) {
+                        layers.push_back(parseLayer(ncomp, maxDimension));
+                        continue;
+                    }
+                    for (std::string_view np : split(ncomp)) {
+                        if (np.empty()) continue;
+                        std::string nk = keyOf(np);
+                        if (nk == "t") throw TransformError("named transformations can't contain t_");
+                        fromNamed[nk] = std::string(np.substr(nk.size() + 1));
+                    }
+                }
+                own["t"] = value;
+                continue;
+            }
+            if (!own.emplace(key, value).second) throw TransformError(key + "_ given twice");
+        }
     }
+    if (layers.size() > static_cast<std::size_t>(MAX_LAYERS))
+        throw TransformError("at most " + std::to_string(MAX_LAYERS) + " layers");
     Transform t;
     for (const auto &[k, v] : fromNamed)
         if (!own.count(k)) apply(t, k, v, maxDimension);
     for (const auto &[k, v] : own)
         if (k != "t") apply(t, k, v, maxDimension);
+    t.layers = std::move(layers);
 
     if (t.cropGiven && !t.resizes()) throw TransformError("c_ needs w_ or h_");
     if (t.crop == Crop::Cut && (!t.width || !t.height) && !t.widthAuto) throw TransformError("c_crop needs w_ and h_");
