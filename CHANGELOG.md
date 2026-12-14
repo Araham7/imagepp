@@ -6,6 +6,26 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-15 — Stage 10b: animated images and PDF
+
+### Added
+- **Animated GIF / WebP**: uploads keep every frame, delay and the loop count; GIF uploads (static
+  too) are accepted. `f_gif`. Transforms, effects, layers and automatic watermarks apply to every
+  frame; GIF / WebP output stays animated, `f_auto` picks animated WebP, else GIF; JPEG / PNG / AVIF
+  give the first frame or the `pg_<n>` frame. `fl_animated` (flags join with `.`).
+- Face effects on animations look for faces in every frame and hide all of them in every frame.
+- **PDF** behind `ALLOW_PDF` (off by default; only the PDF loader is unblocked): `pg_<n>`,
+  `dn_<dpi>` (36–600, default `PDF_DENSITY`). The original is served as `application/pdf`, inline,
+  `nosniff`, `Content-Security-Policy: sandbox`.
+- API JSON: `pages`, and for animations `animated`, `duration`, `loop`. Stored in SQLite.
+- Limits: `MAX_FRAMES`, `MAX_ANIMATION_PIXELS`, `MAX_PDF_PAGES`, `MAX_PDF_PIXELS`, and
+  `RENDER_TIMEOUT` (→ 503) for every render.
+- GIF metadata strip: comments and application blocks other than the loop block are removed losslessly.
+
+### Changed
+- Requires vipspp 0.4.0 (pages, frame delays, PDF loader switch).
+- `b_blurred` on an animation is refused (400).
+
 ## [0.10.0] - 2026-12-15 — Stage 10a: effects
 
 ### Added

@@ -161,7 +161,7 @@ int main() {
     test::check(invalid([&] { Preset::fromJson("Bad Name", express::parseJson("{}"), chk); }) &&
                     invalid([&] { Preset::fromJson("p", express::parseJson("{\"colour\":1}"), chk); }) &&
                     invalid([&] { Preset::fromJson("p", express::parseJson("{\"onDuplicate\":\"maybe\"}"), chk); }) &&
-                    invalid([&] { Preset::fromJson("p", express::parseJson("{\"allowedFormats\":[\"gif\"]}"), chk); }),
+                    invalid([&] { Preset::fromJson("p", express::parseJson("{\"allowedFormats\":[\"bmp\"]}"), chk); }),
                 "bad presets refused");
     test::check(splitEager("a|b;c||") == std::vector<std::string>{"a", "b", "c"}, "eager list split");
 

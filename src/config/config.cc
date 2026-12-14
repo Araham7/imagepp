@@ -54,10 +54,23 @@ const Config &load(const std::string &envFile) {
     c.remoteUpload = env::getBool("REMOTE_UPLOAD", true);
     c.remoteUploadAllowPrivate = env::getBool("REMOTE_UPLOAD_ALLOW_PRIVATE", false);
     c.onDuplicate = env::get("ON_DUPLICATE", "allow");
+    c.allowPdf = env::getBool("ALLOW_PDF", false);
+    c.maxFrames = static_cast<int>(env::getInt("MAX_FRAMES", 300));
+    c.maxAnimationPixels = env::getInt("MAX_ANIMATION_PIXELS", 100000000);
+    c.maxPdfPages = static_cast<int>(env::getInt("MAX_PDF_PAGES", 500));
+    c.pdfDensity = static_cast<int>(env::getInt("PDF_DENSITY", 150));
+    c.maxPdfPixels = env::getInt("MAX_PDF_PIXELS", 40000000);
+    c.renderTimeoutMs = static_cast<int>(env::getInt("RENDER_TIMEOUT", 30000));
     c.publicUrl = env::get("PUBLIC_URL");
     while (!c.publicUrl.empty() && c.publicUrl.back() == '/') c.publicUrl.pop_back();
 
     if (c.port <= 0 || c.port > 65535) throw std::runtime_error("PORT must be 1..65535");
+    if (c.maxFrames < 1 || c.maxFrames > 10000) throw std::runtime_error("MAX_FRAMES must be 1..10000");
+    if (c.maxAnimationPixels < 1000000) throw std::runtime_error("MAX_ANIMATION_PIXELS must be at least 1000000");
+    if (c.maxPdfPages < 1 || c.maxPdfPages > 10000) throw std::runtime_error("MAX_PDF_PAGES must be 1..10000");
+    if (c.pdfDensity < 36 || c.pdfDensity > 600) throw std::runtime_error("PDF_DENSITY must be 36..600");
+    if (c.maxPdfPixels < 1000000) throw std::runtime_error("MAX_PDF_PIXELS must be at least 1000000");
+    if (c.renderTimeoutMs < 0) throw std::runtime_error("RENDER_TIMEOUT must be >= 0 (milliseconds, 0 = none)");
     if (c.storageDriver != "local")
         throw std::runtime_error("STORAGE_DRIVER '" + c.storageDriver + "' is not supported yet (only 'local')");
     if (c.metadataDriver != "sqlite")

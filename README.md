@@ -71,8 +71,11 @@ http://localhost:4000/img/w_200,h_200,c_fill,f_auto/6MnvYGd8DY5TxWy_
 | `b_blurred[:<n>]` | with `c_pad`: pad with a blurred, enlarged copy of the picture instead of a colour (blur 1–2000, default 400) |
 | `a_<deg>` | rotate −360…360, clockwise. 90 / 180 / 270 are exact; other angles fill the corners with `b_` (transparent in PNG / WebP / AVIF without `b_`) |
 | `e_…` | effects, see [Effects](#effects) |
-| `f_jpg` `f_png` `f_webp` `f_avif` | output format (default: the original's) |
-| `f_auto`  | AVIF or WebP when the browser says it accepts them, otherwise the original format |
+| `f_jpg` `f_png` `f_webp` `f_avif` `f_gif` | output format (default: the original's; a PDF gives PNG) |
+| `f_auto`  | AVIF or WebP when the browser says it accepts them, otherwise the original format. An animation: animated WebP, else GIF |
+| `pg_<n>` | one frame of an animation / one page of a PDF, 1-based (see [Animated images](#animated-images), [PDF](#pdf)) |
+| `dn_<dpi>` | PDF only: render density 36–600 (default `PDF_DENSITY`, 150) |
+| `fl_animated` | insist on an animated result (refused with `pg_` or a still format); flags join with `.`: `fl_animated.no_watermark` |
 | `q_<n>` / `q_auto` | quality 1–100; `q_auto` = the format's default |
 | `d_<id>` | default image when the requested one doesn't exist (same transformation) |
 | `t_<name>` | a named transformation (see below); other parameters in the URL override it |
@@ -96,6 +99,58 @@ Behaviour:
   A result larger than `MAX_TRANSFORM_DIMENSION` on any side (e.g. `w_2500` on a very tall image) → **400**.
 - At most `TRANSFORM_CONCURRENCY` transforms run at once. A request waits up to
   `TRANSFORM_QUEUE_TIMEOUT` ms for a free slot, then gets **503** with `Retry-After: 1`.
+
+## Animated images
+
+Animated GIF and animated WebP uploads keep every frame, their delays and the loop count. The API
+JSON tells you: `"pages": 7, "animated": true, "duration": 840` (ms, one loop), `"loop": 0` (0 = forever).
+Static GIFs are accepted too and behave like any still image.
+
+```bash
+/img/w_240,f_gif/<id>          # resized, still animated, same delays
+/img/w_240,f_auto/<id>         # animated WebP if the browser takes WebP, else animated GIF
+/img/w_240,e_sepia/<id>        # effects, layers and automatic watermarks go on every frame
+/img/pg_3,w_240,f_jpg/<id>     # frame 3 as a JPEG
+/img/w_240,f_jpg/<id>          # JPEG / PNG / AVIF without pg_: the first frame
+```
+
+- Every operation runs on every frame: resize and crops, `r_` / `bo_`, `a_`, effects, layers and the
+  [automatic watermarks](#automatic-watermarks) (so a watermark can't be dodged by asking for a GIF).
+- Face effects (`e_pixelate_faces`, `e_blur_faces`): faces are looked for in **every frame**, and the
+  union of all of them is hidden in every frame, so a face seen in one frame only is still covered.
+  No face detector → **501**, never a frame with a visible face.
+- `b_blurred` on an animation → **400** (add `pg_1` for a still).
+- Limits, checked on upload (**422**) and on every render (**400**): `MAX_FRAMES` (300) frames and
+  `MAX_ANIMATION_PIXELS` (100 million) width × height × frames, for the original and the result.
+  Every render stops after `RENDER_TIMEOUT` ms (30 000) → **503** with `Retry-After`.
+- `pg_` beyond the last frame → **400**. `pg_` / `dn_` on a still image → **400** (`pg_1` is allowed).
+- Uploaded GIFs lose comments and application blocks (XMP and the like) without re-encoding; the
+  loop block stays.
+
+## PDF
+
+Off by default: PDFs are read by poppler, which libvips counts as an *untrusted* loader. With
+`ALLOW_PDF=true` imagepp switches on **only** the PDF loader (every other untrusted loader stays
+blocked) and accepts PDF uploads.
+
+```bash
+/img/<id>                      # the PDF itself: application/pdf, inline, sandboxed
+/img/w_300,f_jpg/<id>          # page 1 as a 300 px wide JPEG (default 150 dpi, then resized)
+/img/pg_2,dn_300,f_png/<id>    # page 2 at 300 dpi
+/img/t_cover/<id>              # named transformations, presets and eager renders take pg_ / dn_ too
+```
+
+- The API JSON has `"pages"` and the first page's size in points (`width` / `height`, 72 per inch).
+- `dn_` is 36–600; the default is `PDF_DENSITY`. Without `f_` a page comes out as PNG; `f_auto`
+  picks AVIF / WebP / PNG.
+- Limits: `MAX_UPLOAD_SIZE`, `MAX_PDF_PAGES` (500, upload → **422**), `MAX_PDF_PIXELS` (40 million
+  pixels for one page at its `dn_` → **400**), `RENDER_TIMEOUT` → **503**. A broken PDF → **422**.
+- The original is served as `application/pdf` with `Content-Disposition: inline`,
+  `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox` (no scripts, forms or
+  plugins run in its origin). It is stored as uploaded (PDF metadata is not removed).
+- A PDF that an automatic watermark matches is never served raw: `/img/<id>` gives a watermarked PNG
+  of page 1 instead.
+- Switching `ALLOW_PDF` off later: rendering stored PDFs → **415**; the raw file is still served.
 
 ## Effects
 
@@ -477,7 +532,7 @@ uploads. Over the limit: **429** with `Retry-After`. Behind Nginx / Cloudflare s
 
 Upload errors:
 
-- **415** not a JPEG / PNG / WebP. The type is read from the file's **magic bytes**, never from its
+- **415** not a JPEG / PNG / WebP / GIF (or PDF with `ALLOW_PDF=true`). The type is read from the file's **magic bytes**, never from its
   name or Content-Type, so `evil.php` renamed to `photo.jpg` is rejected.
 - **422** wider or taller than `MAX_DIMENSION` (protects the transform engine from pixel bombs).
 - **413** bigger than `MAX_UPLOAD_SIZE`.
@@ -529,6 +584,13 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `ON_DUPLICATE`    | `allow`              | same bytes again: `allow` · `reject` · `reuse`    |
 | `FACE_CASCADE`    | Ubuntu's frontal-face cascade | OpenCV cascade file for `g_face`         |
 | `PUBLIC_URL`      | *(empty)*            | base for `url` in responses; empty = request Host |
+| `ALLOW_PDF`       | `false`              | accept and render PDFs (switches on only libvips' PDF loader) |
+| `MAX_FRAMES`      | `300`                | frames of an animated GIF / WebP                  |
+| `MAX_ANIMATION_PIXELS` | `100000000`     | width × height × frames of an animation (in and out) |
+| `MAX_PDF_PAGES`   | `500`                | pages of a PDF upload                             |
+| `PDF_DENSITY`     | `150`                | dpi of a PDF page without `dn_` (36–600)          |
+| `MAX_PDF_PIXELS`  | `40000000`           | pixels of one PDF page at its density             |
+| `RENDER_TIMEOUT`  | `30000`              | ms one render may take (then 503); `0` = no limit |
 
 ## Layout
 
@@ -550,11 +612,12 @@ src/
   images/watermarks.*            automatic watermarks: rules per folder / tag, kept in memory
   metadata/metadata_store.hpp    MetadataStore interface (swap SQLite for another DB later)
   metadata/sqlite_metadata_store.*
-  image/image_info.*             magic bytes + width/height from JPEG / PNG / WebP headers
+  image/image_info.*             magic bytes + width/height from JPEG / PNG / WebP / GIF headers, PDF magic
   image/transform.*              parse w_/h_/c_/f_/q_ URL transformations
   image/render.*                 transform pipeline, layers, initials avatars, placeholders
   image/faces.*                  OpenCV face detection (g_face)
-  image/strip_metadata.*         lossless EXIF/GPS/XMP removal for JPEG / PNG / WebP
+  image/strip_metadata.*         lossless EXIF/GPS/XMP removal for JPEG / PNG / WebP / GIF
+  image/media.*                  animated GIF / WebP + PDF: upload checks, limits, PDF switch
   image/clean_original.*         strip, or re-encode when a file can't be parsed
   routes/api.routes.cc           /api/v1: upload, list, info, delete, trash, versions, rename
   routes/delivery.routes.cc      /img/[v<n>/][transformation/]:id (vipspp)
@@ -596,7 +659,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 7. **SDKs** ✅ [imagepp-sdk](https://github.com/Araham7/imagepp-sdk): `@imagepp/js`, `node`, `react`, `cli`, C++ client (upload widget: 7b)
 8. S3 / MinIO storage, own-DB driver, CDN + invalidation, Docker, backups
 9. Dashboard (media library, trash, versions, keys, usage reports)
-10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a); animated GIF / PDF pages, webhooks, moderation, background removal, auto-tagging, OCR
+10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a), **animated GIF / WebP, PDF pages** ✅ (10b); webhooks, moderation, background removal, auto-tagging, OCR
 11. Video + audio: streaming/resumable uploads, ffmpeg transcoding, thumbnails, HLS
 
 ## Contributing

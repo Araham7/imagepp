@@ -30,6 +30,7 @@
 
 #include "config/config.hpp"
 #include "image/image_info.hpp"
+#include "image/media.hpp"
 #include "routes/ids.hpp"
 #include "image/clean_original.hpp"
 #include "image/render.hpp"
@@ -69,11 +70,20 @@ images::NewVersion readUpload(const express::Req &req, int maxDim) {
     if (!f) throw express::HttpError(400, "Send the image as multipart/form-data in the 'file' field");
     // trust the bytes, not the file name or Content-Type
     auto info = image::detect(f->buffer);
-    if (!info) throw express::HttpError(415, "Unsupported file: only JPEG, PNG and WebP images are accepted");
+    if (!info) throw express::HttpError(415, "Unsupported file: only JPEG, PNG, WebP and GIF images (and PDFs when ALLOW_PDF is on) are accepted");
     if (info->width > maxDim || info->height > maxDim)
         throw express::HttpError(422, "Image is " + std::to_string(info->width) + "x" + std::to_string(info->height) +
                                           "; the limit is " + std::to_string(maxDim) + "x" + std::to_string(maxDim));
     return images::NewVersion{f->buffer, *info, ""};
+}
+
+// frames / pages limits, PDF switch, a PDF's page size (blocking: call inside offload)
+void probe(images::NewVersion &v) {
+    try {
+        image::probeUpload(v.bytes, v.info);
+    } catch (const image::MediaError &e) {
+        throw express::HttpError(e.status(), e.what());
+    }
 }
 
 // STRIP_METADATA: lossless EXIF/GPS removal (blocking: call inside offload)
@@ -188,6 +198,12 @@ express::Json imageJson(const metadata::ImageRecord &r, const express::Req &req)
     j["context"] = images::contextToJson(r.context);
     if (!r.contentHash.empty()) j["hash"] = r.contentHash;
     if (!r.placeholder.empty()) j["placeholder"] = r.placeholder;
+    if (r.pages > 1) j["pages"] = r.pages;
+    if (r.animated()) {
+        j["animated"] = true;
+        j["duration"] = static_cast<int64_t>(r.durationMs);
+        j["loop"] = r.loop;
+    }
     if (r.trashed()) j["deletedAt"] = static_cast<int64_t>(r.deletedAt);
     return j;
 }
@@ -342,7 +358,7 @@ express::Router api(const Services &services) {
         }
         if (bytes->size() > limit) throw express::HttpError(413, "Image is larger than " + std::to_string(limit) + " bytes");
         auto info = image::detect(*bytes);
-        if (!info) throw express::HttpError(415, "Unsupported file: only JPEG, PNG and WebP images are accepted");
+        if (!info) throw express::HttpError(415, "Unsupported file: only JPEG, PNG, WebP and GIF images (and PDFs when ALLOW_PDF is on) are accepted");
         if (preset && !preset->allowedFormats.empty() &&
             std::find(preset->allowedFormats.begin(), preset->allowedFormats.end(), info->name) == preset->allowedFormats.end())
             throw express::HttpError(415, "This preset accepts only some formats; " + info->name + " is not one of them");
@@ -361,6 +377,7 @@ express::Router api(const Services &services) {
         };
         auto out = co_await express::offload([store, meta, rec, bytes, info = *info, incoming, onDuplicate, lookup, maxDim]() mutable {
             images::NewVersion v{std::move(*bytes), info, rec.originalName};
+            probe(v);
             if (!incoming.empty()) {
                 // the preset's transformation replaces the original (e.g. limit it to 1024 px)
                 try {
@@ -406,6 +423,12 @@ express::Router api(const Services &services) {
             rec.height = v.info.height;
             rec.bytes = v.bytes.size();
             rec.placeholder = images::ImageService::placeholderFor(v.bytes);
+            {
+                auto m = image::mediaOf(v.bytes);
+                rec.pages = m.pages;
+                rec.durationMs = m.durationMs;
+                rec.loop = m.loop;
+            }
             // a random key, not the id: ids can be renamed, keys never move
             rec.storageKey = images::ImageService::newOriginalKey(v.info.ext);
             if (meta->findAny(rec.id)) throw express::HttpError(409, "An image with id '" + rec.id + "' already exists");
@@ -519,6 +542,7 @@ express::Router api(const Services &services) {
         auto v = std::make_shared<images::NewVersion>(readUpload(req, maxDim));
         v->originalName = cleanName(express::file(req, "file")->originalname);
         auto rec = co_await express::offload([svc, id, v] {
+            probe(*v);
             clean(*v);
             return svc->replace(id, *v);
         });

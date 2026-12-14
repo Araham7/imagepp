@@ -8,7 +8,8 @@
              and the orientation: if the photo said "rotate 90°", a tiny new EXIF block with only
              that one tag is written back, so phones' portrait photos don't turn sideways.
 
-   Formats: JPEG, PNG, WebP. Bytes are untrusted: every length is bounds-checked. If a file cannot be
+   Formats: JPEG, PNG, WebP (animated too), GIF (comments + non-loop application blocks; frames kept).
+   Bytes are untrusted: every length is bounds-checked. If a file cannot be
    parsed safely, ok=false is returned and the caller falls back to a re-encode (see image_service).  */
 
 #include <string>
@@ -23,7 +24,7 @@ struct StripResult {
     int orientation = 1;       // EXIF orientation found (1 = normal); kept in the output when != 1
 };
 
-// format: "jpeg" | "png" | "webp" (image::Info::name)
+// format: "jpeg" | "png" | "webp" | "gif" (image::Info::name); other formats: ok = false
 StripResult stripMetadata(std::string_view bytes, const std::string &format);
 
 // raw TIFF block (no "Exif\0\0" prefix) -> orientation 1..8, or 1 if absent / unreadable

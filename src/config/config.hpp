@@ -1,5 +1,6 @@
 #pragma once
 // All imagepp settings in one typed place. Read from .env / the environment once at startup.
+#include <cstdint>
 #include <string>
 
 namespace imagepp::config {
@@ -58,6 +59,15 @@ struct Config {
     bool remoteUpload = true;              // upload from a URL ("url" field)
     bool remoteUploadAllowPrivate = false; // allow URLs that resolve to private / local addresses
     std::string onDuplicate = "allow";     // default for uploads: allow | reject | reuse
+
+    // Stage 10b: animated GIF / WebP and PDF
+    bool allowPdf = false;              // accept PDF uploads (libvips' PDF loader, poppler, is switched on)
+    int maxFrames = 300;                // frames of an animation (upload and render)
+    std::int64_t maxAnimationPixels = 100000000;  // width x height x frames, upload and result
+    int maxPdfPages = 500;
+    int pdfDensity = 150;               // dpi of a PDF page when the URL has no dn_
+    std::int64_t maxPdfPixels = 40000000;  // one rendered PDF page (at its dn_)
+    int renderTimeoutMs = 30000;        // one render gives up after this (0 = never)
 
     // public base URL for links in API responses ("https://img.example.com"); empty = from the request
     std::string publicUrl;

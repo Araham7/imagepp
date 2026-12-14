@@ -131,8 +131,8 @@ void apply(Transform &t, const std::string &key, std::string_view value, int max
         if (t.gravity == Gravity::None) throw TransformError("unknown gravity g_" + std::string(value));
     } else if (key == "f") {
         if (value == "jpg" || value == "jpeg") t.format = "jpeg";
-        else if (value == "png" || value == "webp" || value == "avif" || value == "auto") t.format = std::string(value);
-        else throw TransformError("f_ must be jpg, png, webp, avif or auto");
+        else if (value == "png" || value == "webp" || value == "avif" || value == "gif" || value == "auto") t.format = std::string(value);
+        else throw TransformError("f_ must be jpg, png, webp, avif, gif or auto");
     } else if (key == "q") {
         if (value == "auto") {
             t.quality = 0;
@@ -175,8 +175,23 @@ void apply(Transform &t, const std::string &key, std::string_view value, int max
     } else if (key == "co") {
         t.color = canonicalColor(value, name);
     } else if (key == "fl") {
-        if (value != "no_watermark") throw TransformError("fl_ must be no_watermark here (fl_tiled belongs in a layer component)");
-        t.noWatermark = true;
+        // one or more flags joined with '.': fl_animated.no_watermark
+        std::size_t start = 0;
+        while (true) {
+            std::size_t dot = value.find('.', start);
+            std::string_view f = value.substr(start, dot == std::string_view::npos ? std::string_view::npos : dot - start);
+            if (f == "no_watermark" && !t.noWatermark) t.noWatermark = true;
+            else if (f == "animated" && !t.animated) t.animated = true;
+            else throw TransformError("fl_ must be no_watermark and / or animated here, each once (fl_tiled belongs in a layer component)");
+            if (dot == std::string_view::npos) break;
+            start = dot + 1;
+        }
+    } else if (key == "pg") {
+        t.page = parseNumber(value, name, 5);
+        if (t.page < 1 || t.page > 10000) throw TransformError("pg_ must be 1..10000 (the first page / frame is pg_1)");
+    } else if (key == "dn") {
+        t.density = parseNumber(value, name, 3);
+        if (t.density < 36 || t.density > 600) throw TransformError("dn_ must be 36..600 (dots per inch)");
     } else if (key == "l") {
         throw TransformError("l_ starts a layer: put it in a component of its own (w_400/l_logo,g_south_east/<id>)");
     } else if (key == "d") {
@@ -184,7 +199,7 @@ void apply(Transform &t, const std::string &key, std::string_view value, int max
         if (!routes::isImageId(id)) throw TransformError("d_ must be an image id");
         t.defaultImage = id;
     } else {
-        throw TransformError("unknown parameter '" + key + "_' (use w h c g f q r bo b co a e d t dpr fl, or l_ for a layer)");
+        throw TransformError("unknown parameter '" + key + "_' (use w h c g f q r bo b co a e d t dpr fl pg dn, or l_ for a layer)");
     }
 }
 
@@ -543,6 +558,7 @@ std::string Transform::canonical() const {
     if (dprAuto) add("dpr_auto");
     else if (dpr100) add("dpr_" + dprText(dpr100));
     for (const auto &e : effects) add(e.canonical());
+    if (density) add("dn_" + std::to_string(density));
     if (!format.empty()) add("f_" + format);
     if (gravity != Gravity::None) add(std::string("g_") + gravityName(gravity));
     if (height) add("h_" + std::to_string(height));
@@ -550,7 +566,10 @@ std::string Transform::canonical() const {
     if (radius) add(radius < 0 ? "r_max" : "r_" + std::to_string(radius));
     if (widthAuto) add("w_auto:" + std::to_string(widthAutoFallback));
     else if (width) add("w_" + std::to_string(width));
-    if (noWatermark) add("fl_no_watermark");
+    if (animated && noWatermark) add("fl_animated.no_watermark");
+    else if (animated) add("fl_animated");
+    else if (noWatermark) add("fl_no_watermark");
+    if (page) add("pg_" + std::to_string(page));
     for (const auto &l : layers) out += "/" + l.canonical();
     return out;
 }
@@ -655,6 +674,9 @@ Transform parseTransform(std::string_view text, int maxDimension, const NamedLoo
     if (t.effects.size() > static_cast<std::size_t>(MAX_EFFECTS))
         throw TransformError("at most " + std::to_string(MAX_EFFECTS) + " effects (e_) per URL");
     if (t.blurredBackground && t.crop != Crop::Pad) throw TransformError("b_blurred works with c_pad");
+    if (t.animated && t.page) throw TransformError("fl_animated and pg_ don't go together (pg_ picks one still frame)");
+    if (t.animated && !(t.format.empty() || t.format == "auto" || t.format == "gif" || t.format == "webp"))
+        throw TransformError("fl_animated needs f_gif, f_webp, f_auto or no f_");
 
     if (t.cropGiven && !t.resizes()) throw TransformError("c_ needs w_ or h_");
     if (t.crop == Crop::Cut && (!t.width || !t.height) && !t.widthAuto) throw TransformError("c_crop needs w_ and h_");

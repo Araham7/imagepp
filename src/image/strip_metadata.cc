@@ -264,6 +264,70 @@ StripResult stripWebp(std::string_view in) {
     return r;
 }
 
+// GIF: drop comment extensions and application extensions other than the loop counter (NETSCAPE2.0 /
+// ANIMEXTS1.0, e.g. "XMP DataXMP" packets). Frames, palettes and timing are copied byte for byte.
+StripResult stripGif(std::string_view in) {
+    StripResult r;
+    auto u8 = [&](std::size_t i) { return static_cast<unsigned char>(in[i]); };
+    if (in.size() < 13 || (in.substr(0, 6) != "GIF87a" && in.substr(0, 6) != "GIF89a")) return r;
+    std::size_t p = 13;
+    if (u8(10) & 0x80) p += 3u * (1u << ((u8(10) & 7) + 1));  // global colour table
+    if (p > in.size()) return r;
+    std::string out(in.substr(0, p));
+    // copies (or skips) a chain of sub-blocks starting at p; false when it runs off the end
+    auto subBlocks = [&](std::size_t &q, bool keep) {
+        while (true) {
+            if (q >= in.size()) return false;
+            std::size_t n = u8(q);
+            if (q + 1 + n > in.size()) return false;
+            if (keep) out.append(in.substr(q, 1 + n));
+            q += 1 + n;
+            if (n == 0) return true;
+        }
+    };
+    while (p < in.size()) {
+        unsigned char b = u8(p);
+        if (b == 0x3B) {  // trailer: anything after it is dropped
+            out.push_back(static_cast<char>(0x3B));
+            r.removed += in.size() - p - 1;
+            r.ok = true;
+            r.bytes = std::move(out);
+            return r;
+        }
+        if (b == 0x2C) {  // image descriptor (+ local colour table) + LZW data
+            if (p + 10 > in.size()) return r;
+            std::size_t q = p + 10;
+            if (u8(p + 9) & 0x80) q += 3u * (1u << ((u8(p + 9) & 7) + 1));
+            if (q + 1 > in.size()) return r;
+            out.append(in.substr(p, q + 1 - p));  // + LZW minimum code size
+            q += 1;
+            if (!subBlocks(q, true)) return r;
+            p = q;
+        } else if (b == 0x21) {  // extension
+            if (p + 2 > in.size()) return r;
+            unsigned char label = u8(p + 1);
+            bool keep = true;
+            if (label == 0xFE) keep = false;  // comment
+            if (label == 0xFF) {              // application: keep only the loop counter
+                if (p + 3 > in.size()) return r;
+                std::size_t n = u8(p + 2);
+                if (p + 3 + n > in.size()) return r;
+                std::string_view app = in.substr(p + 3, n);
+                keep = app == "NETSCAPE2.0" || app == "ANIMEXTS1.0";
+            }
+            std::size_t q = p + 2;
+            std::size_t start = p;
+            if (keep) out.append(in.substr(p, 2));
+            if (!subBlocks(q, keep)) return r;
+            if (!keep) r.removed += q - start;
+            p = q;
+        } else {
+            return r;  // unknown block: not safe to rewrite
+        }
+    }
+    return r;  // no trailer
+}
+
 }  // namespace
 
 int exifOrientation(std::string_view t) {
@@ -296,6 +360,7 @@ StripResult stripMetadata(std::string_view bytes, const std::string &format) {
     if (format == "jpeg") return stripJpeg(bytes);
     if (format == "png") return stripPng(bytes);
     if (format == "webp") return stripWebp(bytes);
+    if (format == "gif") return stripGif(bytes);
     return {};
 }
 

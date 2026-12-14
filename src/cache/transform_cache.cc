@@ -30,6 +30,8 @@ bool looksLike(const std::string &format, std::string_view h) {
     if (format == "jpeg") return starts("\xFF\xD8\xFF");
     if (format == "png") return starts("\x89PNG\r\n\x1a\n");
     if (format == "webp") return h.size() >= 12 && starts("RIFF") && h.substr(8, 4) == "WEBP";
+    if (format == "gif") return starts("GIF87a") || starts("GIF89a");
+    if (format == "tiff") return starts("II*") || starts("MM\0*");
     if (format == "avif") return h.size() >= 12 && h.substr(4, 4) == "ftyp" && (h.substr(8, 4) == "avif" || h.substr(8, 4) == "avis");
     return false;
 }

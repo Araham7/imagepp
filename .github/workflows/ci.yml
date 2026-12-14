@@ -58,6 +58,11 @@ jobs:
           # transform: 32x32 WebP
           curl -fs -o /tmp/t.webp localhost:4000/img/w_32,h_32,c_fill,f_webp/$ID
           vipsheader /tmp/t.webp | grep -q "32x32"
+          # Stage 10b: an animated GIF stays animated after a resize; PDF is off by default (415)
+          GID=$(curl -fs -H "Authorization: Bearer $API_KEY" -F file=@tests/fixtures/anim.gif localhost:4000/api/v1/upload | python3 -c "import sys,json;d=json.load(sys.stdin);assert d['animated'] and d['pages']==4;print(d['id'])")
+          curl -fs -o /tmp/a.gif localhost:4000/img/w_24,f_gif/$GID
+          vipsheader -a /tmp/a.gif | grep -q "n-pages: 4"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $API_KEY" -F file=@tests/fixtures/pages.pdf localhost:4000/api/v1/upload)" = 415
           head -c 12 /tmp/t.webp | tail -c 4 | grep -q WEBP
           # bad transformation: 400, without caching headers
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:4000/img/w_99999/$ID)" = 400

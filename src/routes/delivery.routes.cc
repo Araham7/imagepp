@@ -41,6 +41,7 @@
 #include "image/transform.hpp"
 #include "images/layers.hpp"
 #include "images/watermarks.hpp"
+#include "image/media.hpp"
 #include "routes/ids.hpp"
 #include "routes/routes.hpp"
 #include "security/signing.hpp"
@@ -106,6 +107,9 @@ std::string renderHttp(const std::string &original, const image::Transform &t, v
     } catch (const image::FaceDetectionUnavailable &e) {
         throw express::HttpError(501, e.what());
     } catch (const vipspp::Error &e) {
+        std::string m = e.what();
+        if (m.find("timed out") != std::string::npos)
+            throw express::HttpError(503, "The image took too long to make (RENDER_TIMEOUT); try a smaller size").header("Retry-After", "5");
         throw express::HttpError(422, std::string("Cannot transform this image: ") + e.what());
     }
 }
@@ -173,6 +177,13 @@ void imageHeaders(express::Res &res, const Caching &c, const std::string &mime, 
     cacheHeaders(res, c);
     res.set("Content-Type", mime);
     if (xcache) res.set("X-Cache", xcache);
+    if (mime == "application/pdf") {
+        // shown in the browser's PDF viewer, never sniffed as something else, and no scripts / forms
+        // of the PDF may reach this site (CSP sandbox)
+        res.set("Content-Disposition", "inline");
+        res.set("X-Content-Type-Options", "nosniff");
+        res.set("Content-Security-Policy", "sandbox");
+    }
 }
 
 std::string versionTag(const metadata::ImageRecord &r) { return r.id + ".v" + std::to_string(r.version); }
@@ -208,6 +219,7 @@ express::Task<> serveInitials(std::shared_ptr<Ctx> ctx, express::Req req, expres
         throw express::HttpError(400, std::string("Bad transformation: ") + e.what());
     }
     if (!t.layers.empty()) throw express::HttpError(400, "Bad transformation: initials avatars have no layers");
+    if (t.page || t.density || t.animated) throw express::HttpError(400, "Bad transformation: initials avatars have no pages (pg_ / dn_ / fl_animated)");
     std::string format = t.format.empty() ? "png" : t.format == "auto" ? pickAutoFormat(req.header("accept"), "png") : t.format;
     if (t.format == "auto") res.vary("Accept");
     auto outFormat = vipspp::formatFromString(format);
@@ -324,8 +336,13 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
         }
     }
 
+    if (rec->format == "pdf" && !image::mediaOptions().allowPdf)
+        throw express::HttpError(415, "PDF support is switched off on this server (ALLOW_PDF)");
+    if ((t.page || t.density) && !(rec->format == "pdf" || rec->animated()) && !(t.page == 1 && !t.density))
+        throw express::HttpError(400, std::string("Bad transformation: ") + (t.density ? "dn_ is for PDFs only" : "pg_ is for animations and PDFs"));
+    bool animatedOut = rec->animated() && !t.page;
     std::string format = t.format.empty() ? defaultFormatOf(rec->format)
-                         : t.format == "auto" ? pickAutoFormat(req.header("accept"), rec->format)
+                         : t.format == "auto" ? pickAutoFormat(req.header("accept"), rec->format, animatedOut)
                                               : t.format;
     auto outFormat = vipspp::formatFromString(format);
     if (!outFormat || !vipspp::supports(*outFormat))

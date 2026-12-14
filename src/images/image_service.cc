@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "image/render.hpp"
+#include "image/media.hpp"
 #include "routes/ids.hpp"
 
 namespace imagepp::images {
@@ -183,6 +184,10 @@ metadata::ImageRecord ImageService::replaceLocked(const metadata::ImageRecord &c
     next.updatedAt = nowSeconds();
     next.contentHash = contentHash(v.bytes);
     next.placeholder = placeholderFor(v.bytes);
+    auto media = image::mediaOf(v.bytes);
+    next.pages = media.pages;
+    next.durationMs = media.durationMs;
+    next.loop = media.loop;
 
     storage_->put(next.storageKey, v.bytes);  // bytes first, then the rows
     try {

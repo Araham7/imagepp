@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "image/faces.hpp"
+#include "image/media.hpp"
 
 namespace imagepp::image {
 
@@ -97,7 +98,7 @@ void drawLayers(vipspp::Image &img, const std::vector<Layer> &layers, const Laye
                 if (it != images->end()) bytes = &it->second;
             }
             if (!bytes) throw RenderLimitError("layer image " + l.imageId + " is not available");
-            top = vipspp::Image::load(*bytes);
+            top = vipspp::Image::load(*bytes, baseLoadOptions());  // a PDF logo: its first page
             if (target) top->resize(target, 0);
             if (!l.color.empty()) {
                 // recolour: every visible pixel becomes the colour, transparency kept
@@ -144,9 +145,26 @@ vipspp::Mask faceMask(const std::vector<Face> &faces) {
 // auto contrast) can't run on a shrink-on-load pipeline, which libvips reads only top to bottom
 std::string settle(vipspp::Image &img) {
     vipspp::Image copy = img;
+    if (img.pages() > 1) {  // an animation: every frame, losslessly
+        std::string bytes = copy.webp({.lossless = true, .effort = 0}).toBuffer();
+        img = vipspp::Image::load(bytes, {.allPages = true});
+        return bytes;
+    }
     std::string bytes = copy.png({.compression = 1}).toBuffer();
     img = vipspp::Image::load(bytes);
     return bytes;
+}
+
+// faces in every frame of an animation (a face in any frame is hidden in all of them: people move,
+// and a mask per frame isn't possible); `strip` = settle()'s lossless WebP
+std::vector<Face> facesInAllFrames(const std::string &strip, int frames) {
+    std::vector<Face> all;
+    for (int i = 0; i < frames; i++) {
+        auto still = vipspp::Image::load(strip, {.page = i}).png({.compression = 1}).toBuffer();
+        auto f = FaceDetector::instance().detect(still);
+        all.insert(all.end(), f.begin(), f.end());
+    }
+    return all;
 }
 
 }  // namespace
@@ -174,7 +192,9 @@ void applyEffects(vipspp::Image &img, const std::vector<Effect> &effects, Render
             auto &detector = FaceDetector::instance();
             if (!detector.available()) throw FaceDetectionUnavailable();
             // find the faces in the picture as it is now (after resize / rotation)
-            auto faces = detector.detect(settle(img));
+            int frames = img.pages();
+            std::string now = settle(img);
+            auto faces = frames > 1 ? facesInAllFrames(now, frames) : detector.detect(now);
             if (stats) {
                 stats->faceDetection = true;
                 stats->facesFound = static_cast<int>(faces.size());
@@ -224,7 +244,48 @@ void finish(vipspp::Image &img, const Transform &t, vipspp::Format format, int m
 
 std::string render(std::string_view original, const Transform &t, vipspp::Format format, int maxDim, RenderStats *stats,
                    const LayerImages *layers) {
-    auto img = vipspp::Image::load(original);
+    const auto &mo = mediaOptions();
+    vipspp::LoadOptions base = baseLoadOptions();
+    vipspp::Info in = vipspp::metadata(original, base);  // throws for a PDF when PDFs are switched off
+    bool pdf = in.format == "pdf";
+    bool multi = in.pages > 1 && (in.format == "gif" || in.format == "webp");
+    if (t.density && !pdf) throw RenderLimitError("dn_ is for PDFs only");
+    if (t.page && t.page > in.pages)
+        throw RenderLimitError("pg_" + std::to_string(t.page) + ": the " + (pdf ? "PDF has " : "image has ") +
+                               std::to_string(in.pages) + (pdf ? " page(s)" : " frame(s)"));
+    if (pdf || (multi && t.page)) {
+        // one page / frame as a still picture, then the normal pipeline on it
+        vipspp::LoadOptions one = base;
+        one.page = std::max(1, t.page) - 1;
+        if (pdf) {
+            one.dpi = t.density ? t.density : mo.pdfDensity;
+            auto pi = vipspp::metadata(original, one);
+            if (std::uint64_t(pi.width) * std::uint64_t(pi.height) > mo.maxPdfPixels)
+                throw RenderLimitError("page " + std::to_string(one.page + 1) + " at " + std::to_string(int(one.dpi)) + " dpi would be " +
+                                       std::to_string(pi.width) + "x" + std::to_string(pi.height) + " pixels; the limit is " +
+                                       std::to_string(mo.maxPdfPixels) + " (lower dn_)");
+        }
+        std::string still = vipspp::Image::load(original, one).png({.compression = 1}).toBuffer();
+        Transform st = t;
+        st.page = 0;
+        st.density = 0;
+        return render(still, st, format, maxDim, stats, layers);
+    }
+    bool animate = multi && (format == vipspp::Format::Gif || format == vipspp::Format::Webp);
+    if (t.animated && multi && !animate) throw RenderLimitError("fl_animated needs GIF or WebP output");
+    if (animate) {
+        if (in.pages > mo.maxFrames)
+            throw RenderLimitError("the animation has " + std::to_string(in.pages) + " frames; the limit is " +
+                                   std::to_string(mo.maxFrames) + " (add pg_1 for a still frame)");
+        std::uint64_t px = std::uint64_t(in.width) * std::uint64_t(in.height) * std::uint64_t(in.pages);
+        if (px > mo.maxAnimationPixels)
+            throw RenderLimitError("the animation has " + std::to_string(px) + " pixels in all frames; the limit is " +
+                                   std::to_string(mo.maxAnimationPixels) + " (add pg_1 for a still frame)");
+        if (t.blurredBackground) throw RenderLimitError("b_blurred doesn't work on animations (add pg_1 for a still frame)");
+    }
+    vipspp::LoadOptions lo = base;
+    lo.allPages = animate;
+    auto img = vipspp::Image::load(original, lo);
 
     // faces, when asked for and a detector exists
     std::vector<Face> faces;
@@ -239,8 +300,7 @@ std::string render(std::string_view original, const Transform &t, vipspp::Format
     std::optional<Face> target;
     if (!faces.empty()) target = t.gravity == Gravity::Face ? faces.front() : unionOf(faces);
 
-    auto info = vipspp::metadata(original);  // header only: keeps shrink-on-load for the resize
-    int W = info.width, H = info.height;     // as displayed
+    int W = in.width, H = in.height;  // as displayed (one frame)
     vipspp::ResizeOptions o;
     if (target) o.focus = vipspp::Focus{target->cx(), target->cy()};
     else if (wantFaces) o.position = vipspp::Position::Attention;  // no detector / no face: smart crop
@@ -316,6 +376,12 @@ std::string render(std::string_view original, const Transform &t, vipspp::Format
         }
     }
     finish(img, t, format, maxDim, layers, stats);
+    if (animate) {
+        std::uint64_t out = std::uint64_t(img.width()) * std::uint64_t(img.height()) * std::uint64_t(img.pages());
+        if (out > mo.maxAnimationPixels)
+            throw RenderLimitError("the result would have " + std::to_string(out) + " pixels in all frames; the limit is " +
+                                   std::to_string(mo.maxAnimationPixels));
+    }
     return img.toBuffer();
 }
 
@@ -363,18 +429,21 @@ std::string renderInitials(const std::string &name, const Transform &t, vipspp::
     return img.toBuffer();
 }
 
-std::string pickAutoFormat(const std::string &accept, const std::string &original) {
+std::string pickAutoFormat(const std::string &accept, const std::string &original, bool animated) {
+    if (animated) return accept.find("image/webp") != std::string::npos ? "webp" : "gif";
     if (accept.find("image/avif") != std::string::npos && vipspp::supports(vipspp::Format::Avif)) return "avif";
     if (accept.find("image/webp") != std::string::npos) return "webp";
+    if (original == "gif" || original == "pdf") return "png";
     return original == "png" || original == "webp" || original == "jpeg" ? original : "jpeg";
 }
 
 std::string defaultFormatOf(const std::string &original) {
-    return original == "png" || original == "webp" ? original : "jpeg";
+    if (original == "pdf") return "png";
+    return original == "png" || original == "webp" || original == "gif" ? original : "jpeg";
 }
 
 std::string placeholderDataUri(std::string_view original) {
-    auto out = vipspp::Image::load(original)
+    auto out = vipspp::Image::load(original, baseLoadOptions())
                    .resize(16, 16, vipspp::ResizeOptions{.fit = vipspp::Fit::Inside})
                    .blur(0.6)
                    .webp({.quality = 30})

@@ -3,7 +3,10 @@
    express::offload. Used by delivery, eager transforms and incoming (preset) transforms.
 
    Order: crop/resize (with gravity, faces) -> a_ angle -> effects (URL order) -> layers -> rounding ->
-   border -> encode.                                                                                 */
+   border -> encode.
+
+   Animations (Stage 10b): GIF / WebP output keeps every frame (each step runs on every frame); other
+   formats, or pg_<n>, give one still frame. A PDF page (pg_, dn_) is rendered to a still first.                                                                                 */
 
 #include <map>
 #include <stdexcept>
@@ -57,9 +60,10 @@ std::string initialsOf(const std::string &name);
 // stable colour per name (same name, same colour)
 vipspp::Color colorFor(const std::string &name);
 
-// f_auto: the best format this browser says it accepts
-std::string pickAutoFormat(const std::string &accept, const std::string &original);
-// no f_: keep PNG / WebP, everything else becomes JPEG
+// f_auto: the best format this browser says it accepts; `animated`: the result stays an animation
+// (animated WebP if accepted, else GIF)
+std::string pickAutoFormat(const std::string &accept, const std::string &original, bool animated = false);
+// no f_: keep PNG / WebP / GIF (animations stay animated), a PDF page becomes PNG, everything else JPEG
 std::string defaultFormatOf(const std::string &original);
 
 // tiny blurred preview as a data: URI ("data:image/webp;base64,..."), ~200-600 bytes

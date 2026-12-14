@@ -77,7 +77,8 @@ Preset Preset::fromJson(const std::string &name, const express::Json &j,
         for (const auto &f : j["allowedFormats"]) {
             std::string v = f.isString() ? f.asString() : "";
             if (v == "jpg") v = "jpeg";
-            if (v != "jpeg" && v != "png" && v != "webp") throw std::invalid_argument("allowedFormats: jpeg, png, webp");
+            if (v != "jpeg" && v != "png" && v != "webp" && v != "gif" && v != "pdf")
+                throw std::invalid_argument("allowedFormats: jpeg, png, webp, gif, pdf");
             p.allowedFormats.push_back(v);
         }
     }

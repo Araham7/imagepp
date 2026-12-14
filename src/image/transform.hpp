@@ -40,12 +40,20 @@
      e_trim[:0..255]         cut away a plain border (threshold, default 10)
      e_pixelate_faces[:2..200]  e_blur_faces[:1..2000]  hide faces (needs face detection: 501 without it)
    Output
-     f_jpg | f_png | f_webp | f_avif | f_auto (best the browser accepts)
+     f_jpg | f_png | f_webp | f_avif | f_gif | f_auto (best the browser accepts)
      q_<n> quality 1..100, or q_auto
+   Animated GIF / WebP and PDF (Stage 10b)
+     pg_<n>          one frame of an animation / one page of a PDF, 1-based (pg_1 = the first): the
+                     result is a still picture
+     dn_<36..600>    PDF: render the page at this many dots per inch (default 150)
+     fl_animated     the result must stay animated: f_auto picks animated WebP or GIF; with f_jpg /
+                     f_png / f_avif it is an error. Without pg_, animations stay animated anyway when the
+                     output is GIF / WebP (or f_auto / no f_).
    Other
      d_<id>          default image when <id> doesn't exist (same transformation applied)
      t_<name>        a named transformation (POST /api/v1/transforms); other parameters override it
      fl_no_watermark skip the automatic watermark (only in a URL signed by an admin app)
+     fl_animated.no_watermark   several flags in one fl_, joined with '.'
 
    Layers (overlays, watermarks): a component of its own, separated by "/", e.g.
      /img/w_800/l_logo123,g_south_east,o_60,w_0.2,x_0.03,y_0.03/<id>
@@ -154,9 +162,12 @@ struct Transform {
     bool blurredBackground = false;  // b_blurred (with c_pad)
     int blurredStrength = 0;
     std::string defaultImage;     // d_<id>
-    std::string format;  // "" = same as the original, "auto", "jpeg", "png", "webp", "avif"
+    std::string format;  // "" = same as the original, "auto", "jpeg", "png", "webp", "avif", "gif"
     int quality = 0;     // 0 = auto
     bool noWatermark = false;     // fl_no_watermark
+    bool animated = false;        // fl_animated
+    int page = 0;                 // pg_, 1-based; 0 = not given
+    int density = 0;              // dn_ (PDF dpi); 0 = not given
     std::vector<Layer> layers;    // l_ components, drawn in order
 
     bool resizes() const { return width > 0 || height > 0 || widthAuto; }

@@ -28,7 +28,16 @@ int main() {
     expect("lossless.webp", Format::Webp, "webp", "image/webp", 64, 48);
     expect("alpha.webp", Format::Webp, "webp", "image/webp", 33, 17);  // VP8X (extended) header
 
-    test::check(!detect(fixture("photo.gif")), "gif is not accepted");
+    {
+        auto g = detect(fixture("photo.gif"));
+        test::check(g && g->format == Format::Gif && g->mime == "image/gif" && g->width > 0 && g->height > 0, "gif detected (Stage 10b)");
+        auto a = detect(fixture("anim.gif"));
+        test::check(a && a->name == "gif" && a->width == 48 && a->height == 32, "animated gif: logical screen size");
+        auto pdf = detect(fixture("pages.pdf"));
+        test::check(pdf && pdf->format == Format::Pdf && pdf->mime == "application/pdf" && pdf->width == 0, "pdf detected, size unknown here");
+        test::check(!detect("%PDF"), "too short for a pdf");
+        test::check(!detect(std::string("GIF89a\0\0\0\0\0\0\0", 13)), "gif with 0x0 size rejected");
+    }
     test::check(!detect(fixture("fake.jpg")), "text with a .jpg name is rejected");
     test::check(!detect(""), "empty input rejected");
     test::check(!detect(fixture("photo.png").substr(0, 20)), "truncated png rejected");

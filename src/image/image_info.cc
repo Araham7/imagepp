@@ -16,6 +16,8 @@ Info make(Format f, uint32_t w, uint32_t h) {
     switch (f) {
         case Format::Jpeg: return {f, "jpeg", "jpg", "image/jpeg", static_cast<int>(w), static_cast<int>(h)};
         case Format::Png: return {f, "png", "png", "image/png", static_cast<int>(w), static_cast<int>(h)};
+        case Format::Gif: return {f, "gif", "gif", "image/gif", static_cast<int>(w), static_cast<int>(h)};
+        case Format::Pdf: return {f, "pdf", "pdf", "application/pdf", static_cast<int>(w), static_cast<int>(h)};
         case Format::Webp: break;
     }
     return {Format::Webp, "webp", "webp", "image/webp", static_cast<int>(w), static_cast<int>(h)};
@@ -70,13 +72,27 @@ std::optional<Info> webp(std::string_view b) {
     return std::nullopt;
 }
 
+std::optional<Info> gif(std::string_view b) {
+    // "GIF87a" / "GIF89a", then the logical screen: width(2) height(2), little-endian
+    if (b.size() < 13 || (b.substr(0, 6) != "GIF87a" && b.substr(0, 6) != "GIF89a")) return std::nullopt;
+    return make(Format::Gif, le16(b, 6), le16(b, 8));
+}
+
+std::optional<Info> pdf(std::string_view b) {
+    // "%PDF-1.x": the page size is only known after parsing (vipspp::metadata), so 0 x 0 here
+    if (b.size() < 8 || b.substr(0, 5) != "%PDF-") return std::nullopt;
+    return make(Format::Pdf, 0, 0);
+}
+
 }  // namespace
 
 std::optional<Info> detect(std::string_view bytes) {
     std::optional<Info> info = png(bytes);
     if (!info) info = jpeg(bytes);
     if (!info) info = webp(bytes);
-    if (info && (info->width <= 0 || info->height <= 0)) return std::nullopt;
+    if (!info) info = gif(bytes);
+    if (!info) info = pdf(bytes);
+    if (info && info->format != Format::Pdf && (info->width <= 0 || info->height <= 0)) return std::nullopt;
     return info;
 }
 

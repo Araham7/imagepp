@@ -28,7 +28,7 @@ class MetadataError : public std::runtime_error {
 
 struct ImageRecord {
     std::string id;            // public id, used in URLs: /img/<id>
-    std::string format;        // "jpeg" | "png" | "webp"
+    std::string format;        // "jpeg" | "png" | "webp" | "gif" | "pdf"
     std::string mime;          // "image/jpeg" ...
     int width = 0;
     int height = 0;
@@ -49,6 +49,11 @@ struct ImageRecord {
     std::string contentHash;         // sha256 of the stored bytes (duplicate detection)
     // Stage 6
     std::string placeholder;         // tiny blurred preview, data: URI ("" = not made)
+    // Stage 10b
+    int pages = 1;                   // frames of an animated GIF / WebP, pages of a PDF
+    std::int64_t durationMs = 0;     // animation: one loop, milliseconds (0 = still)
+    int loop = 0;                    // animation: times it plays, 0 = forever
+    bool animated() const { return pages > 1 && (format == "gif" || format == "webp"); }
 
     bool trashed() const { return deletedAt != 0; }
 };

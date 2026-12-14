@@ -10,6 +10,7 @@
 #include <exception>
 
 #include "app.hpp"
+#include "image/media.hpp"
 #include "config/config.hpp"
 
 int main() {
@@ -24,6 +25,15 @@ int main() {
         services.metadata = imagepp::metadata::make(c);
         std::printf("📇 Metadata: %s (%s)\n", services.metadata->driver().c_str(), c.dbPath.c_str());
 
+        imagepp::image::setMediaOptions({.allowPdf = c.allowPdf,
+                                         .maxFrames = c.maxFrames,
+                                         .maxAnimationPixels = static_cast<std::uint64_t>(c.maxAnimationPixels),
+                                         .maxPdfPages = c.maxPdfPages,
+                                         .pdfDensity = c.pdfDensity,
+                                         .maxPdfPixels = static_cast<std::uint64_t>(c.maxPdfPixels),
+                                         .timeoutMs = c.renderTimeoutMs});
+        std::printf("🎞️  Animated GIF / WebP: up to %d frames; PDF: %s\n", c.maxFrames,
+                    c.allowPdf ? "ON (ALLOW_PDF=true)" : "off");
         services.cache = std::make_shared<imagepp::cache::TransformCache>(
             services.storage, services.metadata,
             imagepp::cache::CacheOptions{.enabled = c.cacheEnabled,

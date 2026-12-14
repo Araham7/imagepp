@@ -51,7 +51,7 @@ class Stmt {
 
 const char *COLUMNS =
     "id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, updated_at, deleted_at, "
-    "access, folder, context, content_hash, placeholder, "
+    "access, folder, context, content_hash, placeholder, pages, duration_ms, loop_count, "
     "(SELECT group_concat(tag, ',') FROM image_tags WHERE image_tags.image_id = images.id)";
 const char *PCOLUMNS = "name, settings, created_at, updated_at";
 const char *NCOLUMNS = "name, transformation, allow_unsigned, created_at, updated_at";
@@ -90,7 +90,11 @@ ImageRecord readRow(const Stmt &s) {
     r.context = s.text(14);
     r.contentHash = s.text(15);
     r.placeholder = s.text(16);
-    r.tags = splitTags(s.text(17));
+    r.pages = static_cast<int>(s.int64(17));
+    if (r.pages < 1) r.pages = 1;
+    r.durationMs = s.int64(18);
+    r.loop = static_cast<int>(s.int64(19));
+    r.tags = splitTags(s.text(20));
     return r;
 }
 
@@ -235,6 +239,10 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) {
     if (!hasColumn("images", "context")) exec("ALTER TABLE images ADD COLUMN context TEXT NOT NULL DEFAULT ''");
     if (!hasColumn("images", "content_hash")) exec("ALTER TABLE images ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''");
     if (!hasColumn("images", "placeholder")) exec("ALTER TABLE images ADD COLUMN placeholder TEXT NOT NULL DEFAULT ''");
+    // Stage 10b: frames of an animation / pages of a PDF
+    if (!hasColumn("images", "pages")) exec("ALTER TABLE images ADD COLUMN pages INTEGER NOT NULL DEFAULT 1");
+    if (!hasColumn("images", "duration_ms")) exec("ALTER TABLE images ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0");
+    if (!hasColumn("images", "loop_count")) exec("ALTER TABLE images ADD COLUMN loop_count INTEGER NOT NULL DEFAULT 0");
     exec("CREATE INDEX IF NOT EXISTS images_folder ON images(folder)");
     exec("CREATE INDEX IF NOT EXISTS images_hash ON images(content_hash)");
     exec("CREATE TABLE IF NOT EXISTS image_tags ("
@@ -275,13 +283,14 @@ void SqliteMetadataStore::insert(const ImageRecord &r) {
     std::lock_guard<std::mutex> lk(m_);
     Stmt s(db_,
            "INSERT INTO images (id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, "
-           "updated_at, deleted_at, access, folder, context, content_hash, placeholder) "
-           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+           "updated_at, deleted_at, access, folder, context, content_hash, placeholder, pages, duration_ms, loop_count) "
+           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     s.bind(1, r.id).bind(2, r.format).bind(3, r.mime).bind(4, std::int64_t{r.width}).bind(5, std::int64_t{r.height});
     s.bind(6, static_cast<std::int64_t>(r.bytes)).bind(7, r.storageKey).bind(8, r.originalName).bind(9, r.createdAt);
     s.bind(10, std::int64_t{r.version}).bind(11, r.updatedAt ? r.updatedAt : r.createdAt).bind(12, r.deletedAt);
     s.bind(13, r.access.empty() ? std::string("public") : r.access);
     s.bind(14, r.folder).bind(15, r.context).bind(16, r.contentHash).bind(17, r.placeholder);
+    s.bind(18, std::int64_t{std::max(1, r.pages)}).bind(19, r.durationMs).bind(20, std::int64_t{r.loop});
     transaction(db_, [&] {
         s.step();
         for (const auto &t : r.tags) {
@@ -377,10 +386,12 @@ void SqliteMetadataStore::replaceCurrent(const ImageRecord &c, const VersionReco
         v.step();
         Stmt u(db_,
                "UPDATE images SET format = ?, mime = ?, width = ?, height = ?, bytes = ?, storage_key = ?, "
-               "original_name = ?, version = ?, updated_at = ?, content_hash = ?, placeholder = ? WHERE id = ?");
+               "original_name = ?, version = ?, updated_at = ?, content_hash = ?, placeholder = ?, pages = ?, duration_ms = ?, "
+               "loop_count = ? WHERE id = ?");
         u.bind(1, c.format).bind(2, c.mime).bind(3, std::int64_t{c.width}).bind(4, std::int64_t{c.height});
         u.bind(5, static_cast<std::int64_t>(c.bytes)).bind(6, c.storageKey).bind(7, c.originalName);
-        u.bind(8, std::int64_t{c.version}).bind(9, c.updatedAt).bind(10, c.contentHash).bind(11, c.placeholder).bind(12, c.id);
+        u.bind(8, std::int64_t{c.version}).bind(9, c.updatedAt).bind(10, c.contentHash).bind(11, c.placeholder);
+        u.bind(12, std::int64_t{std::max(1, c.pages)}).bind(13, c.durationMs).bind(14, std::int64_t{c.loop}).bind(15, c.id);
         u.step();
         if (sqlite3_changes(db_) == 0) throw MetadataError("replace: image " + c.id + " does not exist");
     });

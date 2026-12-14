@@ -51,7 +51,30 @@ int main() {
     test::check(bad("x_10"), "unknown parameter -> 400");
     test::check(bad("c_zoom,w_10"), "unknown crop -> 400");
     test::check(bad("c_fill"), "crop without size -> 400");
-    test::check(bad("f_gif"), "unsupported format -> 400");
+    test::check(bad("f_bmp"), "unsupported format -> 400");
+    test::check(parseTransform("f_gif", 2500).format == "gif", "f_gif");
+    // Stage 10b: pages, density, animated
+    {
+        auto p = parseTransform("pg_2,dn_300,w_400", 2500);
+        test::check(p.page == 2 && p.density == 300 && p.canonical() == "dn_300,w_400,pg_2", "pg_ + dn_ canonical: " + p.canonical());
+        auto a = parseTransform("fl_animated,f_auto,w_100", 2500);
+        test::check(a.animated && a.canonical() == "f_auto,w_100,fl_animated", "fl_animated: " + a.canonical());
+        auto both = parseTransform("fl_no_watermark.animated", 2500);
+        test::check(both.animated && both.noWatermark && both.canonical() == "fl_animated.no_watermark", "two flags in one fl_");
+        test::check(parseTransform("fl_animated.no_watermark", 2500).canonical() == both.canonical(), "flag order doesn't matter");
+        test::check(bad("pg_0"), "pg_0 -> 400");
+        test::check(bad("pg_10001"), "pg_ too big -> 400");
+        test::check(bad("pg_-1"), "pg_ negative -> 400");
+        test::check(bad("dn_35"), "dn_ too low -> 400");
+        test::check(bad("dn_601"), "dn_ too high -> 400");
+        test::check(bad("dn_150.5"), "dn_ not whole -> 400");
+        test::check(bad("fl_animated,pg_2"), "fl_animated with pg_ -> 400");
+        test::check(bad("fl_animated,f_jpg"), "fl_animated with a still format -> 400");
+        test::check(bad("fl_animated.animated"), "a flag twice -> 400");
+        test::check(bad("fl_bogus"), "unknown flag -> 400");
+        test::check(bad("pg_1,pg_2"), "pg_ twice -> 400");
+        test::check(!bad("fl_animated,f_gif") && !bad("fl_animated,f_webp"), "fl_animated with gif / webp");
+    }
     test::check(bad("q_0"), "q_0 -> 400");
     test::check(bad("q_101"), "q_101 -> 400");
     test::check(bad("W_100"), "upper-case key -> 400");
