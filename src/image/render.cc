@@ -99,6 +99,12 @@ void drawLayers(vipspp::Image &img, const std::vector<Layer> &layers, const Laye
             if (!bytes) throw RenderLimitError("layer image " + l.imageId + " is not available");
             top = vipspp::Image::load(*bytes);
             if (target) top->resize(target, 0);
+            if (!l.color.empty()) {
+                // recolour: every visible pixel becomes the colour, transparency kept
+                vipspp::Color c = hexColor(l.color, {0, 0, 0, 255});
+                c.a = 255;
+                top->brightness(-100).negate().tint(c, 100);
+            }
         }
         if (l.angle % 360 != 0) top->rotate(double(l.angle), vipspp::Color{0, 0, 0, 0});
         vipspp::OverlayOptions ov;
@@ -119,9 +125,90 @@ void drawLayers(vipspp::Image &img, const std::vector<Layer> &layers, const Laye
 
 namespace {
 
-void finish(vipspp::Image &img, const Transform &t, vipspp::Format format, int maxDim, const LayerImages *layers = nullptr) {
-    if (t.effect == "grayscale") img.grayscale();
-    else if (t.effect == "blur") img.blur(std::clamp(t.effectStrength / 20.0, 0.3, 100.0));
+double blurSigma(int strength) { return std::clamp(strength / 20.0, 0.3, 100.0); }
+
+// one mask covering every face (ellipses a bit bigger than the detected boxes)
+vipspp::Mask faceMask(const std::vector<Face> &faces) {
+    constexpr int S = 512;
+    vipspp::Mask m;
+    m.width = m.height = S;
+    m.pixels.assign(std::size_t(S) * S, 0);
+    for (const auto &f : faces) {
+        auto e = vipspp::Mask::ellipse(f.cx(), f.cy(), std::max(0.002, f.w * 0.65), std::max(0.002, f.h * 0.8));
+        for (std::size_t i = 0; i < m.pixels.size(); i++) m.pixels[i] = std::max(m.pixels[i], e.pixels[i]);
+    }
+    return m;
+}
+
+// decode the pipeline so far into a plain image: operations that read pixels twice (trim, masks,
+// auto contrast) can't run on a shrink-on-load pipeline, which libvips reads only top to bottom
+std::string settle(vipspp::Image &img) {
+    vipspp::Image copy = img;
+    std::string bytes = copy.png({.compression = 1}).toBuffer();
+    img = vipspp::Image::load(bytes);
+    return bytes;
+}
+
+}  // namespace
+
+void applyEffects(vipspp::Image &img, const std::vector<Effect> &effects, RenderStats *stats) {
+    for (const auto &e : effects) {
+        const std::string &n = e.name;
+        if (n == "grayscale") img.grayscale();
+        else if (n == "blur") img.blur(blurSigma(e.value));
+        else if (n == "sepia") img.sepia();
+        else if (n == "negate") img.negate();
+        else if (n == "auto_contrast") settle(img), img.autoContrast();
+        else if (n == "sharpen") img.sharpen(std::clamp(0.5 + e.value / 200.0, 0.5, 10.0), std::clamp(e.value / 50.0, 0.5, 20.0));
+        else if (n == "brightness") img.brightness(e.value);
+        else if (n == "contrast") img.contrast(e.value);
+        else if (n == "saturation") img.saturation(e.value);
+        else if (n == "hue") img.hue(e.value % 360);
+        else if (n == "gamma") img.gamma(std::clamp(std::pow(2.0, e.value / 50.0), 0.1, 10.0));
+        else if (n == "tint") img.tint(hexColor(e.color, {255, 0, 0, 255}), e.value);
+        else if (n == "vignette") img.vignette(e.value);
+        else if (n == "pixelate") img.pixelate(std::clamp(e.value, 2, 512));
+        else if (n == "median") img.median(e.value);
+        else if (n == "trim") settle(img), img.trim(e.value);
+        else if (e.isFace()) {
+            auto &detector = FaceDetector::instance();
+            if (!detector.available()) throw FaceDetectionUnavailable();
+            // find the faces in the picture as it is now (after resize / rotation)
+            auto faces = detector.detect(settle(img));
+            if (stats) {
+                stats->faceDetection = true;
+                stats->facesFound = static_cast<int>(faces.size());
+            }
+            if (faces.empty()) continue;
+            auto mask = faceMask(faces);
+            if (n == "pixelate_faces") {
+                int block = std::max(2, std::min(e.value, std::max(img.width(), img.height()) / 4));
+                img.pixelate(block, mask);
+            } else {
+                img.blurMasked(blurSigma(e.value), mask.invert(), 2);  // the mask says what stays sharp
+            }
+        }
+    }
+}
+
+namespace {
+
+void finish(vipspp::Image &img, const Transform &t, vipspp::Format format, int maxDim, const LayerImages *layers = nullptr,
+            RenderStats *stats = nullptr) {
+    if (t.angle) {
+        if (t.angle % 90 == 0) {
+            img.rotate(t.angle);
+        } else {
+            double r = t.angle * M_PI / 180.0;
+            double w = img.width() * std::abs(std::cos(r)) + img.height() * std::abs(std::sin(r));
+            double h = img.width() * std::abs(std::sin(r)) + img.height() * std::abs(std::cos(r));
+            if (w > maxDim + 2 || h > maxDim + 2)
+                throw RenderLimitError("a_" + std::to_string(t.angle) + " would make the picture " + std::to_string(int(w)) + "x" +
+                                       std::to_string(int(h)) + "; the limit is " + std::to_string(maxDim) + " per side");
+            img.rotate(double(t.angle), hexColor(t.background, {0, 0, 0, 0}));
+        }
+    }
+    applyEffects(img, t.effects, stats);
     if (!t.layers.empty()) drawLayers(img, t.layers, layers);
     if (t.radius) img.round(t.radius < 0 ? vipspp::RoundMax : t.radius);
     if (t.borderWidth) img.border(t.borderWidth, hexColor(t.borderColor, {0, 0, 0, 255}));
@@ -209,13 +296,26 @@ std::string render(std::string_view original, const Transform &t, vipspp::Format
                     o.fit = vipspp::Fit::Contain;
                     o.background = hexColor(t.background, {255, 255, 255, 255});
                     break;
+                case Crop::Limit: o.fit = vipspp::Fit::Limit; break;
+                case Crop::MinFit: o.fit = vipspp::Fit::MinimumFit; break;
+                case Crop::LimitFill: o.fit = vipspp::Fit::LimitFill; break;
                 default: o.fit = vipspp::Fit::Fill;
             }
             if ((o.fit == vipspp::Fit::Contain) && (!w || !h)) o.fit = vipspp::Fit::Inside;
-            img.resize(w, h, o);
+            if (o.fit == vipspp::Fit::LimitFill && (!w || !h)) o.fit = vipspp::Fit::Limit;
+            if (o.fit == vipspp::Fit::Contain && t.blurredBackground) {
+                // the same picture, enlarged to cover the box and blurred, behind it
+                vipspp::Image back = img;
+                back.resize(w, h, vipspp::ResizeOptions{.fit = vipspp::Fit::Cover}).blur(blurSigma(t.blurredStrength));
+                img.resize(w, h, vipspp::ResizeOptions{.fit = vipspp::Fit::Inside});
+                back.overlay(img, vipspp::OverlayOptions{});
+                img = back;
+            } else {
+                img.resize(w, h, o);
+            }
         }
     }
-    finish(img, t, format, maxDim, layers);
+    finish(img, t, format, maxDim, layers, stats);
     return img.toBuffer();
 }
 

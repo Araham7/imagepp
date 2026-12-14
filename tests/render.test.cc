@@ -22,6 +22,29 @@ static std::pair<int, int> dims(const std::string &b) {
     return {i.width, i.height};
 }
 static Transform T(const char *text) { return parseTransform(text, 2500); }
+static vips::VImage V(const std::string &b) { return vips::VImage::new_from_buffer(b.data(), b.size(), ""); }
+// mean / standard deviation of a region (all bands, or one band)
+static double meanOf(const std::string &b, int x, int y, int w, int h, int band = -1) {
+    auto a = V(b).extract_area(x, y, w, h);
+    return band < 0 ? a.avg() : a[band].avg();
+}
+static double sdOf(const std::string &b, int x, int y, int w, int h) {  // average over the colour bands
+    auto a = V(b).extract_area(x, y, w, h);
+    int n = std::min(3, a.bands());
+    double sum = 0;
+    for (int i = 0; i < n; i++) sum += a[i].deviate();
+    return sum / n;
+}
+// how much neighbouring pixels differ (edges / detail) in a region
+// share of pixels equal to their right neighbour (pixelated areas are mostly flat runs)
+static double flatShare(const std::string &b, int x, int y, int w, int h) {
+    auto a = V(b).extract_area(x, y, w + 1, h)[1];
+    return (a.extract_area(1, 0, w, h) == a.extract_area(0, 0, w, h)).avg() / 255.0;
+}
+static double detailOf(const std::string &b, int x, int y, int w, int h) {
+    auto a = V(b).extract_area(x, y, w + 1, h).cast(VIPS_FORMAT_FLOAT);
+    return (a.extract_area(1, 0, w, h) - a.extract_area(0, 0, w, h)).abs().avg();
+}
 static std::string R(const std::string &orig, const char *text, vipspp::Format f = vipspp::Format::Png) {
     return render(orig, T(text), f, 2500);
 }
@@ -188,6 +211,139 @@ int main() {
         test::check(missing, "a layer image that wasn't loaded is an error, never silently skipped");
         auto jpg = L("l_logo,g_south_east", vipspp::Format::Jpeg);
         test::check(vipspp::metadata(jpg).format == "jpeg" && red(px(jpg, 360, 280)), "layer + JPEG output");
+    }
+
+    // ---- Stage 10a: effects, angle, new crops, blurred padding, face privacy, logo colour
+    {
+        const std::string scene = fixture("scene.jpg");  // 400x300: sky over grass
+        auto P = [&](const char *text) { return R(scene, text); };
+        auto plain = P("w_200");  // 200x150
+        test::check(dims(plain) == std::make_pair(200, 150), "base for the effect tests");
+        auto sky = px(plain, 100, 30);
+
+        auto sep = P("w_200,e_sepia");
+        auto sp = px(sep, 100, 30);
+        test::check(sp[0] > sp[1] && sp[1] > sp[2] && sky[2] > sky[0], "e_sepia: blue sky turns brown (r > g > b)");
+        auto neg = px(P("w_200,e_negate"), 100, 30);
+        test::check(std::abs(neg[0] + sky[0] - 255) < 4 && std::abs(neg[2] + sky[2] - 255) < 4, "e_negate inverts");
+        double m0 = meanOf(plain, 0, 0, 200, 150);
+        test::check(meanOf(P("w_200,e_brightness:40"), 0, 0, 200, 150) > m0 + 15, "e_brightness:40 brighter");
+        test::check(meanOf(P("w_200,e_brightness:-40"), 0, 0, 200, 150) < m0 - 15, "e_brightness:-40 darker");
+        double sd0 = sdOf(plain, 0, 0, 200, 150);
+        test::check(sdOf(P("w_200,e_contrast:60"), 0, 0, 200, 150) > sd0 + 5, "e_contrast:60 more contrast");
+        test::check(sdOf(P("w_200,e_contrast:-60"), 0, 0, 200, 150) < sd0 - 5, "e_contrast:-60 less contrast");
+        auto grey = px(P("w_200,e_saturation:-100"), 100, 30);
+        test::check(std::abs(grey[0] - grey[2]) < 6 && std::abs(grey[0] - grey[1]) < 6, "e_saturation:-100 grey");
+        auto hue = px(P("w_200,e_hue:180"), 100, 30);
+        test::check(hue[0] > hue[2] + 20, "e_hue:180 turns the blue sky warm");
+        test::check(meanOf(P("w_200,e_gamma:50"), 0, 0, 200, 150) > m0 + 8 && meanOf(P("w_200,e_gamma:-50"), 0, 0, 200, 150) < m0 - 8,
+                    "e_gamma:50 brighter, e_gamma:-50 darker");
+        auto tint = px(P("w_200,e_tint:100:red"), 100, 120);
+        test::check(tint[0] > tint[1] + 30 && tint[0] > tint[2] + 30, "e_tint:100:red makes the grass red");
+        double flat = sdOf(P("w_200,e_contrast:-80"), 0, 0, 200, 150);
+        test::check(sdOf(P("w_200,e_contrast:-80,e_auto_contrast"), 0, 0, 200, 150) > flat * 2, "e_auto_contrast stretches the tones");
+        auto vig = P("w_200,e_vignette:90");
+        test::check(meanOf(vig, 0, 0, 15, 15) < meanOf(plain, 0, 0, 15, 15) - 20 &&
+                        std::abs(meanOf(vig, 90, 65, 20, 20) - meanOf(plain, 90, 65, 20, 20)) < 10,
+                    "e_vignette: dark corners, centre about the same");
+        auto pix = P("w_200,e_pixelate:10");
+        test::check(sdOf(pix, 20, 100, 10, 10) < 0.5 && sdOf(pix, 140, 10, 10, 10) < 0.5, "e_pixelate:10 makes flat 10 px blocks");
+        test::check(dims(P("w_200,e_median:5")) == std::make_pair(200, 150), "e_median:5 keeps the size");
+        {
+            double before = detailOf(R(fixture("face.jpg"), "f_png"), 300, 60, 160, 180);
+            double after = detailOf(R(fixture("face.jpg"), "e_sharpen:1000"), 300, 60, 160, 180);
+            test::check(after > before * 1.03, "e_sharpen adds detail (" + std::to_string(before) + " -> " + std::to_string(after) + ")");
+        }
+        test::check(detailOf(P("w_200,e_blur:300"), 0, 0, 199, 150) < detailOf(plain, 0, 0, 199, 150), "e_blur still works");
+
+        // e_trim: a photo with a white frame comes back without it
+        auto framed = vipspp::Image::load(fixture("photo.jpg")).extend(20, 20, 20, 20, {255, 255, 255, 255}).png().toBuffer();
+        auto trimmed = R(framed, "e_trim");
+        test::check(std::abs(dims(trimmed).first - 64) <= 2 && std::abs(dims(trimmed).second - 48) <= 2,
+                    "e_trim cuts the white frame (" + std::to_string(dims(trimmed).first) + "x" + std::to_string(dims(trimmed).second) + ")");
+
+        // a_: any angle, corners transparent (PNG) or b_ (JPEG); 90 exact
+        auto rot = R(scene, "w_100,h_100,c_fill,a_45");
+        test::check(std::abs(dims(rot).first - 141) <= 2 && std::abs(dims(rot).second - 141) <= 2, "a_45: 100x100 -> ~141x141");
+        test::check(px(rot, 2, 2).size() == 4 && px(rot, 2, 2)[3] < 10 && px(rot, 70, 70)[3] > 250, "a_45 PNG: transparent corners");
+        auto rotRed = R(scene, "w_100,h_100,c_fill,a_45,b_red", vipspp::Format::Jpeg);
+        test::check(px(rotRed, 3, 3)[0] > 200 && px(rotRed, 3, 3)[1] < 60, "a_45 + b_red: red corners in JPEG");
+        test::check(dims(R(fixture("photo.jpg"), "a_90")) == std::make_pair(48, 64), "a_90 exact (64x48 -> 48x64)");
+        test::check(dims(R(fixture("photo.jpg"), "a_-90")) == std::make_pair(48, 64), "a_-90 = a_270");
+        bool tooBig = false;
+        try {
+            render(scene, T("w_2400,h_2400,c_fill,a_45"), vipspp::Format::Png, 2500);
+        } catch (const RenderLimitError &) {
+            tooBig = true;
+        }
+        test::check(tooBig, "a_45 that would exceed the size limit -> RenderLimitError");
+
+        // c_limit / c_mfit / c_lfill
+        const std::string small = fixture("photo.jpg");  // 64x48
+        test::check(dims(R(small, "w_200,c_limit")) == std::make_pair(64, 48), "c_limit never enlarges");
+        test::check(dims(R(scene, "w_200,c_limit")) == std::make_pair(200, 150), "c_limit shrinks");
+        test::check(dims(R(small, "w_200,c_mfit")) == std::make_pair(200, 150), "c_mfit enlarges a small image");
+        test::check(dims(R(scene, "w_200,c_mfit")) == std::make_pair(400, 300), "c_mfit never shrinks");
+        test::check(dims(R(scene, "w_200,h_200,c_lfill")) == std::make_pair(200, 200), "c_lfill fills like c_fill");
+        auto lf = dims(R(small, "w_200,h_200,c_lfill"));
+        test::check(lf.first <= 64 && lf.second <= 48, "c_lfill never enlarges");
+
+        // b_blurred: padding is a blurred copy of the picture, not a flat colour
+        auto padW = R(scene, "w_300,h_300,c_pad");
+        auto padB = R(scene, "w_300,h_300,c_pad,b_blurred");
+        test::check(dims(padB) == std::make_pair(300, 300), "c_pad,b_blurred size");
+        test::check(sdOf(padW, 0, 0, 300, 30) < 1 && sdOf(padB, 0, 0, 300, 30) > 2 && meanOf(padB, 0, 0, 300, 30) < 240,
+                    "b_blurred: the padding has picture colours, white padding is flat");
+        test::check(std::abs(meanOf(padB, 100, 120, 100, 60) - meanOf(padW, 100, 120, 100, 60)) < 4, "b_blurred: the picture itself is sharp and the same");
+
+        // face privacy
+        const std::string faceImg = fixture("face.jpg");  // 500x300, face around x=380, y=150
+        auto &fd = FaceDetector::instance();
+        if (fd.available()) {
+            auto orig = R(faceImg, "f_png");
+            RenderStats fs;
+            auto pf = render(faceImg, T("e_pixelate_faces:16"), vipspp::Format::Png, 2500, &fs);
+            test::check(fs.faceDetection && fs.facesFound == 1, "e_pixelate_faces ran the detector and found the face");
+            double fp = flatShare(pf, 320, 80, 120, 140), fo = flatShare(orig, 320, 80, 120, 140);
+            test::check(fp > 0.85 && fp > fo + 0.2,
+                        "e_pixelate_faces: the face becomes flat blocks (" + std::to_string(fo) + " -> " + std::to_string(fp) + ")");
+            test::check(std::abs(meanOf(pf, 0, 0, 150, 300) - meanOf(orig, 0, 0, 150, 300)) < 1, "e_pixelate_faces: the rest is unchanged");
+            auto bf = R(faceImg, "e_blur_faces");
+            double eb = sdOf(bf, 300, 85, 160, 30), eo = sdOf(orig, 300, 85, 160, 30);  // the eyebrows: dark on skin
+            test::check(eb < eo * 0.8, "e_blur_faces blurs the face (" + std::to_string(eo) + " -> " + std::to_string(eb) + ")");
+            test::check(std::abs(meanOf(bf, 0, 0, 150, 300) - meanOf(orig, 0, 0, 150, 300)) < 1, "e_blur_faces: the rest is unchanged");
+            auto smallFace = R(faceImg, "w_250,e_pixelate_faces");
+            test::check(dims(smallFace) == std::make_pair(250, 150), "faces found after resize too");
+            RenderStats none;
+            render(scene, T("e_pixelate_faces"), vipspp::Format::Png, 2500, &none);
+            test::check(none.faceDetection && none.facesFound == 0, "no face: picture unchanged, stats say 0");
+        } else {
+            bool refused = false;
+            try {
+                R(faceImg, "e_pixelate_faces");
+            } catch (const FaceDetectionUnavailable &) {
+                refused = true;
+            }
+            test::check(refused, "without a detector e_pixelate_faces is refused, never delivered unblurred");
+        }
+
+        // logo colour: every visible pixel becomes the colour, transparency kept
+        LayerImages li{{"logo", fixture("logo.png")}};  // 80x40, red box (10..69, 10..29), rest transparent
+        auto LL = [&](const char *text) { return render(scene, T(text), vipspp::Format::Png, 2500, nullptr, &li); };
+        auto base = render(scene, Transform{}, vipspp::Format::Png, 2500);
+        auto black = LL("l_logo,co_black,g_south_east");
+        auto bp = px(black, 360, 280);
+        test::check(bp[0] < 15 && bp[1] < 15 && bp[2] < 15, "co_black: the red logo is drawn black");
+        auto white = px(LL("l_logo,co_white,g_south_east"), 360, 280);
+        test::check(white[0] > 240 && white[1] > 240 && white[2] > 240, "co_white: drawn white");
+        auto orange = px(LL("l_logo,co_rgb:ff8800,g_south_east"), 360, 280);
+        test::check(orange[0] > 240 && std::abs(orange[1] - 136) < 12 && orange[2] < 15, "co_rgb:ff8800 exact colour");
+        auto a = px(black, 395, 295), b = px(base, 395, 295);
+        test::check(std::abs(a[0] - b[0]) < 6 && std::abs(a[1] - b[1]) < 6, "recoloured logo keeps its transparent margin");
+
+        // effects + layers + order: the logo is drawn after the effects (stays black on a sepia photo)
+        auto order = px(LL("e_sepia/l_logo,co_black,g_south_east"), 360, 280);
+        test::check(order[0] < 15, "layers are drawn after e_ (not tinted by e_sepia)");
     }
 
     // ---- placeholder

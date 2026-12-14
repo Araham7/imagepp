@@ -23,6 +23,9 @@ const char *cropName(Crop c) {
         case Crop::Thumb: return "thumb";
         case Crop::Pad: return "pad";
         case Crop::Cut: return "crop";
+        case Crop::Limit: return "limit";
+        case Crop::MinFit: return "mfit";
+        case Crop::LimitFill: return "lfill";
     }
     return "scale";
 }
@@ -117,7 +120,10 @@ void apply(Transform &t, const std::string &key, std::string_view value, int max
         else if (value == "thumb") t.crop = Crop::Thumb;
         else if (value == "pad") t.crop = Crop::Pad;
         else if (value == "crop") t.crop = Crop::Cut;
-        else throw TransformError("c_ must be scale, fill, fit, thumb, pad or crop");
+        else if (value == "limit") t.crop = Crop::Limit;
+        else if (value == "mfit") t.crop = Crop::MinFit;
+        else if (value == "lfill") t.crop = Crop::LimitFill;
+        else throw TransformError("c_ must be scale, fill, fit, thumb, pad, crop, limit, mfit or lfill");
         t.cropGiven = true;
     } else if (key == "g") {
         for (const auto &[n, g] : GRAVITIES)
@@ -152,19 +158,22 @@ void apply(Transform &t, const std::string &key, std::string_view value, int max
         if (col.rfind("solid_", 0) == 0) col.remove_prefix(6);  // Cloudinary's bo_4px_solid_red
         t.borderColor = canonicalColor(col, name);
     } else if (key == "b") {
-        t.background = canonicalColor(value, name);
+        if (value == "blurred" || value.rfind("blurred:", 0) == 0) {
+            t.blurredBackground = true;
+            t.blurredStrength = value.size() > 8 ? parseNumber(value.substr(8), "b_blurred", 4) : 400;
+            if (t.blurredStrength < 1 || t.blurredStrength > 2000) throw TransformError("b_blurred strength must be 1..2000");
+        } else {
+            t.background = canonicalColor(value, name);
+        }
+    } else if (key == "a") {
+        std::string_view num = value;
+        bool neg = !num.empty() && num[0] == '-';
+        if (neg) num.remove_prefix(1);
+        int a = parseNumber(num, name, 3);
+        if (a > 360) throw TransformError("a_ must be -360..360 (degrees, clockwise)");
+        t.angle = ((neg ? -a : a) % 360 + 360) % 360;
     } else if (key == "co") {
         t.color = canonicalColor(value, name);
-    } else if (key == "e") {
-        if (value == "grayscale" || value == "greyscale") {
-            t.effect = "grayscale";
-        } else if (value == "blur" || value.rfind("blur:", 0) == 0) {
-            t.effect = "blur";
-            t.effectStrength = value.size() > 5 ? parseNumber(value.substr(5), "e_blur", 4) : 100;
-            if (t.effectStrength < 1 || t.effectStrength > 2000) throw TransformError("e_blur strength must be 1..2000");
-        } else {
-            throw TransformError("e_ must be blur, blur:<n> or grayscale");
-        }
     } else if (key == "fl") {
         if (value != "no_watermark") throw TransformError("fl_ must be no_watermark here (fl_tiled belongs in a layer component)");
         t.noWatermark = true;
@@ -175,10 +184,78 @@ void apply(Transform &t, const std::string &key, std::string_view value, int max
         if (!routes::isImageId(id)) throw TransformError("d_ must be an image id");
         t.defaultImage = id;
     } else {
-        throw TransformError("unknown parameter '" + key + "_' (use w h c g f q r bo b co e d t dpr fl, or l_ for a layer)");
+        throw TransformError("unknown parameter '" + key + "_' (use w h c g f q r bo b co a e d t dpr fl, or l_ for a layer)");
     }
 }
 
+// ---------------------------------------------------------------- effects
+
+struct EffectSpec {
+    const char *name;
+    int min, max, def;  // def: used when the URL gives no number; REQUIRED: a number is required; NONE: takes none
+    bool negative;
+};
+constexpr int REQUIRED = -100000, NONE = -100001;
+const EffectSpec EFFECTS[] = {
+    {"blur", 1, 2000, 100, false},          {"grayscale", 0, 0, NONE, false},     {"sepia", 0, 0, NONE, false},
+    {"negate", 0, 0, NONE, false},          {"auto_contrast", 0, 0, NONE, false}, {"sharpen", 1, 2000, 100, false},
+    {"brightness", -100, 100, REQUIRED, true}, {"contrast", -100, 100, REQUIRED, true},
+    {"saturation", -100, 100, REQUIRED, true}, {"hue", 0, 360, REQUIRED, false}, {"gamma", -50, 150, REQUIRED, true},
+    {"tint", 0, 100, REQUIRED, false},      {"vignette", 1, 100, 50, false},      {"pixelate", 2, 200, 20, false},
+    {"median", 3, 15, 3, false},            {"trim", 0, 255, 10, false},          {"pixelate_faces", 2, 200, 20, false},
+    {"blur_faces", 1, 2000, 500, false},
+};
+
+const char *EFFECT_LIST =
+    "blur, grayscale, sepia, negate, auto_contrast, sharpen, brightness, contrast, saturation, hue, gamma, tint, vignette, "
+    "pixelate, median, trim, pixelate_faces or blur_faces";
+
+Effect parseEffect(std::string_view value) {
+    std::string_view nm = value, num;
+    auto colon = value.find(':');
+    if (colon != std::string_view::npos) nm = value.substr(0, colon), num = value.substr(colon + 1);
+    std::string n(nm);
+    if (n == "greyscale") n = "grayscale";
+    const EffectSpec *spec = nullptr;
+    for (const auto &e : EFFECTS)
+        if (n == e.name) spec = &e;
+    if (!spec) throw TransformError("unknown effect e_" + std::string(value) + " (use " + EFFECT_LIST + ")");
+    Effect e;
+    e.name = spec->name;
+    std::string label = "e_" + e.name;
+    if (spec->def == NONE) {
+        if (colon != std::string_view::npos) throw TransformError(label + " takes no value");
+        return e;
+    }
+    if (e.name == "tint") {
+        // e_tint:<amount>:<color>   (the colour may itself contain ':' as in rgb:ff0000)
+        auto c2 = num.find(':');
+        if (colon == std::string_view::npos || c2 == std::string_view::npos)
+            throw TransformError("e_tint needs an amount and a colour: e_tint:50:orange");
+        e.value = parseNumber(num.substr(0, c2), label, 3);
+        if (e.value > 100) throw TransformError("e_tint amount must be 0..100");
+        e.color = canonicalColor(num.substr(c2 + 1), label);
+        return e;
+    }
+    if (colon == std::string_view::npos) {
+        if (spec->def == REQUIRED)
+            throw TransformError(label + " needs a value: " + label + ":" + std::to_string(spec->max / 2));
+        e.value = spec->def;
+        return e;
+    }
+    bool neg = !num.empty() && num[0] == '-';
+    if (neg) {
+        if (!spec->negative) throw TransformError(label + " can't be negative");
+        num.remove_prefix(1);
+    }
+    int v = parseNumber(num, label, 4);
+    v = neg ? -v : v;
+    if (v < spec->min || v > spec->max)
+        throw TransformError(label + " must be " + std::to_string(spec->min) + ".." + std::to_string(spec->max));
+    if (e.name == "median" && v % 2 == 0) throw TransformError("e_median size must be odd (3, 5 ... 15)");
+    e.value = v;
+    return e;
+}
 
 // ---------------------------------------------------------------- layers
 
@@ -380,8 +457,8 @@ Layer parseLayer(std::string_view component, int maxDimension) {
         }
     }
     if (!haveL) throw TransformError("a layer needs l_");
-    if (l.kind == LayerKind::Image && (l.shadow || l.outlineWidth || !l.color.empty()))
-        throw TransformError("co_, e_shadow and bo_ work only on text layers");
+    if (l.kind == LayerKind::Image && (l.shadow || l.outlineWidth))
+        throw TransformError("e_shadow and bo_ work only on text layers");
     return l;
 }
 
@@ -405,8 +482,12 @@ std::string Layer::canonical() const {
     return out;
 }
 
-namespace {
-}  // namespace
+std::string Effect::canonical() const {
+    for (const auto &e : EFFECTS)
+        if (name == e.name && e.def == NONE) return "e_" + name;
+    if (name == "tint") return "e_tint:" + std::to_string(value) + ":" + color;
+    return "e_" + name + ":" + std::to_string(value);
+}
 
 std::string canonicalColor(std::string_view value, const std::string &param) {
     auto c = vipspp::parseColor(value);
@@ -453,14 +534,15 @@ Transform Transform::resolved(const ClientHints &hints, int maxDimension) const 
 std::string Transform::canonical() const {
     std::string out;
     auto add = [&](const std::string &part) { out += (out.empty() ? "" : ",") + part; };
+    if (angle) add("a_" + std::to_string(angle));
+    if (blurredBackground) add("b_blurred:" + std::to_string(blurredStrength));
     if (!background.empty()) add("b_" + background);
     if (borderWidth) add("bo_" + std::to_string(borderWidth) + "_" + borderColor);
     if (cropGiven) add(std::string("c_") + cropName(crop));
     if (!color.empty()) add("co_" + color);
     if (dprAuto) add("dpr_auto");
     else if (dpr100) add("dpr_" + dprText(dpr100));
-    if (effect == "blur") add("e_blur:" + std::to_string(effectStrength));
-    else if (!effect.empty()) add("e_" + effect);
+    for (const auto &e : effects) add(e.canonical());
     if (!format.empty()) add("f_" + format);
     if (gravity != Gravity::None) add(std::string("g_") + gravityName(gravity));
     if (height) add("h_" + std::to_string(height));
@@ -471,6 +553,12 @@ std::string Transform::canonical() const {
     if (noWatermark) add("fl_no_watermark");
     for (const auto &l : layers) out += "/" + l.canonical();
     return out;
+}
+
+bool Transform::hasFaceEffects() const {
+    for (const auto &e : effects)
+        if (e.isFace()) return true;
+    return false;
 }
 
 bool Transform::hasImageLayers() const {
@@ -509,6 +597,7 @@ Transform parseTransform(std::string_view text, int maxDimension, const NamedLoo
     // Layers (from t_ and the URL) are drawn in the order they appear.
     std::map<std::string, std::string> fromNamed;  // key -> value
     std::map<std::string, std::string_view> own;
+    std::vector<std::string> namedEffects, ownEffects;  // e_ values in order
     std::vector<Layer> layers;
     for (std::string_view comp : comps) {
         if (comp.empty()) throw TransformError("empty component (stray /)");
@@ -535,10 +624,15 @@ Transform parseTransform(std::string_view text, int maxDimension, const NamedLoo
                         if (np.empty()) continue;
                         std::string nk = keyOf(np);
                         if (nk == "t") throw TransformError("named transformations can't contain t_");
-                        fromNamed[nk] = std::string(np.substr(nk.size() + 1));
+                        if (nk == "e") namedEffects.emplace_back(np.substr(2));
+                        else fromNamed[nk] = std::string(np.substr(nk.size() + 1));
                     }
                 }
                 own["t"] = value;
+                continue;
+            }
+            if (key == "e") {
+                ownEffects.emplace_back(value);
                 continue;
             }
             if (!own.emplace(key, value).second) throw TransformError(key + "_ given twice");
@@ -552,11 +646,21 @@ Transform parseTransform(std::string_view text, int maxDimension, const NamedLoo
     for (const auto &[k, v] : own)
         if (k != "t") apply(t, k, v, maxDimension);
     t.layers = std::move(layers);
+    for (const auto &v : ownEffects.empty() ? namedEffects : ownEffects) {
+        Effect e = parseEffect(v);
+        for (const auto &have : t.effects)
+            if (have.name == e.name) throw TransformError("e_" + e.name + " given twice");
+        t.effects.push_back(std::move(e));
+    }
+    if (t.effects.size() > static_cast<std::size_t>(MAX_EFFECTS))
+        throw TransformError("at most " + std::to_string(MAX_EFFECTS) + " effects (e_) per URL");
+    if (t.blurredBackground && t.crop != Crop::Pad) throw TransformError("b_blurred works with c_pad");
 
     if (t.cropGiven && !t.resizes()) throw TransformError("c_ needs w_ or h_");
     if (t.crop == Crop::Cut && (!t.width || !t.height) && !t.widthAuto) throw TransformError("c_crop needs w_ and h_");
-    if (t.gravity != Gravity::None && !(t.crop == Crop::Fill || t.crop == Crop::Thumb || t.crop == Crop::Cut))
-        throw TransformError("g_ works with c_fill, c_thumb or c_crop");
+    if (t.gravity != Gravity::None &&
+        !(t.crop == Crop::Fill || t.crop == Crop::Thumb || t.crop == Crop::Cut || t.crop == Crop::LimitFill))
+        throw TransformError("g_ works with c_fill, c_thumb, c_crop or c_lfill");
     return t;
 }
 

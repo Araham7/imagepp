@@ -60,12 +60,17 @@ http://localhost:4000/img/w_200,h_200,c_fill,f_auto/6MnvYGd8DY5TxWy_
 | `c_thumb` | like `c_fill`, but smart: the interesting area; with `g_face` it zooms in on the face |
 | `c_pad`   | fit inside, then pad to exactly `w` × `h` with `b_` (white by default) |
 | `c_crop`  | cut a `w` × `h` piece out of the original, no scaling |
+| `c_limit` | like `c_fit`, but only ever shrinks: a small image is left as it is |
+| `c_mfit`  | like `c_fit`, but only ever enlarges: a big image is left as it is |
+| `c_lfill` | like `c_fill`, but never enlarges (gravity works as with `c_fill`) |
 | `g_face` · `g_faces` | crop around the biggest face / all faces (OpenCV; attention crop without it) |
-| `g_auto` · `g_center` · `g_north` … `g_south_west` | smart / centre / edge or corner gravity for `c_fill`, `c_thumb`, `c_crop` |
+| `g_auto` · `g_center` · `g_north` … `g_south_west` | smart / centre / edge or corner gravity for `c_fill`, `c_thumb`, `c_crop`, `c_lfill` |
 | `r_<n>` / `r_max` | rounded corners / circle (transparent corners; JPEG fills them with `b_`) |
 | `bo_<n>_<color>` | border, follows `r_`: `bo_4_ff8800`, `bo_4px_solid_red` |
-| `b_<color>` | background for `c_pad` and for transparency in JPEG: `b_ffffff`, `b_rgb:f0f0f0`, `b_transparent` |
-| `e_blur[:<n>]` · `e_grayscale` | blur (1–2000, default 100) · greyscale (one `e_` per URL) |
+| `b_<color>` | background for `c_pad`, for `a_` corners and for transparency in JPEG: `b_ffffff`, `b_rgb:f0f0f0`, `b_transparent` |
+| `b_blurred[:<n>]` | with `c_pad`: pad with a blurred, enlarged copy of the picture instead of a colour (blur 1–2000, default 400) |
+| `a_<deg>` | rotate −360…360, clockwise. 90 / 180 / 270 are exact; other angles fill the corners with `b_` (transparent in PNG / WebP / AVIF without `b_`) |
+| `e_…` | effects, see [Effects](#effects) |
 | `f_jpg` `f_png` `f_webp` `f_avif` | output format (default: the original's) |
 | `f_auto`  | AVIF or WebP when the browser says it accepts them, otherwise the original format |
 | `q_<n>` / `q_auto` | quality 1–100; `q_auto` = the format's default |
@@ -91,6 +96,42 @@ Behaviour:
   A result larger than `MAX_TRANSFORM_DIMENSION` on any side (e.g. `w_2500` on a very tall image) → **400**.
 - At most `TRANSFORM_CONCURRENCY` transforms run at once. A request waits up to
   `TRANSFORM_QUEUE_TIMEOUT` ms for a free slot, then gets **503** with `Retry-After: 1`.
+
+## Effects
+
+`e_` parameters change the look. Up to **5 per URL**, each at most once, applied **in the order they
+appear** (they may share a component or be spread over several: `/img/w_800,e_sepia,e_vignette/<id>`
+and `/img/w_800/e_sepia/e_vignette/<id>` are the same). `e_` in a named transformation are replaced
+when the URL has its own.
+
+| Effect | Example | Meaning |
+|--------|---------|---------|
+| `e_blur[:1..2000]` | `/img/w_800,e_blur:300/<id>` | blur (default 100) |
+| `e_grayscale` | `/img/w_800,e_grayscale/<id>` | black and white |
+| `e_sepia` | `/img/w_800,e_sepia/<id>` | old-photo brown |
+| `e_negate` | `/img/w_800,e_negate/<id>` | photo negative |
+| `e_sharpen[:1..2000]` | `/img/w_800,e_sharpen:200/<id>` | sharper edges (default 100) |
+| `e_brightness:<-100..100>` | `/img/w_800,e_brightness:30/<id>` | brighter / darker |
+| `e_contrast:<-100..100>` | `/img/w_800,e_contrast:40/<id>` | more / less contrast |
+| `e_saturation:<-100..100>` | `/img/w_800,e_saturation:-60/<id>` | more / less colour (−100 = grey) |
+| `e_hue:<0..360>` | `/img/w_800,e_hue:120/<id>` | turn the colour wheel |
+| `e_gamma:<-50..150>` | `/img/w_800,e_gamma:50/<id>` | 0 = unchanged; 50 lightens the shadows (×2), −50 darkens (×0.5) |
+| `e_tint:<0..100>:<color>` | `/img/w_800,e_tint:40:orange/<id>` | tint towards a colour, shading kept |
+| `e_auto_contrast` | `/img/w_800,e_auto_contrast/<id>` | stretch the tones to the full range (dull / hazy photos) |
+| `e_vignette[:1..100]` | `/img/w_800,e_vignette:60/<id>` | darker corners (default 50) |
+| `e_pixelate[:2..200]` | `/img/w_800,e_pixelate:12/<id>` | blocks of n px (default 20) |
+| `e_median[:3..15]` | `/img/w_800,e_median:5/<id>` | noise removal, odd sizes (default 3) |
+| `e_trim[:0..255]` | `/img/e_trim/<id>` | cut away a plain border (threshold, default 10); the result is smaller |
+| `e_pixelate_faces[:2..200]` | `/img/w_800,e_pixelate_faces/<id>` | pixelate every face (default 20 px blocks) |
+| `e_blur_faces[:1..2000]` | `/img/w_800,e_blur_faces/<id>` | blur every face (default 500) |
+
+Face effects use the face detector (OpenCV, like `g_face`) on the resized picture. They **fail
+closed**: a server without face detection answers **501** instead of delivering the faces visible. A
+picture without a (detectable) face comes back unchanged — check important privacy cases yourself,
+detection isn't perfect (profiles, small or covered faces).
+
+Order of operations: crop / resize (`c_`, `g_`, faces) → `a_` → effects in URL order → layers →
+`r_` → `bo_` → `b_` (JPEG) → encode.
 
 ## Avatars
 
@@ -146,7 +187,8 @@ A layer is a component of its own, separated by `/`. Everything in a component t
 | `a_` | angle −360…360, clockwise |
 | `fl_tiled` | repeat over the whole picture |
 | `e_multiply` `e_screen` | blend mode |
-| `co_` `e_shadow` `bo_<n>_<color>` | text only: colour, drop shadow, outline |
+| `co_<color>` | text: the letter colour. Image: **recolour the logo** — every visible pixel becomes the colour, transparency kept (`/img/w_800/l_logo,co_white,g_south_east/<id>` makes a dark logo white for dark photos). Meant for one-colour logos; use `o_` for see-through |
+| `e_shadow` `bo_<n>_<color>` | text only: drop shadow, outline |
 
 At most 5 layers; they are drawn on the resized picture after `e_` and before `r_` / `bo_`, and
 work in named transformations (`t_`), presets and eager renders too. In a URL the text is decoded
@@ -554,7 +596,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 7. **SDKs** ✅ [imagepp-sdk](https://github.com/Araham7/imagepp-sdk): `@imagepp/js`, `node`, `react`, `cli`, C++ client (upload widget: 7b)
 8. S3 / MinIO storage, own-DB driver, CDN + invalidation, Docker, backups
 9. Dashboard (media library, trash, versions, keys, usage reports)
-10. Add-ons: **watermarks + image / text overlays** ✅; filters, background removal, webhooks, moderation, auto-tagging, OCR
+10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a); animated GIF / PDF pages, webhooks, moderation, background removal, auto-tagging, OCR
 11. Video + audio: streaming/resumable uploads, ffmpeg transcoding, thumbnails, HLS
 
 ## Contributing

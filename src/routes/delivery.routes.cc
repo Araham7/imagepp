@@ -103,6 +103,8 @@ std::string renderHttp(const std::string &original, const image::Transform &t, v
         return image::render(original, t, format, maxDim, nullptr, layers);
     } catch (const image::RenderLimitError &e) {
         throw express::HttpError(400, e.what());
+    } catch (const image::FaceDetectionUnavailable &e) {
+        throw express::HttpError(501, e.what());
     } catch (const vipspp::Error &e) {
         throw express::HttpError(422, std::string("Cannot transform this image: ") + e.what());
     }

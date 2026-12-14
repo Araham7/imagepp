@@ -16,14 +16,29 @@
      c_thumb  like fill but smart: the interesting area (with g_face: zoomed in on the face)
      c_pad    fit inside, then pad to exactly w x h with b_ (white by default)
      c_crop   cut a w x h piece out of the original, no scaling
-   Gravity (with c_fill / c_thumb / c_crop)
+     c_limit  like c_fit, but only ever shrinks (a small image is left as it is)
+     c_mfit   like c_fit, but only ever enlarges (a big image is left as it is)
+     c_lfill  like c_fill, but never enlarges
+   Gravity (with c_fill / c_thumb / c_crop / c_lfill)
      g_center g_auto g_face g_faces g_north g_north_east g_east g_south_east g_south g_south_west g_west g_north_west
    Look
      r_<n> / r_max   rounded corners / circle (transparent corners; JPEG fills them with b_)
      bo_<n>_<color>  border n pixels wide: bo_4_ff8800, bo_2_white (follows r_)
-     b_<color>       background for c_pad and transparent areas in JPEG: b_ffffff, b_rgb:f0f0f0, b_transparent
+     b_<color>       background for c_pad, a_ corners and transparent areas in JPEG: b_ffffff, b_rgb:f0f0f0, b_transparent
+     b_blurred[:<n>] with c_pad: pad with a blurred, enlarged copy of the picture (n = blur 1..2000, default 400)
+     a_<degrees>     rotate the picture, -360..360, clockwise; 90/180/270 are exact, other angles fill the
+                     corners with b_ (transparent in PNG / WebP / AVIF without b_)
      co_<color>      letter colour of initials avatars (/img/initials:<name>)
-     e_blur[:<n>]    blur, n = 1..2000 (default 100);   e_grayscale
+   Effects (e_): at most 5 per URL, each at most once, applied in the order they appear (several e_ may
+   be in one component or spread over several components; e_ from a t_ are replaced by the URL's own)
+     e_blur[:1..2000]        blur (default 100)        e_grayscale        e_sepia        e_negate
+     e_sharpen[:1..2000]     sharpen (default 100)     e_auto_contrast    stretch the tones
+     e_brightness:<-100..100>  e_contrast:<-100..100>  e_saturation:<-100..100>
+     e_hue:<0..360>          turn the colour wheel     e_gamma:<-50..150> 0 = unchanged, 50 = x2, -50 = x0.5
+     e_tint:<0..100>:<color> towards a colour          e_vignette[:1..100]  darker corners (default 50)
+     e_pixelate[:2..200]     blocks of n px (default 20)  e_median[:3..15 odd]  noise removal (default 3)
+     e_trim[:0..255]         cut away a plain border (threshold, default 10)
+     e_pixelate_faces[:2..200]  e_blur_faces[:1..2000]  hide faces (needs face detection: 501 without it)
    Output
      f_jpg | f_png | f_webp | f_avif | f_auto (best the browser accepts)
      q_<n> quality 1..100, or q_auto
@@ -44,8 +59,12 @@
      x_ / y_       offset from that edge: pixels (x_20, x_-20) or a fraction of the image (x_0.03)
      o_<0..100>    opacity                w_<px> or w_<0.001..1.0> (fraction of the image width)
      a_<-360..360> angle (clockwise)      fl_tiled  repeat over the whole image
-     e_multiply | e_screen   blend mode;  text only: co_<color>, e_shadow, bo_<n>_<color> (outline)
-   At most 5 layers. Layers are drawn on the resized picture, after e_, before r_ and bo_.
+     e_multiply | e_screen   blend mode;  text only: e_shadow, bo_<n>_<color> (outline)
+     co_<color>    text: the letter colour. Image: recolour the logo - every visible pixel becomes the
+                   colour, transparency is kept (for one-colour logos; use o_ for see-through)
+   At most 5 layers.
+
+   Order: crop/resize (g_, faces) -> a_ -> e_ (in URL order) -> layers -> r_ -> bo_ -> b_ / encode.
 
    Colours: 3/4/6/8 hex digits, "rgb:" prefix allowed, or white black transparent red green blue
    yellow orange purple pink gray. Anything else, a repeated parameter or a value out of range is a
@@ -65,7 +84,7 @@ class TransformError : public std::invalid_argument {
     using std::invalid_argument::invalid_argument;
 };
 
-enum class Crop { Scale, Fill, Fit, Thumb, Pad, Cut };
+enum class Crop { Scale, Fill, Fit, Thumb, Pad, Cut, Limit, MinFit, LimitFill };
 
 enum class Gravity {
     None, Center, Auto, Face, Faces,
@@ -99,10 +118,21 @@ struct Layer {
     bool shadow = false;          // text
     int outlineWidth = 0;         // text
     std::string outlineColor;     // canonical hex
-    std::string color;            // text colour, canonical hex ("" = white)
+    std::string color;            // text colour / image recolour, canonical hex ("" = none)
 
     std::string canonical() const;  // "l_logo,g_south_east,o_60,w_0.2"
 };
+
+// one e_ effect
+struct Effect {
+    std::string name;    // "blur", "sepia", "tint", "pixelate_faces" ...
+    int value = 0;       // its number (the default when the URL gave none); unused for e_sepia etc.
+    std::string color;   // e_tint, canonical hex
+    std::string canonical() const;  // "e_blur:100", "e_sepia", "e_tint:50:ff0000ff"
+    bool isFace() const { return name == "pixelate_faces" || name == "blur_faces"; }
+};
+
+inline constexpr int MAX_EFFECTS = 5;
 
 struct Transform {
     int width = 0;   // 0 = not given
@@ -119,8 +149,10 @@ struct Transform {
     std::string borderColor;      // canonical hex rrggbbaa
     std::string background;       // canonical hex, "" = none
     std::string color;            // co_, canonical hex
-    std::string effect;           // "" | "blur" | "grayscale"
-    int effectStrength = 0;       // e_blur:<n>
+    std::vector<Effect> effects;  // e_, in order
+    int angle = 0;                // a_, 0..359 clockwise
+    bool blurredBackground = false;  // b_blurred (with c_pad)
+    int blurredStrength = 0;
     std::string defaultImage;     // d_<id>
     std::string format;  // "" = same as the original, "auto", "jpeg", "png", "webp", "avif"
     int quality = 0;     // 0 = auto
@@ -137,6 +169,7 @@ struct Transform {
     // layers follow as "/"-separated components: "w_200/l_logo,g_south_east"
     std::string canonical() const;
     bool hasImageLayers() const;
+    bool hasFaceEffects() const;
 };
 
 inline constexpr int MAX_LAYERS = 5;

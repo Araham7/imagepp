@@ -6,6 +6,24 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-15 — Stage 10a: effects
+
+### Added
+- **Effects** (`e_`): `sharpen`, `brightness`, `contrast`, `saturation`, `hue`, `gamma`, `negate`,
+  `sepia`, `tint:<amount>:<color>`, `auto_contrast`, `vignette`, `pixelate`, `median`, `trim`, next to
+  `blur` and `grayscale`. Up to 5 per URL, each once, applied in URL order (one component or several).
+  Defaults are written out in the cache key (`e_pixelate` = `e_pixelate:20`).
+- **Face privacy**: `e_pixelate_faces[:block]` and `e_blur_faces[:strength]` on the faces found in the
+  resized picture. Without a face detector → **501** (never delivered with the faces visible).
+- **Geometry**: `a_<degrees>` any angle (90 / 180 / 270 exact, corners `b_` or transparent),
+  `c_limit`, `c_mfit`, `c_lfill`, and `c_pad,b_blurred[:n]` (blurred padding).
+- **Logo colour**: `co_` on an image layer recolours it (every visible pixel, transparency kept).
+- Effects work in named transformations, presets and eager renders; a URL's own `e_` replace a `t_`'s.
+
+### Changed
+- Requires vipspp 0.3.2 (masked pixelate / blur read freed memory when the mask was gone; found here).
+- `e_` may appear more than once per URL (different effects); before, one `e_` was allowed.
+
 ## [0.9.0] - 2026-12-13 — Stage 10 (part): watermarks and overlays
 
 ### Added

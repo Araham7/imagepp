@@ -2,7 +2,8 @@
 /* render: original bytes + Transform -> result bytes (Stage 6). Blocking CPU work: call it inside
    express::offload. Used by delivery, eager transforms and incoming (preset) transforms.
 
-   Order: crop/resize (with gravity, faces) -> effect -> layers -> rounding -> border -> encode.    */
+   Order: crop/resize (with gravity, faces) -> a_ angle -> effects (URL order) -> layers -> rounding ->
+   border -> encode.                                                                                 */
 
 #include <map>
 #include <stdexcept>
@@ -21,6 +22,15 @@ class RenderLimitError : public std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// e_pixelate_faces / e_blur_faces asked for, but this server has no face detector (HTTP 501).
+// Never deliver the picture with the faces visible instead.
+class FaceDetectionUnavailable : public std::runtime_error {
+  public:
+    FaceDetectionUnavailable()
+        : std::runtime_error("e_pixelate_faces / e_blur_faces need face detection, which this server doesn't have "
+                             "(build imagepp with OpenCV)") {}
+};
+
 struct RenderStats {
     bool faceDetection = false;  // a detector ran
     int facesFound = 0;
@@ -33,6 +43,9 @@ using LayerImages = std::map<std::string, std::string>;
 // Every l_<id> in t.layers must be in `layers` (RenderLimitError otherwise).
 std::string render(std::string_view original, const Transform &t, vipspp::Format format, int maxDimension,
                    RenderStats *stats = nullptr, const LayerImages *layers = nullptr);
+
+// e_ effects on `img` (as it is now), in order: used by render(); exposed for tests
+void applyEffects(vipspp::Image &img, const std::vector<Effect> &effects, RenderStats *stats = nullptr);
 
 // draw t.layers on `img` (as it is now): used by render(); exposed for tests
 void drawLayers(vipspp::Image &img, const std::vector<Layer> &layers, const LayerImages *images);

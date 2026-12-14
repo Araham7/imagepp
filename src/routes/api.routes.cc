@@ -382,6 +382,8 @@ express::Router api(const Services &services) {
                     throw express::HttpError(400, std::string("Preset transformation: ") + e.what());
                 } catch (const image::RenderLimitError &e) {
                     throw express::HttpError(400, e.what());
+                } catch (const image::FaceDetectionUnavailable &e) {
+                    throw express::HttpError(501, e.what());
                 } catch (const vipspp::Error &e) {
                     throw express::HttpError(422, std::string("Cannot transform this image: ") + e.what());
                 }

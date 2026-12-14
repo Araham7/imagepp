@@ -136,6 +136,15 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -F file=@tests/fixtures/photo.jpg -F preset=signup -F folder=x localhost:4000/api/v1/upload)" = 400
           curl -fs -o /tmp/face.png "localhost:4000/img/w_64,h_64,c_thumb,g_face,r_max,bo_2_ff8800,f_png/$T"
           curl -fs -o /tmp/initials.png localhost:4000/img/w_64,r_max/initials:Ada_Lovelace
+          # Stage 10a: effects, any angle, new crops, blurred padding, face privacy
+          curl -fs -o /tmp/fx.png "localhost:4000/img/w_64,e_sepia,e_vignette/e_brightness:-20,f_png/$T"
+          vipsheader /tmp/fx.png | grep -q "64x"
+          curl -fs -o /tmp/rot.png "localhost:4000/img/w_40,h_40,c_fill,a_45,f_png/$T"
+          vipsheader /tmp/rot.png | grep -qE "5[67]x5[67]"
+          curl -fs -o /tmp/pad.jpg "localhost:4000/img/w_80,h_80,c_pad,b_blurred/$T"
+          curl -fs -o /tmp/faces.png "localhost:4000/img/w_120,e_pixelate_faces,f_png/$T"
+          test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:4000/img/e_sepia,e_sepia/$T")" = 400
+          test "$(curl -s -o /dev/null -w '%{http_code}' "localhost:4000/img/w_10,b_blurred/$T")" = 400
           curl -fs -o /dev/null "localhost:4000/img/w_20,d_$T/does-not-exist"
           FETCHED=$(curl -s -H "$H" -F url=http://localhost:4000/img/$T -F folder=fetched localhost:4000/api/v1/upload)
           echo "$FETCHED"
