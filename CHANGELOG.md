@@ -6,6 +6,34 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-15 — Stage 10c: webhooks and moderation
+
+### Added
+- **Webhooks**: `/api/v1/webhooks` (admin) creates, lists, changes, deletes endpoints with an event
+  filter, `enabled` and a description; each has its own secret (derived from `MASTER_SECRET`, shown once,
+  `POST …/rotate`), and `POST …/test` sends a `webhook.ping`. Events: `image.uploaded`,
+  `image.updated` (metadata, tags, folder, access, rename with `previousId`, one per image in bulk
+  edits), `image.deleted`, `image.restored`, `image.purged` (permanent delete, empty trash, trash
+  expiry), `image.version_created`, `moderation.pending` / `approved` / `rejected`.
+  - JSON `{id, type, created, data: {image}}` signed with `Imagepp-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "t.body")>`.
+  - Queued in SQLite and sent by a background thread: requests never wait, restarts lose nothing.
+    Retries after 1 min … 12 h, 8 attempts (`WEBHOOK_RETRY_DELAYS`, `WEBHOOK_MAX_ATTEMPTS`,
+    `WEBHOOK_TIMEOUT`), then `failed`; delivery log with every attempt and manual redeliver.
+  - SSRF-safe like upload-from-URL: private addresses refused (`WEBHOOK_ALLOW_PRIVATE`), pinned DNS,
+    no proxy, no redirects, 64 KB answer limit, `https://` only in production (`WEBHOOK_ALLOW_HTTP`).
+  - Every endpoint change is in the audit log; webhooks work with the audit log off too.
+- **Manual moderation**: `MODERATION=manual` (optionally only `MODERATION_FOLDERS`) or a preset's
+  `"moderation": "manual" | "none"`. Waiting (`pending`) and `rejected` images answer 404 on every
+  `/img` URL, from the cache too, and as overlays; a URL signed by an app with the new **`moderate`**
+  permission (or `admin`) shows them. `GET /api/v1/moderation`, `POST /api/v1/images/:id/approve`,
+  `…/reject` (with a reason; deletes the image's cached files), `POST /api/v1/moderation/bulk`,
+  `?moderation=` search filter, `moderation {status, by, at, reason}` in the image JSON. Decisions are
+  audit-logged and send webhooks. `MODERATION_REJECTED_TRASH_DAYS` moves rejected images to the trash.
+  Replacing an image in a moderated folder sends it back to `pending`.
+
+### Changed
+- Images from before 0.13.0 are `approved` (database columns added on start).
+
 ## [0.12.0] - 2026-12-15
 
 ### Added

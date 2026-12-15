@@ -11,7 +11,8 @@
      upload  POST /upload, POST /sign/upload
      read    list / info / versions / trash / cache stats, POST /sign/url
      write   replace, delete, restore, rename, versions, access, purge one image's cache
-     admin   everything, incl. apps, audit log, emptying the trash / whole cache
+     admin   everything, incl. apps, audit log, emptying the trash / whole cache, webhooks
+     moderate  list pending images, approve / reject, see them through signed URLs (Stage 10c)
 
    App secrets are derived from MASTER_SECRET (security/signing.hpp). Lookups of apps are cached
    for 30 s; revoke / rotate / update clear the cache at once (same process).                     */
@@ -31,11 +32,11 @@
 
 namespace imagepp::security {
 
-enum Permission : unsigned { Upload = 1, Read = 2, Write = 4, Admin = 8 };
+enum Permission : unsigned { Upload = 1, Read = 2, Write = 4, Admin = 8, Moderate = 16 };
 
 // "upload,read" -> Upload|Read; throws std::invalid_argument on an unknown name
 unsigned parsePermissions(const std::string &csv);
-std::string permissionsString(unsigned perms);  // canonical order: upload,read,write,admin
+std::string permissionsString(unsigned perms);  // canonical order: upload,read,write,admin,moderate
 std::vector<std::string> permissionsList(unsigned perms);
 
 struct Principal {

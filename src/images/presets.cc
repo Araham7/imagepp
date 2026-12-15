@@ -31,7 +31,7 @@ Preset Preset::fromJson(const std::string &name, const express::Json &j,
     if (!isPresetName(name)) throw std::invalid_argument("preset name: 1-64 lower-case letters, digits, '-' or '_'");
     if (!j.isObject()) throw std::invalid_argument("preset settings: a JSON object");
     static const char *const known[] = {"folder", "tags", "context", "access", "transformation", "eager",
-                                        "onDuplicate", "allowedFormats", "maxBytes", "unsigned", "name"};
+                                        "onDuplicate", "allowedFormats", "maxBytes", "unsigned", "name", "moderation"};
     for (const auto &k : j.getMemberNames()) {
         bool ok = false;
         for (const char *n : known) ok = ok || k == n;
@@ -66,6 +66,12 @@ Preset Preset::fromJson(const std::string &name, const express::Json &j,
         } else throw std::invalid_argument("eager: a list of transformations");
         if (p.eager.size() > 10) throw std::invalid_argument("eager: at most 10");
         for (const auto &t : p.eager) check(t);
+    }
+    if (j.isMember("moderation") && !j["moderation"].isNull()) {
+        std::string m = j["moderation"].isString() ? j["moderation"].asString() : "";
+        if (m == "auto") throw std::invalid_argument("moderation: \"auto\" comes with a later version; use manual or none");
+        if (m != "manual" && m != "none") throw std::invalid_argument("moderation: manual or none");
+        p.moderation = m;
     }
     if (j.isMember("onDuplicate")) {
         std::string d = j["onDuplicate"].isString() ? j["onDuplicate"].asString() : "";
@@ -111,6 +117,7 @@ express::Json Preset::toJson() const {
         j["eager"] = e;
     }
     if (!onDuplicate.empty()) j["onDuplicate"] = onDuplicate;
+    if (!moderation.empty()) j["moderation"] = moderation;
     if (!allowedFormats.empty()) {
         express::Json f(::Json::arrayValue);
         for (const auto &x : allowedFormats) f.append(x);

@@ -74,6 +74,23 @@ class SqliteMetadataStore : public MetadataStore {
     std::int64_t removeAllDerived() override;
     void healthCheck() const override;
 
+    bool setModeration(const std::string &id, const std::string &status, const std::string &by, std::int64_t at,
+                       const std::string &reason) override;
+    std::vector<ImageRecord> moderatedBefore(const std::string &status, std::int64_t before, int limit) const override;
+    void upsertWebhook(const WebhookRecord &w) override;
+    std::optional<WebhookRecord> findWebhook(const std::string &id) const override;
+    std::vector<WebhookRecord> listWebhooks() const override;
+    bool removeWebhook(const std::string &id) override;
+    void insertDeliveries(std::vector<WebhookDelivery> &deliveries) override;
+    std::vector<WebhookDelivery> dueDeliveries(std::int64_t now, int limit) const override;
+    void recordAttempt(const WebhookDelivery &updated, const WebhookAttempt &attempt) override;
+    std::optional<WebhookDelivery> findDelivery(std::int64_t id) const override;
+    std::vector<WebhookDelivery> listDeliveries(const std::string &webhookId, int limit, int offset) const override;
+    std::int64_t countDeliveries(const std::string &webhookId) const override;
+    std::vector<WebhookAttempt> listAttempts(std::int64_t deliveryId) const override;
+    bool resetDelivery(std::int64_t id, std::int64_t when) override;
+    std::int64_t pruneDeliveries(std::int64_t before) override;
+
   private:
     void exec(const char *sql) const;
     bool hasColumn(const char *table, const char *column) const;

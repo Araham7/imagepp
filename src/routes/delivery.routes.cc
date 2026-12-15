@@ -43,6 +43,7 @@
 #include "images/watermarks.hpp"
 #include "image/media.hpp"
 #include "routes/ids.hpp"
+#include "images/moderation.hpp"
 #include "routes/routes.hpp"
 #include "security/signing.hpp"
 
@@ -168,6 +169,14 @@ void checkPrivate(const metadata::ImageRecord &r, const Access &a) {
         throw express::HttpError(401, "Private image: open it through a signed URL (POST /api/v1/sign/url)");
 }
 
+// pending / rejected images (Stage 10c) do not exist for the public, cached copies included
+bool visible(const metadata::ImageRecord &r, const Access &a) {
+    return r.deliverable() || images::mayViewUnapproved(a.isSigned, a.perms);
+}
+void checkModeration(const metadata::ImageRecord &r, const Access &a) {
+    if (!visible(r, a)) throw express::HttpError(404, "Image not found");
+}
+
 void notModified(express::Res &res, const Caching &c) {
     cacheHeaders(res, c);
     res.sendStatus(304);
@@ -259,6 +268,7 @@ express::Task<> serveOriginal(std::shared_ptr<Ctx> ctx, express::Req req, expres
     });
     if (!found) throw express::HttpError(404, version ? "Image version not found" : "Image not found");
 
+    checkModeration(found->rec, access);
     checkPrivate(found->rec, access);
     if (ctx->watermarks && !ctx->watermarks->layersFor(found->rec).empty()) {
         // a watermarked image is never sent as it was uploaded
@@ -266,7 +276,7 @@ express::Task<> serveOriginal(std::shared_ptr<Ctx> ctx, express::Req req, expres
         co_return;
     }
     Caching caching{"\"" + versionTag(found->rec) + "\"", version.has_value(), ctx->maxAge,
-                    found->rec.access == "private", access.expires};
+                    found->rec.access == "private" || !found->rec.deliverable(), access.expires};
     if (req.header("if-none-match") == caching.etag) {
         notModified(res, caching);
         co_return;
@@ -305,10 +315,12 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
     auto store = ctx->store;
     auto cache = ctx->cache;
     auto rec = co_await express::offload([svc, id, version] { return svc->resolve(id, version); });
+    if (rec && !visible(*rec, access)) rec.reset();  // waiting for moderation: as if it were missing
     bool fallback = false;
     if (!rec && !t.defaultImage.empty()) {  // d_<id>: show the default image instead
         auto def = t.defaultImage;
         rec = co_await express::offload([svc, def] { return svc->resolve(def, std::nullopt); });
+        if (rec && !visible(*rec, access)) rec.reset();
         fallback = rec.has_value();
     }
     if (!rec) throw express::HttpError(404, version ? "Image version not found" : "Image not found");
@@ -334,6 +346,9 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
             // a missing logo of an automatic watermark must not turn into a clean picture
             throw express::HttpError(e.status == 401 ? 401 : (trusted.empty() ? 404 : 500), e.what());
         }
+        for (const auto &l : layerRecs)
+            if (!trusted.count(l.id) && !visible(l, access))
+                throw express::HttpError(404, "Overlay image '" + l.id + "' not found");
     }
 
     if (rec->format == "pdf" && !image::mediaOptions().allowPdf)
@@ -353,7 +368,7 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
     std::string fp = cache::TransformCache::versionedFingerprint(t.canonical() + images::layerTag(layerRecs), rec->version, format);
     // a stand-in (d_) may be replaced by the real image any moment: never "immutable"
     Caching caching{"\"" + versionTag(*rec) + "-" + fp.substr(0, 16) + "\"", version.has_value() && !fallback, ctx->maxAge,
-                    rec->access == "private", access.expires};
+                    rec->access == "private" || !rec->deliverable(), access.expires};
     std::string mime = vipspp::mimeType(*outFormat);
     if (req.header("if-none-match") == caching.etag) {
         notModified(res, caching);

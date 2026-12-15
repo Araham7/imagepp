@@ -53,6 +53,12 @@ struct ImageRecord {
     int pages = 1;                   // frames of an animated GIF / WebP, pages of a PDF
     std::int64_t durationMs = 0;     // animation: one loop, milliseconds (0 = still)
     int loop = 0;                    // animation: times it plays, 0 = forever
+    // Stage 10c: moderation. Images from before moderation existed count as approved.
+    std::string moderation = "approved";  // "approved" | "pending" | "rejected"
+    std::string moderatedBy;              // actor who approved / rejected ("" = nobody yet)
+    std::int64_t moderatedAt = 0;         // unix seconds of that decision
+    std::string moderationReason;         // why it was rejected (optional)
+    bool deliverable() const { return moderation.empty() || moderation == "approved"; }
     bool animated() const { return pages > 1 && (format == "gif" || format == "webp"); }
 
     bool trashed() const { return deletedAt != 0; }
@@ -65,6 +71,7 @@ struct SearchQuery {
     std::vector<std::string> allTags;   // has every one of these
     std::vector<std::string> anyTags;   // has at least one of these
     std::string format, access;
+    std::string moderation;             // "approved" | "pending" | "rejected" ("" = any)
     std::string contextKey, contextValue;  // context[key] == value (value "" = key exists)
     std::string text;                      // id or original file name contains
     std::string contentHash;
@@ -100,6 +107,41 @@ struct WatermarkRecord {
     std::string name;
     std::string settings;
     std::int64_t createdAt = 0, updatedAt = 0;
+};
+
+// a webhook endpoint (Stage 10c). Its secret is never stored: derived from MASTER_SECRET + id + salt.
+struct WebhookRecord {
+    std::string id;           // "wh_..."
+    std::string url;
+    std::string events;       // "*" or "image.uploaded,image.deleted,..."
+    bool enabled = true;
+    std::string description;
+    std::string salt;         // changed by rotate -> new secret
+    std::int64_t createdAt = 0, updatedAt = 0;
+};
+
+// one event to one endpoint (Stage 10c); retried until delivered or out of attempts
+struct WebhookDelivery {
+    std::int64_t id = 0;       // set by the store
+    std::string webhookId;
+    std::string eventId;       // "evt_..." (same for every endpoint that gets this event)
+    std::string type;          // "image.uploaded", ...
+    std::string payload;       // the JSON body (signed again on every attempt)
+    std::string status = "pending";  // "pending" | "delivered" | "failed"
+    int attempts = 0;
+    std::int64_t nextAttemptAt = 0;
+    int lastStatus = 0;        // HTTP status of the last attempt (0 = no answer)
+    std::string lastError;
+    std::int64_t lastDurationMs = 0;
+    std::int64_t createdAt = 0, deliveredAt = 0;
+};
+
+struct WebhookAttempt {
+    std::int64_t deliveryId = 0;
+    std::int64_t at = 0;
+    int status = 0;
+    std::string error;
+    std::int64_t durationMs = 0;
 };
 
 // an app that talks to imagepp (Stage 4). Its secret is never stored: it is derived from
@@ -220,6 +262,33 @@ class MetadataStore {
     virtual void upsertWatermark(const WatermarkRecord &w) = 0;
     virtual std::vector<WatermarkRecord> listWatermarks() const = 0;
     virtual bool removeWatermark(const std::string &name) = 0;
+
+    // ---- moderation (Stage 10c); false if the id does not exist
+    virtual bool setModeration(const std::string &id, const std::string &status, const std::string &by, std::int64_t at,
+                               const std::string &reason) = 0;
+    // rejected (status) images decided before `before`, oldest first
+    virtual std::vector<ImageRecord> moderatedBefore(const std::string &status, std::int64_t before, int limit) const = 0;
+
+    // ---- webhooks (Stage 10c)
+    virtual void upsertWebhook(const WebhookRecord &w) = 0;
+    virtual std::optional<WebhookRecord> findWebhook(const std::string &id) const = 0;
+    virtual std::vector<WebhookRecord> listWebhooks() const = 0;  // oldest first
+    virtual bool removeWebhook(const std::string &id) = 0;         // and its deliveries
+    // sets each delivery's id
+    virtual void insertDeliveries(std::vector<WebhookDelivery> &deliveries) = 0;
+    // pending deliveries whose time has come, oldest first
+    virtual std::vector<WebhookDelivery> dueDeliveries(std::int64_t now, int limit) const = 0;
+    // the attempt goes to the history; the delivery gets its new status / attempts / next time
+    virtual void recordAttempt(const WebhookDelivery &updated, const WebhookAttempt &attempt) = 0;
+    virtual std::optional<WebhookDelivery> findDelivery(std::int64_t id) const = 0;
+    // newest first; webhookId "" = every endpoint
+    virtual std::vector<WebhookDelivery> listDeliveries(const std::string &webhookId, int limit, int offset) const = 0;
+    virtual std::int64_t countDeliveries(const std::string &webhookId) const = 0;
+    virtual std::vector<WebhookAttempt> listAttempts(std::int64_t deliveryId) const = 0;  // oldest first
+    // back to pending, due at `when` (manual redeliver); false if unknown
+    virtual bool resetDelivery(std::int64_t id, std::int64_t when) = 0;
+    // delivered / failed deliveries created before `before` (with their attempts); returns rows removed
+    virtual std::int64_t pruneDeliveries(std::int64_t before) = 0;
 
     // ---- access (Stage 4): "public" | "private"
     virtual bool setAccess(const std::string &id, const std::string &access) = 0;

@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -82,6 +83,9 @@ class ImageService {
 
     void startJanitor(int intervalSeconds);  // background purgeExpiredTrash
 
+    // called on the deleting thread after an image is deleted for good (webhooks: image.purged)
+    void setOnPurged(std::function<void(const std::string &id)> fn) { onPurged_ = std::move(fn); }
+
   private:
     void deleteForGood(const metadata::ImageRecord &r);
     void pruneVersions(const std::string &id);
@@ -92,6 +96,7 @@ class ImageService {
     std::shared_ptr<cache::TransformCache> cache_;
     Options opt_;
     std::mutex writeMutex_;
+    std::function<void(const std::string &)> onPurged_;
 
     std::thread janitor_;
     std::mutex stopMutex_;

@@ -134,6 +134,9 @@ metadata::SearchQuery searchQuery(const express::Req &req) {
     q.format = req.query("format") == "jpg" ? "jpeg" : req.query("format");
     q.access = req.query("access");
     if (!q.access.empty() && q.access != "public" && q.access != "private") throw express::HttpError(400, "access: public or private");
+    q.moderation = req.query("moderation");
+    if (!q.moderation.empty() && !images::validStatus(q.moderation))
+        throw express::HttpError(400, "moderation: approved, pending or rejected");
     q.text = req.query("q");
     if (q.text.size() > 200) throw express::HttpError(400, "q: at most 200 characters");
     q.contentHash = req.query("hash");
@@ -183,8 +186,9 @@ std::string baseUrl(const express::Req &req) {
     return base;
 }
 
-express::Json imageJson(const metadata::ImageRecord &r, const express::Req &req) {
-    std::string base = baseUrl(req);
+express::Json imageJson(const metadata::ImageRecord &r, const express::Req &req) { return imageJsonAt(r, baseUrl(req)); }
+
+express::Json imageJsonAt(const metadata::ImageRecord &r, const std::string &base) {
     express::Json j = express::obj(
         "id", r.id, "url", base + "/img/" + r.id, "versionUrl", base + "/img/v" + std::to_string(r.version) + "/" + r.id,
         "version", r.version, "format", r.format, "mime", r.mime, "width", r.width, "height", r.height, "bytes",
@@ -205,14 +209,52 @@ express::Json imageJson(const metadata::ImageRecord &r, const express::Req &req)
         j["loop"] = r.loop;
     }
     if (r.trashed()) j["deletedAt"] = static_cast<int64_t>(r.deletedAt);
+    {
+        express::Json m = express::obj("status", r.moderation.empty() ? "approved" : r.moderation);
+        if (!r.moderatedBy.empty()) m["by"] = r.moderatedBy;
+        if (r.moderatedAt) m["at"] = static_cast<int64_t>(r.moderatedAt);
+        if (!r.moderationReason.empty()) m["reason"] = r.moderationReason;
+        j["moderation"] = m;
+    }
     return j;
 }
 
+std::string actorOf(const express::Req &req) {
+    const auto *p = middlewares::principal(req);
+    return p ? p->actor : "anonymous";
+}
+
+namespace {
+// audit action -> webhook event ("" = none). image.delete_permanent / trash.empty / the janitor send
+// image.purged through ImageService's onPurged hook; bulk edits and moderation emit per image themselves.
+const char *eventFor(const std::string &action) {
+    if (action == "image.upload") return "image.uploaded";
+    if (action == "image.update" || action == "image.access" || action == "image.rename") return "image.updated";
+    if (action == "image.trash") return "image.deleted";
+    if (action == "image.restore") return "image.restored";
+    if (action == "image.replace" || action == "version.restore") return "image.version_created";
+    return "";
+}
+}  // namespace
+
 void audit(const Services &s, const express::Req &req, const std::string &action, const std::string &target,
            const std::string &detail) {
-    if (!s.audit) return;
-    const auto *p = middlewares::principal(req);
-    s.audit->record(p ? p->actor : "anonymous", action, target, req.ip(), detail);
+    if (s.audit) s.audit->record(actorOf(req), action, target, req.ip(), detail);
+    if (!s.webhooks || target.empty()) return;
+    std::string type = eventFor(action);
+    if (type.empty()) return;
+    try {
+        auto rec = s.metadata->findAny(target);  // the image as it is now, not when the worker gets to it
+        if (!rec) return;
+        express::Json extra;
+        if (action == "image.rename") {
+            auto d = express::parseJson(detail);
+            if (d.isObject() && d["from"].isString()) extra = express::obj("previousId", d["from"].asString());
+        }
+        s.webhooks->emit(type, *rec, baseUrl(req), extra);
+    } catch (const std::exception &) {
+        // an event is never worth failing the request for
+    }
 }
 
 express::Router api(const Services &services) {
@@ -375,7 +417,8 @@ express::Router api(const Services &services) {
             std::vector<std::string> duplicates;
             bool reused = false;
         };
-        auto out = co_await express::offload([store, meta, rec, bytes, info = *info, incoming, onDuplicate, lookup, maxDim]() mutable {
+        const bool pending = S.moderation && S.moderation->needs(rec.folder, preset ? preset->moderation : "");
+        auto out = co_await express::offload([store, meta, rec, bytes, info = *info, incoming, onDuplicate, lookup, maxDim, pending]() mutable {
             images::NewVersion v{std::move(*bytes), info, rec.originalName};
             probe(v);
             if (!incoming.empty()) {
@@ -429,6 +472,7 @@ express::Router api(const Services &services) {
                 rec.durationMs = m.durationMs;
                 rec.loop = m.loop;
             }
+            if (pending) rec.moderation = "pending";
             // a random key, not the id: ids can be renamed, keys never move
             rec.storageKey = images::ImageService::newOriginalKey(v.info.ext);
             if (meta->findAny(rec.id)) throw express::HttpError(409, "An image with id '" + rec.id + "' already exists");
@@ -466,6 +510,7 @@ express::Router api(const Services &services) {
             j["eager"] = e;
         }
         audit(S, req, "image.upload", out.rec.id, "{\"how\":\"" + how + "\"}");
+        if (out.rec.moderation == "pending" && S.webhooks) S.webhooks->emit("moderation.pending", out.rec, baseUrl(req));
         res.status(201).json(j);
     });
 
@@ -541,12 +586,23 @@ express::Router api(const Services &services) {
         std::string id = checkedId(req);
         auto v = std::make_shared<images::NewVersion>(readUpload(req, maxDim));
         v->originalName = cleanName(express::file(req, "file")->originalname);
-        auto rec = co_await express::offload([svc, id, v] {
+        auto mod = S.moderation;
+        auto rec = co_await express::offload([svc, id, v, mod] {
             probe(*v);
             clean(*v);
-            return svc->replace(id, *v);
+            auto r = svc->replace(id, *v);
+            // new bytes in a moderated folder: someone has to look again
+            if (mod && mod->needs(r.folder, "") && r.moderation != "pending") {
+                mod->markPending(id);
+                r.moderation = "pending";
+                r.moderatedBy.clear();
+                r.moderationReason.clear();
+            }
+            return r;
         });
         audit(S, req, "image.replace", id, "{\"version\":" + std::to_string(rec.version) + "}");
+        if (rec.moderation == "pending" && S.webhooks && S.moderation && S.moderation->needs(rec.folder, ""))
+            S.webhooks->emit("moderation.pending", rec, baseUrl(req));
         res.json(imageJson(rec, req));
     });
 
@@ -643,6 +699,8 @@ express::Router api(const Services &services) {
 
     organizeRoutes(r, services);
     securityRoutes(r, services);
+    webhookRoutes(r, services);
+    moderationRoutes(r, services);
     return r;
 }
 

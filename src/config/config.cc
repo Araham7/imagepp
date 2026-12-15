@@ -61,6 +61,48 @@ const Config &load(const std::string &envFile) {
     c.pdfDensity = static_cast<int>(env::getInt("PDF_DENSITY", 150));
     c.maxPdfPixels = env::getInt("MAX_PDF_PIXELS", 40000000);
     c.renderTimeoutMs = static_cast<int>(env::getInt("RENDER_TIMEOUT", 30000));
+    c.webhooks = env::getBool("WEBHOOKS", true);
+    c.webhookAllowPrivate = env::getBool("WEBHOOK_ALLOW_PRIVATE", false);
+    c.webhookAllowHttp = env::getBool("WEBHOOK_ALLOW_HTTP", !c.isProduction());
+    c.webhookTimeoutMs = static_cast<int>(env::getInt("WEBHOOK_TIMEOUT", 10000));
+    c.webhookMaxAttempts = static_cast<int>(env::getInt("WEBHOOK_MAX_ATTEMPTS", 8));
+    c.webhookLogDays = static_cast<int>(env::getInt("WEBHOOK_LOG_DAYS", 30));
+    {
+        std::string delays = env::get("WEBHOOK_RETRY_DELAYS");
+        if (!delays.empty()) {
+            c.webhookRetryDelays.clear();
+            std::size_t start = 0;
+            while (start <= delays.size()) {
+                auto comma = delays.find(',', start);
+                std::string part = delays.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+                try {
+                    std::size_t used = 0;
+                    int v = std::stoi(part, &used);
+                    if (used != part.size() || v < 1 || v > 7 * 24 * 3600) throw std::invalid_argument(part);
+                    c.webhookRetryDelays.push_back(v);
+                } catch (const std::exception &) {
+                    throw std::runtime_error("WEBHOOK_RETRY_DELAYS must be seconds like 60,300,900 (each 1..604800)");
+                }
+                if (comma == std::string::npos) break;
+                start = comma + 1;
+            }
+        }
+    }
+    c.moderation = env::get("MODERATION", "off");
+    {
+        std::string folders = env::get("MODERATION_FOLDERS");
+        std::size_t start = 0;
+        while (start < folders.size()) {
+            auto comma = folders.find(',', start);
+            std::string f = folders.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+            while (!f.empty() && (f.front() == ' ' || f.front() == '/')) f.erase(f.begin());
+            while (!f.empty() && (f.back() == ' ' || f.back() == '/')) f.pop_back();
+            if (!f.empty()) c.moderationFolders.push_back(f);
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+    }
+    c.moderationRejectedTrashDays = static_cast<int>(env::getInt("MODERATION_REJECTED_TRASH_DAYS", 0));
     c.publicUrl = env::get("PUBLIC_URL");
     while (!c.publicUrl.empty() && c.publicUrl.back() == '/') c.publicUrl.pop_back();
 
@@ -71,6 +113,12 @@ const Config &load(const std::string &envFile) {
     if (c.pdfDensity < 36 || c.pdfDensity > 600) throw std::runtime_error("PDF_DENSITY must be 36..600");
     if (c.maxPdfPixels < 1000000) throw std::runtime_error("MAX_PDF_PIXELS must be at least 1000000");
     if (c.renderTimeoutMs < 0) throw std::runtime_error("RENDER_TIMEOUT must be >= 0 (milliseconds, 0 = none)");
+    if (c.webhookTimeoutMs < 500 || c.webhookTimeoutMs > 60000) throw std::runtime_error("WEBHOOK_TIMEOUT must be 500..60000 (ms)");
+    if (c.webhookMaxAttempts < 1 || c.webhookMaxAttempts > 20) throw std::runtime_error("WEBHOOK_MAX_ATTEMPTS must be 1..20");
+    if (c.webhookLogDays < 0) throw std::runtime_error("WEBHOOK_LOG_DAYS must be >= 0");
+    if (c.moderation != "off" && c.moderation != "manual")
+        throw std::runtime_error("MODERATION must be off or manual ('auto' comes with Stage 10d)");
+    if (c.moderationRejectedTrashDays < 0) throw std::runtime_error("MODERATION_REJECTED_TRASH_DAYS must be >= 0");
     if (c.storageDriver != "local")
         throw std::runtime_error("STORAGE_DRIVER '" + c.storageDriver + "' is not supported yet (only 'local')");
     if (c.metadataDriver != "sqlite")

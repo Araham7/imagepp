@@ -137,6 +137,12 @@ void organizeRoutes(express::Router &r, const Services &services) {
         express::Json m(::Json::arrayValue);
         for (const auto &id : missing) m.append(id);
         audit(S, req, "image.bulk_update", "", "{\"updated\":" + std::to_string(updated) + "}");
+        if (S.webhooks) {
+            std::set<std::string> gone(missing.begin(), missing.end());
+            for (const auto &id : ids)
+                if (!gone.count(id))
+                    if (auto rec = meta->find(id)) S.webhooks->emit("image.updated", *rec, baseUrl(req));
+        }
         res.json(express::obj("updated", static_cast<int64_t>(updated), "missing", m));
     });
 

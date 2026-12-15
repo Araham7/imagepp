@@ -420,8 +420,9 @@ Every `/api/v1` request needs a key. Two kinds:
 | **app** `appId:secret` | `Authorization: Bearer ak_…:<secret>` · `Basic base64(ak_…:<secret>)` · `X-API-Key: ak_…:<secret>` | only its permissions |
 
 App permissions: `upload` (upload, sign uploads) · `read` (list, info, versions, trash, cache stats,
-sign URLs) · `write` (replace, delete, restore, rename, versions, access) · `admin` (everything, plus
-apps, audit log, emptying the trash or the whole cache). Wrong key → **401**, missing permission → **403**.
+sign URLs) · `write` (replace, delete, restore, rename, versions, access) · `moderate` (approve /
+reject, the moderation queue, and signed URLs that show images still waiting) · `admin` (everything,
+plus apps, webhooks, audit log, emptying the trash or the whole cache). Wrong key → **401**, missing permission → **403**.
 
 App secrets are **never stored**: each one is derived from `MASTER_SECRET` + the app id + a random
 salt, so a copied database reveals no secret. Rotating an app gives it a new secret; revoking it stops
@@ -486,6 +487,109 @@ from which IP. `GET /api/v1/audit?action=image.delete_permanent&actor=ak_…` (a
 Per IP, 15-minute window: `API_RATE_LIMIT` for all `/api/v1` requests and `UPLOAD_RATE_LIMIT` for
 uploads. Over the limit: **429** with `Retry-After`. Behind Nginx / Cloudflare set `BEHIND_PROXY=true`.
 
+## Webhooks
+
+imagepp can tell your other servers when something happens to an image. Save an endpoint (admin):
+
+```bash
+curl -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
+     -d '{"url":"https://api.example.com/hooks/imagepp","events":["image.uploaded","image.deleted"]}' \
+     localhost:4000/api/v1/webhooks
+# {"id":"wh_…","url":"…","events":[…],"enabled":true,"secret":"whsec_…", …}   <- the secret is shown once
+```
+
+| Event | When | `data` |
+|-------|------|--------|
+| `image.uploaded` | a new image | `image` |
+| `image.updated` | folder, tags, context, access, rename (`previousId`), bulk edits (one event per image) | `image` |
+| `image.deleted` | moved to the trash (also: a rejected image swept to the trash) | `image` (with `deletedAt`) |
+| `image.restored` | taken out of the trash | `image` |
+| `image.purged` | deleted for good (`?permanent=true`, empty trash, trash expiry) | `image: {id}` only |
+| `image.version_created` | replaced, or an older version restored | `image` (new `version`) |
+| `moderation.pending` / `.approved` / `.rejected` | see Moderation | `image` (+ `reason`) |
+| `webhook.ping` | `POST /api/v1/webhooks/:id/test` | `webhook`, `message` |
+
+`"events": ["*"]` (the default) means every event. Moving a whole folder sends no per-image events.
+
+Every delivery is a `POST` with JSON `{"id": "evt_…", "type": "image.uploaded", "created": <unix>, "data": {"image": {…}}}`
+(`data.image` is the same JSON as `GET /api/v1/images/:id`) and these headers:
+
+```
+Imagepp-Event: image.uploaded
+Imagepp-Event-Id: evt_…          the same for every endpoint and every retry: drop duplicates with it
+Imagepp-Delivery: 42
+Imagepp-Signature: t=1765432100,v1=<hex HMAC-SHA256(secret, "1765432100." + raw body)>
+```
+
+**Check the signature** before you trust a webhook: compute the HMAC over `t + "." + raw body` with the
+endpoint's secret, compare in constant time, and refuse a `t` more than 5 minutes away from your clock
+(replay protection; every retry is signed again with the current time). With Node:
+
+```js
+import express from "express";
+import { verifyWebhook } from "@imagepp/node";
+
+app.post("/hooks/imagepp", express.raw({ type: "application/json" }), (req, res) => {
+  let event;
+  try {
+    event = verifyWebhook(req.body, req.get("Imagepp-Signature"), process.env.IMAGEPP_WEBHOOK_SECRET);
+  } catch {
+    return res.sendStatus(400);
+  }
+  if (event.type === "image.uploaded") { /* event.data.image.id ... */ }
+  res.sendStatus(204);  // any 2xx = delivered
+});
+```
+
+**Delivery.** Events are written to SQLite first and sent by one background thread, so a request never
+waits for a webhook and a restart loses nothing. A 2xx answer means delivered; anything else (3xx too:
+redirects are not followed), a timeout (`WEBHOOK_TIMEOUT`, 10 s) or a network error is retried after
+1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 12 h (`WEBHOOK_RETRY_DELAYS`), 8 attempts in all
+(`WEBHOOK_MAX_ATTEMPTS`, about 22 hours); then the delivery is `failed`. See the log with
+`GET /api/v1/webhooks/:id/deliveries` (status code, error and duration of each attempt) and send one
+again with `POST /api/v1/webhooks/deliveries/:n/redeliver`. Logs are kept `WEBHOOK_LOG_DAYS` (30).
+
+**Safety.** The same SSRF rules as upload-from-URL: endpoints on private, loopback or link-local
+addresses are refused unless `WEBHOOK_ALLOW_PRIVATE=true`; curl connects only to the address that was
+checked (no DNS rebinding), uses no proxy, follows no redirect and reads at most 64 KB of the answer.
+In production only `https://` endpoints are accepted (`WEBHOOK_ALLOW_HTTP`). Endpoint secrets are
+derived from `MASTER_SECRET` (never stored; webhooks need it), and every change to an endpoint is in
+the audit log.
+
+## Moderation
+
+Let a person approve new uploads before anyone can see them:
+
+```bash
+MODERATION=manual                      # every new upload waits
+MODERATION=manual MODERATION_FOLDERS=ugc,users/avatars   # only uploads into these folders (and below)
+```
+
+or per upload preset: `{"moderation": "manual"}` (even with `MODERATION=off`), `{"moderation": "none"}`
+for trusted presets. Images uploaded before 0.13.0 count as approved. Replacing an image in a
+moderated folder sends it back to `pending`.
+
+While an image is `pending` or `rejected` it **does not exist for the public**: `/img/<id>`, every
+transformation, version URL and use as an overlay answer **404** (a `d_` default image is shown
+instead, like for a missing image), and nothing is served from the cache. A URL signed by an app with
+the `moderate` or `admin` permission shows it (for your review screen); those answers are
+`Cache-Control: private`.
+
+```bash
+GET  /api/v1/moderation?status=pending&folder=ugc&limit=20   # oldest first
+POST /api/v1/images/:id/approve                               # -> delivered normally
+POST /api/v1/images/:id/reject     {"reason": "not a photo"}  # -> hidden, its cached files deleted
+POST /api/v1/moderation/bulk       {"ids": [...], "action": "approve" | "reject", "reason": "..."}
+GET  /api/v1/images?moderation=rejected                       # search filter
+```
+
+These need the `moderate` permission (or `admin`). Every image's JSON has
+`"moderation": {"status": "pending" | "approved" | "rejected", "by", "at", "reason"}`. Each decision is
+in the audit log and sends a `moderation.approved` / `moderation.rejected` webhook (an upload that waits
+sends `moderation.pending`). With `MODERATION_REJECTED_TRASH_DAYS=30` rejected images move to the
+trash 30 days after the decision; with `0` (default) they stay, hidden. Automatic moderation
+(`"auto"`) comes in a later version.
+
 ## API
 
 | Method & path               | What it does                                   | Responses                         |
@@ -520,6 +624,14 @@ uploads. Over the limit: **429** with `Retry-After`. Behind Nginx / Cloudflare s
 | `DELETE /api/v1/apps/:id` 🔑  | revoke                                         | 200 · 401 · 403 · 404             |
 | `POST /api/v1/sign/url` 🔑    | signed (optionally expiring) image URL (app key) | 200 · 400 · 401 · 403 · 404     |
 | `POST /api/v1/sign/upload` 🔑 | fields for a browser upload (app key)          | 200 · 400 · 401 · 403 · 422       |
+| `GET/POST /api/v1/webhooks` 🔑 | list / create webhook endpoints (admin; the secret is shown once) | 200 · 201 · 400 · 401 · 403 · 503 |
+| `GET/PATCH/DELETE /api/v1/webhooks/:id` 🔑 | one endpoint: url, events, enabled, description | 200 · 400 · 401 · 403 · 404 |
+| `POST /api/v1/webhooks/:id/rotate` · `/test` 🔑 | new secret · send a `webhook.ping` | 200 · 202 · 401 · 403 · 404 |
+| `GET /api/v1/webhooks/:id/deliveries` 🔑 | delivery log with every attempt (`?limit&offset`) | 200 · 401 · 403 · 404 |
+| `POST /api/v1/webhooks/deliveries/:n/redeliver` 🔑 | send a delivery again | 202 · 401 · 403 · 404 |
+| `GET /api/v1/moderation` 🔑    | images by moderation status (`?status=pending&folder&limit&offset`) | 200 · 400 · 401 · 403 |
+| `POST /api/v1/images/:id/approve` · `/reject` 🔑 | moderation decision (`{"reason"}` for reject) | 200 · 401 · 403 · 404 |
+| `POST /api/v1/moderation/bulk` 🔑 | approve / reject up to 100 images         | 200 · 400 · 401 · 403             |
 | `GET /api/v1/audit` 🔑        | audit log (`?limit&offset&action&actor`)       | 200 · 401 · 403                   |
 | `DELETE /api/v1/images/:id/cache` 🔑 | delete this image's cached results     | 200 `{removed}` · 401 · 404       |
 | `DELETE /api/v1/cache` 🔑     | delete every cached result                     | 200 `{removed}` · 401             |
@@ -595,6 +707,16 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `PDF_DENSITY`     | `150`                | dpi of a PDF page without `dn_` (36–600)          |
 | `MAX_PDF_PIXELS`  | `40000000`           | pixels of one PDF page at its density             |
 | `RENDER_TIMEOUT`  | `30000`              | ms one render may take (then 503); `0` = no limit |
+| `WEBHOOKS`        | `true`               | send webhook events (endpoints need `MASTER_SECRET`) |
+| `WEBHOOK_ALLOW_PRIVATE` | `false`        | allow endpoints on private / local addresses      |
+| `WEBHOOK_ALLOW_HTTP` | `true` outside production | allow plain `http://` endpoints          |
+| `WEBHOOK_TIMEOUT` | `10000`              | ms one delivery attempt may take (500–60000)      |
+| `WEBHOOK_MAX_ATTEMPTS` | `8`             | attempts before a delivery is `failed` (1–20)     |
+| `WEBHOOK_RETRY_DELAYS` | `60,300,900,3600,10800,21600,43200` | seconds before retry 1, 2, … (the last repeats) |
+| `WEBHOOK_LOG_DAYS` | `30`                | keep delivered / failed deliveries (0 = forever)  |
+| `MODERATION`      | `off`                | `manual`: new uploads wait for approval           |
+| `MODERATION_FOLDERS` | *(empty)*         | with `manual`: only these folders (comma-separated, and below) |
+| `MODERATION_REJECTED_TRASH_DAYS` | `0`   | move rejected images to the trash after N days (0 = keep hidden) |
 
 ## Layout
 
@@ -614,6 +736,8 @@ src/
   images/eager.*                 background renders right after upload
   images/layers.*                layer images (l_<id>): lookup, private rules, cache tag, bytes
   images/watermarks.*            automatic watermarks: rules per folder / tag, kept in memory
+  images/moderation.*            manual moderation: scope, approve / reject, rejected-image sweeper
+  webhooks/webhooks.*            webhook endpoints, signatures, SQLite queue, background sender
   metadata/metadata_store.hpp    MetadataStore interface (swap SQLite for another DB later)
   metadata/sqlite_metadata_store.*
   image/image_info.*             magic bytes + width/height from JPEG / PNG / WebP / GIF headers, PDF magic
@@ -627,7 +751,8 @@ src/
   routes/delivery.routes.cc      /img/[v<n>/][transformation/]:id (vipspp)
   routes/security.routes.cc      /api/v1/apps, /sign/url, /sign/upload, /audit
   routes/organize.routes.cc      PATCH / bulk / folders / tags / duplicates / presets / transforms
-  net/remote_fetch.*             upload from URL, SSRF-safe (libcurl)
+  routes/webhooks.routes.cc      /api/v1/webhooks, /api/v1/moderation, approve / reject
+  net/remote_fetch.*             upload from URL and webhook POSTs, SSRF-safe (libcurl)
   routes/health.routes.cc        /  and  /health
   routes/ids.hpp                 random public ids, chosen ids, v<n> tokens
   middlewares/auth.*             who is calling (authenticate) + permission checks (need)
@@ -635,7 +760,7 @@ src/
   security/signing.*             app secrets, signed URL tokens, upload signatures (pure functions)
   security/audit_log.*           batched audit log writer
   middlewares/error.*            404 + error JSON, imagepp errors -> HTTP status
-tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark  (+ fixtures/)
+tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark, media, webhooks, moderation  (+ fixtures/)
 ```
 
 ### Two interfaces, swappable backends
@@ -663,7 +788,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 7. **SDKs** ✅ [imagepp-sdk](https://github.com/Araham7/imagepp-sdk): `@imagepp/js`, `node`, `react`, `cli`, C++ client (upload widget: 7b)
 8. S3 / MinIO storage, own-DB driver, CDN + invalidation, Docker, backups
 9. Dashboard (media library, trash, versions, keys, usage reports)
-10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a), **animated GIF / WebP, PDF pages** ✅ (10b); webhooks, moderation, background removal, auto-tagging, OCR
+10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a), **animated GIF / WebP, PDF pages** ✅ (10b), **webhooks + manual moderation** ✅ (10c); automatic moderation, background removal, auto-tagging, OCR
 11. Video + audio: streaming/resumable uploads, ffmpeg transcoding, thumbnails, HLS
 
 ## Contributing

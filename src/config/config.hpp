@@ -2,6 +2,7 @@
 // All imagepp settings in one typed place. Read from .env / the environment once at startup.
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace imagepp::config {
 
@@ -68,6 +69,20 @@ struct Config {
     int pdfDensity = 150;               // dpi of a PDF page when the URL has no dn_
     std::int64_t maxPdfPixels = 40000000;  // one rendered PDF page (at its dn_)
     int renderTimeoutMs = 30000;        // one render gives up after this (0 = never)
+
+    // Stage 10c: webhooks
+    bool webhooks = true;                      // send events to the endpoints saved with /api/v1/webhooks
+    bool webhookAllowPrivate = false;          // allow endpoints on private / local addresses (dev, trusted LANs)
+    bool webhookAllowHttp = true;              // plain http:// endpoints (default: only outside production)
+    int webhookTimeoutMs = 10000;              // one delivery attempt
+    int webhookMaxAttempts = 8;                // then the delivery is "failed" (redeliver by hand)
+    std::vector<int> webhookRetryDelays = {60, 300, 900, 3600, 10800, 21600, 43200};  // seconds after attempt 1, 2, ...
+    int webhookLogDays = 30;                   // delivered / failed deliveries kept this long (0 = forever)
+
+    // Stage 10c: moderation
+    std::string moderation = "off";            // off | manual: every new upload waits for approval
+    std::vector<std::string> moderationFolders;  // manual moderation only for uploads into these folders (and below)
+    int moderationRejectedTrashDays = 0;       // rejected images go to the trash after this many days (0 = stay hidden)
 
     // public base URL for links in API responses ("https://img.example.com"); empty = from the request
     std::string publicUrl;

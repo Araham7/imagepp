@@ -5,6 +5,7 @@
 #include <netdb.h>
 #include <sys/socket.h>
 
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -190,6 +191,86 @@ Fetched fetchRemote(const std::string &startUrl, const FetchOptions &o) {
         return f;
     }
     throw FetchError(502, "too many redirects");
+}
+
+namespace {
+struct CappedSink {
+    std::string data;
+    std::uint64_t max;
+};
+
+size_t onCapped(char *ptr, size_t size, size_t n, void *userdata) {
+    auto *s = static_cast<CappedSink *>(userdata);
+    size_t len = size * n;
+    if (s->data.size() < s->max) s->data.append(ptr, std::min<std::uint64_t>(len, s->max - s->data.size()));
+    return len;  // keep reading (and dropping) the rest so the server sees a clean answer
+}
+}  // namespace
+
+void checkUrlSyntax(const std::string &url) {
+    if (url.size() > 2048) throw FetchError(400, "url: too long");
+    parse(url);
+}
+
+PostResult postJson(const std::string &url, const std::string &body, const std::vector<std::string> &headers,
+                    const PostOptions &o) {
+    initCurl();
+    PostResult r;
+    auto start = std::chrono::steady_clock::now();
+    auto done = [&] {
+        r.durationMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        return r;
+    };
+    UrlParts p;
+    std::string ips;
+    try {
+        if (url.size() > 2048) throw FetchError(400, "url: too long");
+        p = parse(url);
+        ips = checkedAddresses(p.host, o.allowPrivate);
+    } catch (const FetchError &e) {
+        r.error = e.what();
+        return done();
+    }
+    long port = p.port ? p.port : (p.scheme == "https" ? 443 : 80);
+    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> c(curl_easy_init(), curl_easy_cleanup);
+    if (!c) {
+        r.error = "could not start a request";
+        return done();
+    }
+    std::string host = p.host;
+    if (host.size() > 2 && host.front() == '[') host = host.substr(1, host.size() - 2);
+    std::string pin = host + ":" + std::to_string(port) + ":" + ips;
+    curl_slist *resolve = curl_slist_append(nullptr, pin.c_str());
+    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> rguard(resolve, curl_slist_free_all);
+    curl_slist *hdrs = curl_slist_append(nullptr, "Content-Type: application/json");
+    hdrs = curl_slist_append(hdrs, "Expect:");  // no 100-continue round trip
+    for (const auto &h : headers) hdrs = curl_slist_append(hdrs, h.c_str());
+    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> hguard(hdrs, curl_slist_free_all);
+    CappedSink sink{{}, o.maxResponseBytes};
+    curl_easy_setopt(c.get(), CURLOPT_URL, url.c_str());
+    curl_easy_setopt(c.get(), CURLOPT_RESOLVE, resolve);
+    curl_easy_setopt(c.get(), CURLOPT_PROXY, "");
+    curl_easy_setopt(c.get(), CURLOPT_PROTOCOLS_STR, "http,https");
+    curl_easy_setopt(c.get(), CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(c.get(), CURLOPT_TIMEOUT_MS, static_cast<long>(o.timeoutMs));
+    curl_easy_setopt(c.get(), CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(std::min(o.timeoutMs, 5000)));
+    curl_easy_setopt(c.get(), CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c.get(), CURLOPT_USERAGENT, "imagepp-webhooks (+https://github.com/Araham7/imagepp)");
+    curl_easy_setopt(c.get(), CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(c.get(), CURLOPT_POST, 1L);
+    curl_easy_setopt(c.get(), CURLOPT_POSTFIELDS, body.data());
+    curl_easy_setopt(c.get(), CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
+    curl_easy_setopt(c.get(), CURLOPT_WRITEFUNCTION, onCapped);
+    curl_easy_setopt(c.get(), CURLOPT_WRITEDATA, &sink);
+    CURLcode rc = curl_easy_perform(c.get());
+    long code = 0;
+    curl_easy_getinfo(c.get(), CURLINFO_RESPONSE_CODE, &code);
+    r.status = static_cast<int>(code);
+    r.body = std::move(sink.data);
+    if (rc == CURLE_OPERATION_TIMEDOUT) r.error = "timed out after " + std::to_string(o.timeoutMs) + " ms";
+    else if (rc != CURLE_OK) r.error = curl_easy_strerror(rc);
+    if (!r.error.empty()) r.status = 0;
+    return done();
 }
 
 }  // namespace imagepp::net

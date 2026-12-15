@@ -10,6 +10,7 @@
 #include <exception>
 
 #include "app.hpp"
+#include "routes/routes.hpp"
 #include "image/media.hpp"
 #include "config/config.hpp"
 
@@ -84,6 +85,51 @@ int main() {
         std::printf("🧽 Originals: %s; audit log: %s\n",
                     c.stripMetadata ? "GPS/EXIF/XMP removed on upload (lossless)" : "kept as uploaded (STRIP_METADATA=false)",
                     c.auditLog ? "on" : "off");
+
+        // Stage 10c: webhooks + moderation
+        {
+            std::string base = c.publicUrl.empty() ? "http://localhost:" + std::to_string(c.port) : c.publicUrl;
+            std::vector<int> delays(c.webhookRetryDelays.begin(), c.webhookRetryDelays.end());
+            services.webhooks = std::make_shared<imagepp::webhooks::Webhooks>(
+                services.metadata, c.masterSecret,
+                imagepp::webhooks::Options{.enabled = c.webhooks,
+                                           .allowPrivate = c.webhookAllowPrivate,
+                                           .allowHttp = c.webhookAllowHttp,
+                                           .timeoutMs = c.webhookTimeoutMs,
+                                           .maxAttempts = c.webhookMaxAttempts,
+                                           .retryDelays = delays,
+                                           .logDays = c.webhookLogDays},
+                [](const imagepp::metadata::ImageRecord &r, const std::string &b) { return imagepp::routes::imageJsonAt(r, b); },
+                base);
+            std::weak_ptr<imagepp::webhooks::Webhooks> weak = services.webhooks;
+            services.images->setOnPurged([weak](const std::string &id) {
+                if (auto w = weak.lock()) w->emitPurged(id);
+            });
+            services.webhooks->start();
+            if (!c.webhooks)
+                std::printf("🪝 Webhooks: OFF (WEBHOOKS=false)\n");
+            else if (c.masterSecret.empty())
+                std::printf("🪝 Webhooks: need MASTER_SECRET (endpoint secrets are derived from it)\n");
+            else
+                std::printf("🪝 Webhooks: %zu endpoint(s)%s\n", services.metadata->listWebhooks().size(),
+                            c.webhookAllowPrivate ? " (private addresses allowed: WEBHOOK_ALLOW_PRIVATE=true)" : "");
+
+            services.moderation = std::make_shared<imagepp::images::Moderation>(
+                services.metadata, services.cache, services.images,
+                imagepp::images::ModerationOptions{.mode = c.moderation,
+                                                   .folders = c.moderationFolders,
+                                                   .rejectedTrashDays = c.moderationRejectedTrashDays});
+            std::weak_ptr<imagepp::webhooks::Webhooks> weak2 = services.webhooks;
+            services.moderation->startSweeper(3600, [weak2, base](const imagepp::metadata::ImageRecord &r) {
+                if (auto w = weak2.lock()) w->emit("image.deleted", r, base);
+            });
+            std::string scope = c.moderation != "manual" ? "off (presets may still ask for it)"
+                                : c.moderationFolders.empty() ? "manual: every new upload waits for approval"
+                                                               : "manual, in " + std::to_string(c.moderationFolders.size()) + " folder(s)";
+            std::printf("🛡️  Moderation: %s\n", scope.c_str());
+            if (c.moderation != "manual" && !c.moderationFolders.empty())
+                std::printf("⚠️  MODERATION_FOLDERS is set but MODERATION is not manual: the folders are ignored\n");
+        }
 
         // Drogon parks big request bodies in <upload path>/tmp; keep that inside data/, not in the repo root
         drogon::app().setUploadPath(c.tmpDir);

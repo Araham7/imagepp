@@ -13,7 +13,8 @@ namespace {
 namespace crypto = express::crypto;
 using clock_ = std::chrono::steady_clock;
 
-const char *const NAMES[] = {"upload", "read", "write", "admin"};
+const char *const NAMES[] = {"upload", "read", "write", "admin", "moderate"};
+constexpr int NPERMS = 5;
 
 std::int64_t nowSeconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -52,12 +53,12 @@ unsigned parsePermissions(const std::string &csv) {
         std::string name = lower(trim(csv.substr(start, comma == std::string::npos ? std::string::npos : comma - start)));
         if (!name.empty()) {
             bool known = false;
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < NPERMS; i++)
                 if (name == NAMES[i]) {
                     p |= 1u << i;
                     known = true;
                 }
-            if (!known) throw std::invalid_argument("unknown permission '" + name + "' (use upload, read, write, admin)");
+            if (!known) throw std::invalid_argument("unknown permission '" + name + "' (use upload, read, write, admin, moderate)");
         }
         if (comma == std::string::npos) break;
         start = comma + 1;
@@ -67,7 +68,7 @@ unsigned parsePermissions(const std::string &csv) {
 
 std::vector<std::string> permissionsList(unsigned perms) {
     std::vector<std::string> out;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < NPERMS; i++)
         if (perms & (1u << i)) out.emplace_back(NAMES[i]);
     return out;
 }

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace imagepp::net {
 
@@ -38,6 +39,29 @@ struct Fetched {
 };
 
 Fetched fetchRemote(const std::string &url, const FetchOptions &options);
+
+// postJson (Stage 10c, webhooks): POST a JSON body with the same SSRF protections as fetchRemote
+// (http/https only, every resolved address checked unless allowPrivate, curl pinned to those
+// addresses, no env proxy). Redirects are NOT followed: a 3xx is an answer like any other.
+// Never throws for network problems: they come back in `error` (status 0).
+struct PostOptions {
+    bool allowPrivate = false;
+    int timeoutMs = 10000;
+    std::uint64_t maxResponseBytes = 64 * 1024;  // the rest of the answer is ignored
+};
+
+struct PostResult {
+    int status = 0;          // HTTP status, 0 = no answer
+    std::string error;       // "" when an HTTP answer came back
+    std::string body;        // first maxResponseBytes of the answer
+    std::int64_t durationMs = 0;
+};
+
+PostResult postJson(const std::string &url, const std::string &body, const std::vector<std::string> &headers,
+                    const PostOptions &options);
+
+// checks a URL the way postJson / fetchRemote would (scheme, host, no user:password); throws FetchError(400)
+void checkUrlSyntax(const std::string &url);
 
 // true for addresses a server must not fetch from on a user's behalf (exposed for tests)
 bool isPrivateAddress(const std::string &ip);

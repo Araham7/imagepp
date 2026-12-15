@@ -52,6 +52,7 @@ class Stmt {
 const char *COLUMNS =
     "id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, updated_at, deleted_at, "
     "access, folder, context, content_hash, placeholder, pages, duration_ms, loop_count, "
+    "moderation, moderated_by, moderated_at, moderation_reason, "
     "(SELECT group_concat(tag, ',') FROM image_tags WHERE image_tags.image_id = images.id)";
 const char *PCOLUMNS = "name, settings, created_at, updated_at";
 const char *NCOLUMNS = "name, transformation, allow_unsigned, created_at, updated_at";
@@ -94,7 +95,12 @@ ImageRecord readRow(const Stmt &s) {
     if (r.pages < 1) r.pages = 1;
     r.durationMs = s.int64(18);
     r.loop = static_cast<int>(s.int64(19));
-    r.tags = splitTags(s.text(20));
+    r.moderation = s.text(20);
+    if (r.moderation.empty()) r.moderation = "approved";
+    r.moderatedBy = s.text(21);
+    r.moderatedAt = s.int64(22);
+    r.moderationReason = s.text(23);
+    r.tags = splitTags(s.text(24));
     return r;
 }
 
@@ -258,6 +264,31 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) {
          "  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
     exec("CREATE TABLE IF NOT EXISTS watermarks ("
          "  name TEXT PRIMARY KEY, settings TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
+    // Stage 10c: moderation (older images count as approved) + webhooks
+    if (!hasColumn("images", "moderation")) exec("ALTER TABLE images ADD COLUMN moderation TEXT NOT NULL DEFAULT 'approved'");
+    if (!hasColumn("images", "moderated_by")) exec("ALTER TABLE images ADD COLUMN moderated_by TEXT NOT NULL DEFAULT ''");
+    if (!hasColumn("images", "moderated_at")) exec("ALTER TABLE images ADD COLUMN moderated_at INTEGER NOT NULL DEFAULT 0");
+    if (!hasColumn("images", "moderation_reason"))
+        exec("ALTER TABLE images ADD COLUMN moderation_reason TEXT NOT NULL DEFAULT ''");
+    exec("CREATE INDEX IF NOT EXISTS images_moderation ON images(moderation, moderated_at)");
+    exec("CREATE TABLE IF NOT EXISTS webhooks ("
+         "  id TEXT PRIMARY KEY, url TEXT NOT NULL, events TEXT NOT NULL DEFAULT '*', enabled INTEGER NOT NULL DEFAULT 1,"
+         "  description TEXT NOT NULL DEFAULT '', salt TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
+    exec("CREATE TABLE IF NOT EXISTS webhook_deliveries ("
+         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+         "  webhook_id TEXT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,"
+         "  event_id TEXT NOT NULL, type TEXT NOT NULL, payload TEXT NOT NULL,"
+         "  status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,"
+         "  next_attempt_at INTEGER NOT NULL DEFAULT 0, last_status INTEGER NOT NULL DEFAULT 0,"
+         "  last_error TEXT NOT NULL DEFAULT '', last_duration_ms INTEGER NOT NULL DEFAULT 0,"
+         "  created_at INTEGER NOT NULL, delivered_at INTEGER NOT NULL DEFAULT 0)");
+    exec("CREATE INDEX IF NOT EXISTS webhook_deliveries_due ON webhook_deliveries(status, next_attempt_at)");
+    exec("CREATE INDEX IF NOT EXISTS webhook_deliveries_hook ON webhook_deliveries(webhook_id, id)");
+    exec("CREATE TABLE IF NOT EXISTS webhook_attempts ("
+         "  delivery_id INTEGER NOT NULL REFERENCES webhook_deliveries(id) ON DELETE CASCADE,"
+         "  at INTEGER NOT NULL, status INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',"
+         "  duration_ms INTEGER NOT NULL DEFAULT 0)");
+    exec("CREATE INDEX IF NOT EXISTS webhook_attempts_delivery ON webhook_attempts(delivery_id)");
 }
 
 bool SqliteMetadataStore::hasColumn(const char *table, const char *column) const {
@@ -283,14 +314,17 @@ void SqliteMetadataStore::insert(const ImageRecord &r) {
     std::lock_guard<std::mutex> lk(m_);
     Stmt s(db_,
            "INSERT INTO images (id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, "
-           "updated_at, deleted_at, access, folder, context, content_hash, placeholder, pages, duration_ms, loop_count) "
-           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+           "updated_at, deleted_at, access, folder, context, content_hash, placeholder, pages, duration_ms, loop_count, "
+           "moderation, moderated_by, moderated_at, moderation_reason) "
+           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     s.bind(1, r.id).bind(2, r.format).bind(3, r.mime).bind(4, std::int64_t{r.width}).bind(5, std::int64_t{r.height});
     s.bind(6, static_cast<std::int64_t>(r.bytes)).bind(7, r.storageKey).bind(8, r.originalName).bind(9, r.createdAt);
     s.bind(10, std::int64_t{r.version}).bind(11, r.updatedAt ? r.updatedAt : r.createdAt).bind(12, r.deletedAt);
     s.bind(13, r.access.empty() ? std::string("public") : r.access);
     s.bind(14, r.folder).bind(15, r.context).bind(16, r.contentHash).bind(17, r.placeholder);
     s.bind(18, std::int64_t{std::max(1, r.pages)}).bind(19, r.durationMs).bind(20, std::int64_t{r.loop});
+    s.bind(21, r.moderation.empty() ? std::string("approved") : r.moderation).bind(22, r.moderatedBy);
+    s.bind(23, r.moderatedAt).bind(24, r.moderationReason);
     transaction(db_, [&] {
         s.step();
         for (const auto &t : r.tags) {
@@ -702,6 +736,7 @@ Where searchWhere(const SearchQuery &q) {
     }
     if (!q.format.empty()) w.text(" AND format = ?", q.format);
     if (!q.access.empty()) w.text(" AND access = ?", q.access);
+    if (!q.moderation.empty()) w.text(" AND moderation = ?", q.moderation);
     if (!q.contentHash.empty()) w.text(" AND content_hash = ?", q.contentHash);
     if (!q.contextKey.empty()) {
         std::string path = "$.\"" + q.contextKey + "\"";
@@ -957,6 +992,231 @@ bool SqliteMetadataStore::removeWatermark(const std::string &name) {
     s.bind(1, name);
     s.step();
     return sqlite3_changes(db_) > 0;
+}
+
+// ---------------------------------------------------------------- moderation (Stage 10c)
+
+bool SqliteMetadataStore::setModeration(const std::string &id, const std::string &status, const std::string &by,
+                                        std::int64_t at, const std::string &reason) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "UPDATE images SET moderation = ?, moderated_by = ?, moderated_at = ?, moderation_reason = ? WHERE id = ?");
+    s.bind(1, status).bind(2, by).bind(3, at).bind(4, reason).bind(5, id);
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
+std::vector<ImageRecord> SqliteMetadataStore::moderatedBefore(const std::string &status, std::int64_t before, int limit) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + COLUMNS +
+                 " FROM images WHERE deleted_at = 0 AND moderation = ? AND moderated_at < ? ORDER BY moderated_at, id LIMIT ?")
+                    .c_str());
+    s.bind(1, status).bind(2, before).bind(3, std::int64_t{limit});
+    std::vector<ImageRecord> out;
+    while (s.step()) out.push_back(readRow(s));
+    return out;
+}
+
+// ---------------------------------------------------------------- webhooks (Stage 10c)
+
+namespace {
+const char *WCOLUMNS = "id, url, events, enabled, description, salt, created_at, updated_at";
+const char *DCOLUMNS =
+    "id, webhook_id, event_id, type, payload, status, attempts, next_attempt_at, last_status, last_error, "
+    "last_duration_ms, created_at, delivered_at";
+
+WebhookRecord readWebhook(const Stmt &s) {
+    WebhookRecord w;
+    w.id = s.text(0);
+    w.url = s.text(1);
+    w.events = s.text(2);
+    w.enabled = s.int64(3) != 0;
+    w.description = s.text(4);
+    w.salt = s.text(5);
+    w.createdAt = s.int64(6);
+    w.updatedAt = s.int64(7);
+    return w;
+}
+
+WebhookDelivery readDelivery(const Stmt &s) {
+    WebhookDelivery d;
+    d.id = s.int64(0);
+    d.webhookId = s.text(1);
+    d.eventId = s.text(2);
+    d.type = s.text(3);
+    d.payload = s.text(4);
+    d.status = s.text(5);
+    d.attempts = static_cast<int>(s.int64(6));
+    d.nextAttemptAt = s.int64(7);
+    d.lastStatus = static_cast<int>(s.int64(8));
+    d.lastError = s.text(9);
+    d.lastDurationMs = s.int64(10);
+    d.createdAt = s.int64(11);
+    d.deliveredAt = s.int64(12);
+    return d;
+}
+}  // namespace
+
+void SqliteMetadataStore::upsertWebhook(const WebhookRecord &w) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("INSERT INTO webhooks (") + WCOLUMNS +
+                 ") VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET url = excluded.url, events = excluded.events, "
+                 "enabled = excluded.enabled, description = excluded.description, salt = excluded.salt, "
+                 "updated_at = excluded.updated_at")
+                    .c_str());
+    s.bind(1, w.id).bind(2, w.url).bind(3, w.events).bind(4, std::int64_t{w.enabled ? 1 : 0}).bind(5, w.description);
+    s.bind(6, w.salt).bind(7, w.createdAt).bind(8, w.updatedAt);
+    s.step();
+}
+
+std::optional<WebhookRecord> SqliteMetadataStore::findWebhook(const std::string &id) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + WCOLUMNS + " FROM webhooks WHERE id = ?").c_str());
+    s.bind(1, id);
+    if (!s.step()) return std::nullopt;
+    return readWebhook(s);
+}
+
+std::vector<WebhookRecord> SqliteMetadataStore::listWebhooks() const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + WCOLUMNS + " FROM webhooks ORDER BY created_at, id").c_str());
+    std::vector<WebhookRecord> out;
+    while (s.step()) out.push_back(readWebhook(s));
+    return out;
+}
+
+bool SqliteMetadataStore::removeWebhook(const std::string &id) {
+    std::lock_guard<std::mutex> lk(m_);
+    bool changed = false;
+    transaction(db_, [&] {
+        {
+            Stmt a(db_, "DELETE FROM webhook_attempts WHERE delivery_id IN (SELECT id FROM webhook_deliveries WHERE webhook_id = ?)");
+            a.bind(1, id);
+            a.step();
+        }
+        {
+            Stmt d(db_, "DELETE FROM webhook_deliveries WHERE webhook_id = ?");
+            d.bind(1, id);
+            d.step();
+        }
+        Stmt w(db_, "DELETE FROM webhooks WHERE id = ?");
+        w.bind(1, id);
+        w.step();
+        changed = sqlite3_changes(db_) > 0;
+    });
+    return changed;
+}
+
+void SqliteMetadataStore::insertDeliveries(std::vector<WebhookDelivery> &deliveries) {
+    if (deliveries.empty()) return;
+    std::lock_guard<std::mutex> lk(m_);
+    transaction(db_, [&] {
+        for (auto &d : deliveries) {
+            Stmt s(db_,
+                   "INSERT INTO webhook_deliveries (webhook_id, event_id, type, payload, status, attempts, next_attempt_at, "
+                   "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+            s.bind(1, d.webhookId).bind(2, d.eventId).bind(3, d.type).bind(4, d.payload).bind(5, d.status);
+            s.bind(6, std::int64_t{d.attempts}).bind(7, d.nextAttemptAt).bind(8, d.createdAt);
+            s.step();
+            d.id = sqlite3_last_insert_rowid(db_);
+        }
+    });
+}
+
+std::vector<WebhookDelivery> SqliteMetadataStore::dueDeliveries(std::int64_t now, int limit) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + DCOLUMNS +
+                 " FROM webhook_deliveries WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at, id LIMIT ?")
+                    .c_str());
+    s.bind(1, now).bind(2, std::int64_t{limit});
+    std::vector<WebhookDelivery> out;
+    while (s.step()) out.push_back(readDelivery(s));
+    return out;
+}
+
+void SqliteMetadataStore::recordAttempt(const WebhookDelivery &d, const WebhookAttempt &a) {
+    std::lock_guard<std::mutex> lk(m_);
+    transaction(db_, [&] {
+        Stmt u(db_,
+               "UPDATE webhook_deliveries SET status = ?, attempts = ?, next_attempt_at = ?, last_status = ?, last_error = ?, "
+               "last_duration_ms = ?, delivered_at = ? WHERE id = ?");
+        u.bind(1, d.status).bind(2, std::int64_t{d.attempts}).bind(3, d.nextAttemptAt).bind(4, std::int64_t{d.lastStatus});
+        u.bind(5, d.lastError).bind(6, d.lastDurationMs).bind(7, d.deliveredAt).bind(8, d.id);
+        u.step();
+        Stmt i(db_, "INSERT INTO webhook_attempts (delivery_id, at, status, error, duration_ms) VALUES (?, ?, ?, ?, ?)");
+        i.bind(1, a.deliveryId).bind(2, a.at).bind(3, std::int64_t{a.status}).bind(4, a.error).bind(5, a.durationMs);
+        i.step();
+        // keep the history short: the newest 20 attempts per delivery
+        Stmt p(db_,
+               "DELETE FROM webhook_attempts WHERE delivery_id = ? AND rowid NOT IN "
+               "(SELECT rowid FROM webhook_attempts WHERE delivery_id = ? ORDER BY at DESC, rowid DESC LIMIT 20)");
+        p.bind(1, a.deliveryId).bind(2, a.deliveryId);
+        p.step();
+    });
+}
+
+std::optional<WebhookDelivery> SqliteMetadataStore::findDelivery(std::int64_t id) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + DCOLUMNS + " FROM webhook_deliveries WHERE id = ?").c_str());
+    s.bind(1, id);
+    if (!s.step()) return std::nullopt;
+    return readDelivery(s);
+}
+
+std::vector<WebhookDelivery> SqliteMetadataStore::listDeliveries(const std::string &webhookId, int limit, int offset) const {
+    std::lock_guard<std::mutex> lk(m_);
+    std::string where = webhookId.empty() ? "" : " WHERE webhook_id = ?";
+    Stmt s(db_, (std::string("SELECT ") + DCOLUMNS + " FROM webhook_deliveries" + where + " ORDER BY id DESC LIMIT ? OFFSET ?").c_str());
+    int i = 1;
+    if (!webhookId.empty()) s.bind(i++, webhookId);
+    s.bind(i, std::int64_t{limit}).bind(i + 1, std::int64_t{offset});
+    std::vector<WebhookDelivery> out;
+    while (s.step()) out.push_back(readDelivery(s));
+    return out;
+}
+
+std::int64_t SqliteMetadataStore::countDeliveries(const std::string &webhookId) const {
+    std::lock_guard<std::mutex> lk(m_);
+    std::string where = webhookId.empty() ? "" : " WHERE webhook_id = ?";
+    Stmt s(db_, ("SELECT COUNT(*) FROM webhook_deliveries" + where).c_str());
+    if (!webhookId.empty()) s.bind(1, webhookId);
+    s.step();
+    return s.int64(0);
+}
+
+std::vector<WebhookAttempt> SqliteMetadataStore::listAttempts(std::int64_t deliveryId) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "SELECT delivery_id, at, status, error, duration_ms FROM webhook_attempts WHERE delivery_id = ? ORDER BY at, rowid");
+    s.bind(1, deliveryId);
+    std::vector<WebhookAttempt> out;
+    while (s.step()) out.push_back({s.int64(0), s.int64(1), static_cast<int>(s.int64(2)), s.text(3), s.int64(4)});
+    return out;
+}
+
+bool SqliteMetadataStore::resetDelivery(std::int64_t id, std::int64_t when) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "UPDATE webhook_deliveries SET status = 'pending', next_attempt_at = ?, attempts = 0 WHERE id = ?");
+    s.bind(1, when).bind(2, id);
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
+std::int64_t SqliteMetadataStore::pruneDeliveries(std::int64_t before) {
+    std::lock_guard<std::mutex> lk(m_);
+    std::int64_t removed = 0;
+    transaction(db_, [&] {
+        {
+            Stmt a(db_,
+                   "DELETE FROM webhook_attempts WHERE delivery_id IN (SELECT id FROM webhook_deliveries "
+                   "WHERE status != 'pending' AND created_at < ?)");
+            a.bind(1, before);
+            a.step();
+        }
+        Stmt d(db_, "DELETE FROM webhook_deliveries WHERE status != 'pending' AND created_at < ?");
+        d.bind(1, before);
+        d.step();
+        removed = sqlite3_changes(db_);
+    });
+    return removed;
 }
 
 }  // namespace imagepp::metadata

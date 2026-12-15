@@ -86,6 +86,7 @@ void ImageService::deleteForGood(const metadata::ImageRecord &r) {
     removeQuietly(*storage_, r.storageKey);
     for (const auto &v : old) removeQuietly(*storage_, v.storageKey);
     if (cache_) cache_->purgeImage(r.id);
+    if (onPurged_) onPurged_(r.id);
 }
 
 metadata::ImageRecord ImageService::remove(const std::string &id, bool permanent) {
