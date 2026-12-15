@@ -1,0 +1,81 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Metadata 7 0 R /OpenAction 8 0 R /Names << /JavaScript 9 0 R /EmbeddedFiles 10 0 R >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /AA << /O 8 0 R >> /Annots [12 0 R 13 0 R] >>
+endobj
+4 0 obj
+<< /Length 27 >>
+stream
+1 0 0 rg 20 20 260 160 re f
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 27 >>
+stream
+0 0 1 rg 20 20 160 260 re f
+endstream
+endobj
+7 0 obj
+<< /Length 240 /Type /Metadata /Subtype /XML >>
+stream
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>Secret Author</dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>
+endstream
+endobj
+8 0 obj
+<< /S /JavaScript /JS (app.alert('secret-script')) >>
+endobj
+9 0 obj
+<< /Names [(start) 8 0 R] >>
+endobj
+10 0 obj
+<< /Names [(secret.txt) 11 0 R] >>
+endobj
+11 0 obj
+<< /Type /Filespec /F (secret.txt) /EF << /F 14 0 R >> >>
+endobj
+12 0 obj
+<< /Type /Annot /Subtype /FileAttachment /Rect [10 10 30 30] /FS 11 0 R >>
+endobj
+13 0 obj
+<< /Type /Annot /Subtype /Link /Rect [40 10 90 30] /Border [0 0 0] /A 8 0 R >>
+endobj
+14 0 obj
+<< /Length 26 /Type /EmbeddedFile >>
+stream
+secret attachment contents
+endstream
+endobj
+15 0 obj
+<< /Author (Secret Author) /Creator (SecretCreator 9.9) /Producer (SecretProducer) /Title (Secret Title) >>
+endobj
+xref
+0 16
+0000000000 65535 f 
+0000000009 00000 n 
+0000000145 00000 n 
+0000000208 00000 n 
+0000000338 00000 n 
+0000000415 00000 n 
+0000000502 00000 n 
+0000000579 00000 n 
+0000000900 00000 n 
+0000000969 00000 n 
+0000001013 00000 n 
+0000001064 00000 n 
+0000001138 00000 n 
+0000001229 00000 n 
+0000001324 00000 n 
+0000001421 00000 n 
+trailer
+<< /Size 16 /Root 1 0 R /Info 15 0 R >>
+startxref
+1545
+%%EOF

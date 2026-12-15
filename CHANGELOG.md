@@ -6,6 +6,23 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-15
+
+### Added
+- **PDF metadata removal on upload** (with `STRIP_METADATA=true`, the default): PDFs are rewritten with
+  [qpdf](https://qpdf.sourceforge.io) (new build dependency `libqpdf-dev`) and lose the document info
+  dictionary (Author, Creator, Producer, Title, Subject, Keywords, dates), every XMP `/Metadata`
+  stream, `/PieceInfo`, page thumbnails, actions that run by themselves (`/OpenAction`, `/AA`,
+  JavaScript / Launch / SubmitForm links), the JavaScript name tree, embedded files and FileAttachment
+  annotations, XFA forms. Pages, fonts, images and ordinary links stay; the result must have the same
+  page count and page size or the upload is refused. Broken or password-protected PDFs → 422, never
+  stored uncleaned. Only objects still used by the document are written, so the data is really gone.
+
+### Changed
+- Requires vipspp 0.4.1, which runs one libvips worker thread per image operation by default
+  (works around a libvips threadpool abort on corrupt images). Throughput is unchanged:
+  TRANSFORM_CONCURRENCY renders run in parallel.
+
 ## [0.11.0] - 2026-12-15 — Stage 10b: animated images and PDF
 
 ### Added

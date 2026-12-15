@@ -4,12 +4,31 @@
 
 #include <stdexcept>
 
+#include "image/pdf_clean.hpp"
 #include "image/strip_metadata.hpp"
 
 namespace imagepp::image {
 
 Cleaned cleanOriginal(std::string bytes, const Info &info) {
-    if (info.format == Format::Pdf) return Cleaned{std::move(bytes), info, "kept", 0};  // PDFs are stored as uploaded
+    if (info.format == Format::Pdf) {
+        // Info / XMP / scripts / attachments removed with qpdf; the pages must come out the same
+        vipspp::Info before, after;
+        try {
+            before = vipspp::metadata(bytes, {.allowPdf = true});
+        } catch (const vipspp::Error &e) {
+            throw std::runtime_error(std::string("PDF could not be read: ") + e.what());
+        }
+        auto c = cleanPdf(bytes);
+        try {
+            after = vipspp::metadata(c.bytes, {.allowPdf = true});
+        } catch (const vipspp::Error &e) {
+            throw std::runtime_error(std::string("the cleaned PDF could not be read: ") + e.what());
+        }
+        if (after.pages != before.pages || after.width != before.width || after.height != before.height)
+            throw std::runtime_error("the cleaned PDF has different pages");
+        Info out = info;
+        return Cleaned{std::move(c.bytes), out, "pdf-cleaned", c.removed};
+    }
     auto r = stripMetadata(bytes, info.name);
     if (r.ok) {
         auto again = detect(r.bytes);

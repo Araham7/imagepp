@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(imagepp VERSION 0.11.0 LANGUAGES CXX)
+project(imagepp VERSION 0.12.0 LANGUAGES CXX)
 include(${CMAKE_SOURCE_DIR}/.expresspp/deps.cmake OPTIONAL)  # packages from `expresspp install` (if you use the CLI)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -10,12 +10,13 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(expresspp CONFIG REQUIRED)  # Express++ (+ dotenv, morgan, cors, helmet, multer, crypto ...)
-find_package(vipspp 0.4.0 CONFIG REQUIRED)   # image transforms on libvips (github.com/Araham7/vipspp)
+find_package(vipspp 0.4.1 CONFIG REQUIRED)   # image transforms on libvips (github.com/Araham7/vipspp)
 # metadata database (apt: libsqlite3-dev). pkg-config, not find_package(SQLite3): Drogon ships its own
 # FindSQLite3.cmake, and loading both clashes ("SQLite3_lib already exists")
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)   # upload from URL
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
+pkg_check_modules(QPDF REQUIRED IMPORTED_TARGET libqpdf)    # PDF metadata removal on upload (apt: libqpdf-dev)
 
 # everything except main.cc goes into a library, so tests can use the same code
 file(GLOB_RECURSE IMAGEPP_SOURCES CONFIGURE_DEPENDS src/*.cc)
@@ -24,7 +25,7 @@ add_library(imagepp_core STATIC ${IMAGEPP_SOURCES})
 target_include_directories(imagepp_core PUBLIC src)
 target_compile_definitions(imagepp_core PUBLIC IMAGEPP_VERSION="${PROJECT_VERSION}")
 target_compile_options(imagepp_core PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
-target_link_libraries(imagepp_core PUBLIC expresspp::expresspp vipspp::vipspp PkgConfig::SQLITE3 PkgConfig::CURL)
+target_link_libraries(imagepp_core PUBLIC expresspp::expresspp vipspp::vipspp PkgConfig::SQLITE3 PkgConfig::CURL PkgConfig::QPDF)
 
 # g_face: OpenCV face detection when available (apt: libopencv-objdetect-dev libopencv-imgproc-dev
 # opencv-data); without it g_face falls back to libvips' attention crop

@@ -18,7 +18,7 @@ Self-hosted image service in C++20 — Cloudinary-style uploads and URL transfor
 ## Quick start
 
 ```bash
-# needs Express++ and vipspp installed (see CONTRIBUTING.md), plus libsqlite3-dev and libcurl
+# needs Express++ and vipspp installed (see CONTRIBUTING.md), plus libsqlite3-dev, libcurl and libqpdf-dev
 # (optional: OpenCV for g_face)
 cp .env.example .env
 echo "API_KEY=$(openssl rand -hex 32)" >> .env
@@ -147,7 +147,10 @@ blocked) and accepts PDF uploads.
   pixels for one page at its `dn_` → **400**), `RENDER_TIMEOUT` → **503**. A broken PDF → **422**.
 - The original is served as `application/pdf` with `Content-Disposition: inline`,
   `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox` (no scripts, forms or
-  plugins run in its origin). It is stored as uploaded (PDF metadata is not removed).
+  plugins run in its origin). With `STRIP_METADATA=true` (default) the stored PDF has lost its
+  document info (Author, Creator, Producer, Title, dates), XMP metadata, scripts (`/OpenAction`,
+  `/AA`, JavaScript), embedded files and page thumbnails; the pages look the same. A PDF that can't be
+  cleaned (e.g. one with a user password) is refused with **422**, never stored uncleaned.
 - A PDF that an automatic watermark matches is never served raw: `/img/<id>` gives a watermarked PNG
   of page 1 instead.
 - Switching `ALLOW_PDF` off later: rendering stored PDFs → **415**; the raw file is still served.
@@ -469,7 +472,8 @@ With `STRIP_METADATA=true` (default) uploads lose their **GPS location**, camera
 dates, XMP, IPTC and comments **before they are stored**. It is lossless: metadata blocks are cut out,
 the pixels are not re-encoded. The colour profile is kept, and so is the orientation (a phone photo
 stays upright). Files that can't be parsed safely are re-encoded instead. Images uploaded before
-0.7.0 are not changed.
+0.7.0 are not changed. PDFs (0.12.0) are rewritten with qpdf without their document info, XMP,
+scripts, embedded files and thumbnails (see "PDF" above); PDFs uploaded before 0.12.0 are not changed.
 
 ### Audit log
 

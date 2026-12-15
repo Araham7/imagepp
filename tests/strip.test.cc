@@ -4,6 +4,8 @@
 
 #include "check.hpp"
 #include "image/image_info.hpp"
+#include "image/clean_original.hpp"
+#include "image/pdf_clean.hpp"
 #include "image/strip_metadata.hpp"
 
 using namespace imagepp;
@@ -70,5 +72,58 @@ int main() {
     test::check(!image::stripMetadata("not an image", "jpeg").ok && !image::stripMetadata("", "png").ok &&
                     !image::stripMetadata("RIFF", "webp").ok && !image::stripMetadata("x", "gif").ok,
                 "not parseable -> ok=false");
+    // ---- PDFs (0.12.0): document info, XMP, scripts, attachments out; pages unchanged
+    {
+        vipspp::configure({.allowPdf = true});
+        std::string in = fixture("private.pdf");
+        for (const char *secret : {"Secret Author", "SecretCreator", "SecretProducer", "Secret Title", "xmpmeta",
+                                   "secret-script", "secret attachment", "/JavaScript", "/EmbeddedFile", "/OpenAction"})
+            test::check(count(in, secret) > 0, std::string("private.pdf really has: ") + secret);
+        auto info = image::detect(in);
+        test::check(info && info->format == image::Format::Pdf, "private.pdf detected as PDF");
+        auto c = image::cleanOriginal(in, *info);
+        test::check(c.method == "pdf-cleaned" && c.removed >= 8, "PDF cleaned (" + std::to_string(c.removed) + " entries removed)");
+        for (const char *secret : {"Secret Author", "SecretCreator", "SecretProducer", "Secret Title", "xmpmeta",
+                                   "secret-script", "secret attachment", "/JavaScript", "/EmbeddedFile", "/OpenAction",
+                                   "/FileAttachment", "/Metadata", "/AA"})
+            test::check(count(c.bytes, secret) == 0, std::string("cleaned PDF has no ") + secret);
+        test::check(c.bytes.compare(0, 5, "%PDF-") == 0, "still a PDF");
+        auto before = vipspp::metadata(in, {.allowPdf = true}), after = vipspp::metadata(c.bytes, {.allowPdf = true});
+        test::check(after.pages == 2 && after.pages == before.pages && after.width == before.width && after.height == before.height,
+                    "same pages and page size");
+        auto page = [](const std::string &b, int p, int l, int t, int w, int h) {
+            return vipspp::Image::load(b, {.page = p, .allowPdf = true}).crop(l, t, w, h).png().toBuffer();
+        };
+        test::check(page(c.bytes, 1, 0, 0, 200, 300) == page(in, 1, 0, 0, 200, 300), "page 2 renders pixel-identical");
+        // page 1: identical except the removed attachment's paper-clip icon (bottom left, 10..30 pt)
+        test::check(page(c.bytes, 0, 40, 0, 260, 200) == page(in, 0, 40, 0, 260, 200) &&
+                        page(c.bytes, 0, 0, 0, 40, 160) == page(in, 0, 0, 0, 40, 160),
+                    "page 1 renders pixel-identical outside the removed attachment icon");
+        test::check(count(c.bytes, "/Link") == 1, "the link annotation itself is kept (only its script removed)");
+        auto again = image::cleanPdf(c.bytes);
+        test::check(again.removed == 0, "cleaning twice removes nothing more");
+        // a plain PDF goes through too
+        auto plain = image::cleanPdf(fixture("pages.pdf"));
+        test::check(vipspp::metadata(plain.bytes, {.allowPdf = true}).pages == 2, "pages.pdf survives cleaning");
+        // fail closed: garbage / truncated PDFs throw (the upload is refused)
+        bool threw = false;
+        try {
+            image::cleanPdf("%PDF-1.4\nnot really a pdf");
+        } catch (const std::runtime_error &) {
+            threw = true;
+        }
+        test::check(threw, "broken PDF -> error, never stored uncleaned");
+        bool survived = true;
+        for (std::size_t len = 0; len < in.size(); len += 97) {
+            try {
+                image::cleanPdf(std::string_view(in).substr(0, len));
+            } catch (const std::runtime_error &) {
+            } catch (...) {
+                survived = false;
+            }
+        }
+        test::check(survived, "truncated PDFs only ever throw runtime_error");
+    }
+
     return test::report();
 }
