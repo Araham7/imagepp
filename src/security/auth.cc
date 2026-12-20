@@ -203,7 +203,41 @@ Principal Authenticator::verifyUpload(const std::map<std::string, std::string> &
     return p;
 }
 
+std::string Authenticator::sessionSalt(const std::string &actor) {
+    if (actor == "root") {
+        if (root_.empty()) return "open";
+        return crypto::createHash("sha256").update("imagepp:root-session:v1:" + root_).digest("hex").substr(0, 32);
+    }
+    auto found = app(actor);
+    return found ? found->first.salt : std::string();
+}
+
+std::optional<Principal> Authenticator::current(const std::string &actor, const std::string &salt) {
+    if (salt.empty()) return std::nullopt;
+    if (actor == "root") {
+        if (!safeEqual(sessionSalt("root"), salt)) return std::nullopt;
+        return Principal{"root", "root", Admin};
+    }
+    auto found = app(actor);
+    if (!found || !safeEqual(found->first.salt, salt)) return std::nullopt;
+    touch(actor);
+    return principalOf(found->first);
+}
+
+std::optional<std::string> Authenticator::systemSecret() const {
+    if (master_.empty()) return std::nullopt;
+    return deriveSecret(master_, kSystemSigner, root_.empty() ? std::string("open") : root_);
+}
+
 UrlCheck Authenticator::verifyUrl(const UrlToken &token, const std::string &rest, std::int64_t now, unsigned *perms) {
+    if (token.appId == kSystemSigner) {
+        auto secret = systemSecret();
+        if (!secret) return UrlCheck::UnknownApp;
+        if (!safeEqual(token.mac, urlMac(*secret, rest, token.expires))) return UrlCheck::BadSignature;
+        if (token.expires && now > token.expires) return UrlCheck::Expired;
+        if (perms) *perms = Read | Moderate;
+        return UrlCheck::Ok;
+    }
     auto found = app(token.appId);
     if (!found) return UrlCheck::UnknownApp;
     if (!safeEqual(token.mac, urlMac(found->second, rest, token.expires))) return UrlCheck::BadSignature;

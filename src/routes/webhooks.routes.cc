@@ -242,7 +242,7 @@ void moderationRoutes(express::Router &r, const Services &services) {
     auto mod = services.moderation;
     auto meta = services.metadata;
 
-    r.get("/moderation", need(Moderate), [meta](express::Req req, express::Res res) -> express::Task<> {
+    r.get("/moderation", need(Moderate), [meta, S](express::Req req, express::Res res) -> express::Task<> {
         metadata::SearchQuery q;
         q.moderation = req.query("status", "pending");
         if (!images::validStatus(q.moderation)) throw express::HttpError(400, "status: pending, approved or rejected");
@@ -260,6 +260,7 @@ void moderationRoutes(express::Router &r, const Services &services) {
         auto [rows, total] = co_await express::offload([meta, q] { return std::make_pair(meta->search(q), meta->countSearch(q)); });
         express::Json list(::Json::arrayValue);
         for (const auto &row : rows) list.append(imageJson(row, req));
+        if (!req.query("thumb").empty()) addThumbnails(list, rows, req, S);  // Stage 9: dashboard queue
         res.json(express::obj("status", q.moderation, "total", static_cast<int64_t>(total), "count",
                               static_cast<int64_t>(rows.size()), "limit", q.limit, "offset", q.offset, "images", list));
     });

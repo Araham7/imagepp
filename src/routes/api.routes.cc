@@ -273,8 +273,15 @@ express::Router api(const Services &services) {
 
     // every /api/v1 request: per-IP rate limit first (also slows down key guessing), then who is it
     const long long fifteenMinutes = 15 * 60 * 1000;
+    // live events (Stage 9) reconnect after every batch: their own limit, not the general one
+    eventRoutes(r, services);
     r.use(express::rateLimit({.windowMs = fifteenMinutes, .limit = c.apiRateLimit}));
-    r.use(middlewares::authenticate(auth));
+    r.use(middlewares::authenticate(auth, services.sessions));
+    if (auto usage = services.usage)  // daily counters per caller (Stage 9)
+        r.use([usage](express::Req req, express::Res, express::Next next) {
+            if (req.method() != "OPTIONS") usage->apiCall(actorOf(req));
+            next();
+        });
     auto uploadLimit = express::rateLimit(
         {.windowMs = fifteenMinutes, .limit = c.uploadRateLimit, .message = "Too many uploads, try again later"});
 
@@ -510,17 +517,19 @@ express::Router api(const Services &services) {
             j["eager"] = e;
         }
         audit(S, req, "image.upload", out.rec.id, "{\"how\":\"" + how + "\"}");
+        if (S.usage) S.usage->upload(actorOf(req), static_cast<std::int64_t>(out.rec.bytes));
         if (out.rec.moderation == "pending" && S.webhooks) S.webhooks->emit("moderation.pending", out.rec, baseUrl(req));
         res.status(201).json(j);
     });
 
     // list + search: GET /api/v1/images?folder=avatars&recursive=true&tag=a,b&anyTag=x,y&format=png
     //   &access=private&context.userId=42&q=text&minWidth=&maxWidth=&minBytes=&createdAfter=&sort=bytes&order=asc
-    auto search = [meta](express::Req req, express::Res res) -> express::Task<> {
+    auto search = [meta, S](express::Req req, express::Res res) -> express::Task<> {
         auto q = searchQuery(req);
         auto [rows, total] = co_await express::offload([meta, q] { return std::make_pair(meta->search(q), meta->countSearch(q)); });
         express::Json list(::Json::arrayValue);
         for (const auto &row : rows) list.append(imageJson(row, req));
+        if (!req.query("thumb").empty()) addThumbnails(list, rows, req, S);  // Stage 9: dashboard grid
         res.json(express::obj("total", static_cast<int64_t>(total), "count", static_cast<int64_t>(rows.size()), "limit",
                               q.limit, "offset", q.offset, "images", list));
     };
@@ -701,6 +710,7 @@ express::Router api(const Services &services) {
     securityRoutes(r, services);
     webhookRoutes(r, services);
     moderationRoutes(r, services);
+    dashboardRoutes(r, services);
     return r;
 }
 

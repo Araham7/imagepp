@@ -125,6 +125,15 @@ class Webhooks {
     // a delivered / failed / pending delivery is sent again now (attempts start from 0); false if unknown
     bool redeliver(std::int64_t deliveryId);
 
+    // Stage 9: every event is also handed here (the dashboard's live events), whether or not an
+    // endpoint wants it and even with WEBHOOKS=false. Set before start(); must not block.
+    struct Observer {
+        // rec: the image as it is now (nullptr for emitById / image.purged)
+        std::function<void(const std::string &type, const std::string &imageId, const metadata::ImageRecord *rec)> onEvent;
+        std::function<void(const metadata::WebhookDelivery &d)> onDelivery;  // after every attempt
+    };
+    void setObserver(Observer o) { observer_ = std::move(o); }
+
     // tests: write queued events and send what is due, right now, on this thread
     void runOnce();
     std::uint64_t sent() const { return sent_; }
@@ -158,6 +167,7 @@ class Webhooks {
     bool wake_ = false;
     std::thread worker_;
     std::mutex runMutex_;  // one runOnce / worker pass at a time
+    Observer observer_;
     std::atomic<std::uint64_t> sent_{0};
     std::int64_t lastPrune_ = 0;
 };

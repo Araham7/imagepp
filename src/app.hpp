@@ -12,6 +12,9 @@
 #include "images/watermarks.hpp"
 #include "security/audit_log.hpp"
 #include "security/auth.hpp"
+#include "security/sessions.hpp"
+#include "events/event_bus.hpp"
+#include "stats/usage.hpp"
 #include "metadata/metadata_store.hpp"
 #include "storage/storage.hpp"
 #include "webhooks/webhooks.hpp"
@@ -31,6 +34,9 @@ struct Services {
     std::shared_ptr<images::Watermarks> watermarks;     // automatic watermarks (Stage 10)
     std::shared_ptr<webhooks::Webhooks> webhooks;       // events to other servers (Stage 10c)
     std::shared_ptr<images::Moderation> moderation;     // approve / reject (Stage 10c)
+    std::shared_ptr<security::Sessions> sessions;       // dashboard logins (Stage 9)
+    std::shared_ptr<events::EventBus> events;           // live events for the dashboard (Stage 9)
+    std::shared_ptr<stats::Usage> usage;                // daily usage counters (Stage 9)
 };
 
 void buildApp(express::App &app, const Services &services);  // config::load() must have run

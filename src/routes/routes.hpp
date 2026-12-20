@@ -29,6 +29,16 @@ void webhookRoutes(express::Router &r, const Services &services);
 void moderationRoutes(express::Router &r, const Services &services);
 // the caller's name for "moderated by"
 std::string actorOf(const express::Req &req);
+// Stage 9, dashboard (dashboard.routes.cc): /session, /system, /stats, /stats/usage, tag rename /
+// delete, /transforms/validate; mounted inside api()
+void dashboardRoutes(express::Router &r, const Services &services);
+// GET /events (live events): mounted inside api() before its general rate limit
+void eventRoutes(express::Router &r, const Services &services);
+// ?thumb=w_320,h_320,c_fill on image lists: a "thumbnailUrl" per image (signed when it must be)
+void addThumbnails(express::Json &images, const std::vector<metadata::ImageRecord> &rows, const express::Req &req,
+                   const Services &services);
+// percent-encode a delivery path for the wire ('/' stays)
+std::string encodePath(const std::string &path);
 // cache statistics for /api/v1/cache/stats and /health
 express::Json cacheJson(const cache::CacheStats &s);
 

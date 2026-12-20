@@ -84,6 +84,15 @@ struct Config {
     std::vector<std::string> moderationFolders;  // manual moderation only for uploads into these folders (and below)
     int moderationRejectedTrashDays = 0;       // rejected images go to the trash after this many days (0 = stay hidden)
 
+    // Stage 9: dashboard (/admin) + its API helpers
+    bool adminEnabled = true;                  // serve the dashboard at /admin
+    std::string adminDir = "./admin";          // its built files (index.html, assets/)
+    int sessionIdleMinutes = 30;               // a dashboard login ends after this long without a request
+    int sessionMaxHours = 12;                  // ... and after this long in any case
+    int loginRateLimit = 5;                    // failed logins per IP per 15 minutes, then 429
+    int usageRetentionDays = 90;               // daily usage counters kept this long (0 = forever)
+    int maxEventStreams = 20;                  // open GET /api/v1/events connections at once
+
     // public base URL for links in API responses ("https://img.example.com"); empty = from the request
     std::string publicUrl;
 

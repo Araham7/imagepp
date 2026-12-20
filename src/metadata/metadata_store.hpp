@@ -202,6 +202,40 @@ struct DerivedStats {
     std::int64_t bytes = 0;
 };
 
+// a dashboard login (Stage 9). The cookie carries a random token; only its SHA-256 is stored.
+struct SessionRecord {
+    std::string tokenHash;     // hex sha256 of the cookie value
+    std::string actor;         // "root" or an app id
+    std::string salt;          // the app's salt at login (a rotated / revoked app ends its sessions)
+    std::string csrf;          // X-CSRF-Token for requests that change something
+    std::string ip, userAgent;
+    std::int64_t createdAt = 0, lastSeenAt = 0, expiresAt = 0;  // unix seconds
+};
+
+// numbers for the dashboard's home screen (Stage 9)
+struct LibraryStats {
+    std::int64_t images = 0, bytes = 0;            // live images, their current versions
+    std::int64_t privateImages = 0;
+    std::int64_t pending = 0, rejected = 0;        // moderation (live images)
+    std::int64_t trash = 0, trashBytes = 0;
+    std::int64_t versions = 0, versionBytes = 0;   // older versions kept
+    std::int64_t folders = 0, tags = 0;
+    struct Format {
+        std::string format;
+        std::int64_t images = 0, bytes = 0;
+    };
+    std::vector<Format> byFormat;                  // most images first
+    std::vector<std::pair<std::string, std::int64_t>> uploadsPerDay;  // "YYYY-MM-DD" (UTC) -> new images, oldest first
+};
+
+// one day of counters for one caller (Stage 9); written in batches, added to what is stored
+struct UsageRow {
+    std::string day;    // "YYYY-MM-DD" (UTC)
+    std::string actor;  // "root", an app id, "public" (image delivery), "anonymous"
+    std::int64_t apiCalls = 0, uploads = 0, uploadBytes = 0;
+    std::int64_t deliveries = 0, renders = 0, cacheHits = 0, bytesServed = 0;
+};
+
 class MetadataStore {
   public:
     virtual ~MetadataStore() = default;
@@ -319,6 +353,25 @@ class MetadataStore {
     virtual void removeDerived(const std::vector<std::string> &keys) = 0;
     virtual std::int64_t removeDerivedOf(const std::string &imageId) = 0;  // rows removed
     virtual std::int64_t removeAllDerived() = 0;
+
+    // ---- Stage 9: dashboard
+    virtual void insertSession(const SessionRecord &s) = 0;
+    virtual std::optional<SessionRecord> findSession(const std::string &tokenHash) const = 0;
+    virtual void touchSession(const std::string &tokenHash, std::int64_t when) = 0;
+    virtual bool removeSession(const std::string &tokenHash) = 0;
+    virtual std::int64_t removeSessionsOf(const std::string &actor) = 0;
+    // sessions past expiresAt or not seen since idleBefore; returns rows removed
+    virtual std::int64_t pruneSessions(std::int64_t now, std::int64_t idleBefore) = 0;
+    // keep only the `keep` newest sessions of an actor
+    virtual void trimSessions(const std::string &actor, int keep) = 0;
+    // uploadsPerDay counts images created at or after `since` (unix seconds)
+    virtual LibraryStats libraryStats(std::int64_t since) const = 0;
+    // every live or trashed image with tag `from` gets `to` instead; returns the image ids changed
+    virtual std::vector<std::string> renameTag(const std::string &from, const std::string &to) = 0;
+    virtual std::vector<std::string> removeTag(const std::string &tag) = 0;  // ids changed
+    virtual void addUsage(const std::vector<UsageRow> &rows) = 0;             // added to the stored counters
+    virtual std::vector<UsageRow> usageSince(const std::string &day) const = 0;  // day >= `day`, oldest first
+    virtual std::int64_t pruneUsage(const std::string &beforeDay) = 0;
 
     virtual void healthCheck() const = 0;  // throws MetadataError if the database cannot be used
 };

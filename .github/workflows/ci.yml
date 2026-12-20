@@ -45,6 +45,9 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+      - name: Dashboard API test (login, CSRF, stats, thumbnails, tags, bulk, events, usage, /admin)
+        run: tests/dashboard_api.sh build/imagepp
+
       - name: Smoke test (start server, upload, fetch)
         run: |
           export API_KEY=$(openssl rand -hex 32) MASTER_SECRET=$(openssl rand -hex 32)

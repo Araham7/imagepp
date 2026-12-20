@@ -289,6 +289,17 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) {
          "  at INTEGER NOT NULL, status INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',"
          "  duration_ms INTEGER NOT NULL DEFAULT 0)");
     exec("CREATE INDEX IF NOT EXISTS webhook_attempts_delivery ON webhook_attempts(delivery_id)");
+    // Stage 9: dashboard logins + daily usage counters
+    exec("CREATE TABLE IF NOT EXISTS sessions ("
+         "  token_hash TEXT PRIMARY KEY, actor TEXT NOT NULL, salt TEXT NOT NULL, csrf TEXT NOT NULL,"
+         "  ip TEXT NOT NULL DEFAULT '', user_agent TEXT NOT NULL DEFAULT '',"
+         "  created_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)");
+    exec("CREATE INDEX IF NOT EXISTS sessions_actor ON sessions(actor, created_at)");
+    exec("CREATE TABLE IF NOT EXISTS usage_daily ("
+         "  day TEXT NOT NULL, actor TEXT NOT NULL,"
+         "  api_calls INTEGER NOT NULL DEFAULT 0, uploads INTEGER NOT NULL DEFAULT 0, upload_bytes INTEGER NOT NULL DEFAULT 0,"
+         "  deliveries INTEGER NOT NULL DEFAULT 0, renders INTEGER NOT NULL DEFAULT 0, cache_hits INTEGER NOT NULL DEFAULT 0,"
+         "  bytes_served INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, actor))");
 }
 
 bool SqliteMetadataStore::hasColumn(const char *table, const char *column) const {
@@ -1217,6 +1228,222 @@ std::int64_t SqliteMetadataStore::pruneDeliveries(std::int64_t before) {
         removed = sqlite3_changes(db_);
     });
     return removed;
+}
+
+// ---- Stage 9: dashboard
+
+namespace {
+const char *SCOLUMNS = "token_hash, actor, salt, csrf, ip, user_agent, created_at, last_seen_at, expires_at";
+SessionRecord readSession(const Stmt &s) {
+    SessionRecord r;
+    r.tokenHash = s.text(0);
+    r.actor = s.text(1);
+    r.salt = s.text(2);
+    r.csrf = s.text(3);
+    r.ip = s.text(4);
+    r.userAgent = s.text(5);
+    r.createdAt = s.int64(6);
+    r.lastSeenAt = s.int64(7);
+    r.expiresAt = s.int64(8);
+    return r;
+}
+}  // namespace
+
+void SqliteMetadataStore::insertSession(const SessionRecord &r) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("INSERT INTO sessions (") + SCOLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").c_str());
+    s.bind(1, r.tokenHash).bind(2, r.actor).bind(3, r.salt).bind(4, r.csrf).bind(5, r.ip).bind(6, r.userAgent);
+    s.bind(7, r.createdAt).bind(8, r.lastSeenAt).bind(9, r.expiresAt);
+    s.step();
+}
+
+std::optional<SessionRecord> SqliteMetadataStore::findSession(const std::string &tokenHash) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + SCOLUMNS + " FROM sessions WHERE token_hash = ?").c_str());
+    s.bind(1, tokenHash);
+    if (!s.step()) return std::nullopt;
+    return readSession(s);
+}
+
+void SqliteMetadataStore::touchSession(const std::string &tokenHash, std::int64_t when) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "UPDATE sessions SET last_seen_at = ? WHERE token_hash = ? AND last_seen_at < ?");
+    s.bind(1, when).bind(2, tokenHash).bind(3, when);
+    s.step();
+}
+
+bool SqliteMetadataStore::removeSession(const std::string &tokenHash) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "DELETE FROM sessions WHERE token_hash = ?");
+    s.bind(1, tokenHash);
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
+std::int64_t SqliteMetadataStore::removeSessionsOf(const std::string &actor) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "DELETE FROM sessions WHERE actor = ?");
+    s.bind(1, actor);
+    s.step();
+    return sqlite3_changes(db_);
+}
+
+std::int64_t SqliteMetadataStore::pruneSessions(std::int64_t now, std::int64_t idleBefore) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at < ?");
+    s.bind(1, now).bind(2, idleBefore);
+    s.step();
+    return sqlite3_changes(db_);
+}
+
+void SqliteMetadataStore::trimSessions(const std::string &actor, int keep) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_,
+           "DELETE FROM sessions WHERE actor = ? AND token_hash NOT IN "
+           "(SELECT token_hash FROM sessions WHERE actor = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)");
+    s.bind(1, actor).bind(2, actor).bind(3, std::int64_t{keep});
+    s.step();
+}
+
+LibraryStats SqliteMetadataStore::libraryStats(std::int64_t since) const {
+    std::lock_guard<std::mutex> lk(m_);
+    LibraryStats st;
+    {
+        Stmt s(db_,
+               "SELECT count(*), coalesce(sum(bytes), 0), coalesce(sum(access = 'private'), 0), "
+               "coalesce(sum(moderation = 'pending'), 0), coalesce(sum(moderation = 'rejected'), 0) "
+               "FROM images WHERE deleted_at = 0");
+        s.step();
+        st.images = s.int64(0);
+        st.bytes = s.int64(1);
+        st.privateImages = s.int64(2);
+        st.pending = s.int64(3);
+        st.rejected = s.int64(4);
+    }
+    {
+        Stmt s(db_, "SELECT count(*), coalesce(sum(bytes), 0) FROM images WHERE deleted_at != 0");
+        s.step();
+        st.trash = s.int64(0);
+        st.trashBytes = s.int64(1);
+    }
+    {
+        Stmt s(db_, "SELECT count(*), coalesce(sum(bytes), 0) FROM image_versions");
+        s.step();
+        st.versions = s.int64(0);
+        st.versionBytes = s.int64(1);
+    }
+    {
+        Stmt s(db_, "SELECT count(DISTINCT folder) FROM images WHERE deleted_at = 0 AND folder != ''");
+        s.step();
+        st.folders = s.int64(0);
+    }
+    {
+        Stmt s(db_, "SELECT count(DISTINCT t.tag) FROM image_tags t JOIN images i ON i.id = t.image_id WHERE i.deleted_at = 0");
+        s.step();
+        st.tags = s.int64(0);
+    }
+    {
+        Stmt s(db_,
+               "SELECT format, count(*), coalesce(sum(bytes), 0) FROM images WHERE deleted_at = 0 "
+               "GROUP BY format ORDER BY count(*) DESC, format");
+        while (s.step()) st.byFormat.push_back({s.text(0), s.int64(1), s.int64(2)});
+    }
+    {
+        Stmt s(db_,
+               "SELECT date(created_at, 'unixepoch') AS d, count(*) FROM images WHERE created_at >= ? "
+               "GROUP BY d ORDER BY d");
+        s.bind(1, since);
+        while (s.step()) st.uploadsPerDay.emplace_back(s.text(0), s.int64(1));
+    }
+    return st;
+}
+
+std::vector<std::string> SqliteMetadataStore::renameTag(const std::string &from, const std::string &to) {
+    std::lock_guard<std::mutex> lk(m_);
+    std::vector<std::string> ids;
+    transaction(db_, [&] {
+        {
+            Stmt s(db_, "SELECT image_id FROM image_tags WHERE tag = ? ORDER BY image_id");
+            s.bind(1, from);
+            while (s.step()) ids.push_back(s.text(0));
+        }
+        if (ids.empty() || from == to) return;
+        {
+            Stmt s(db_, "INSERT OR IGNORE INTO image_tags (image_id, tag) SELECT image_id, ? FROM image_tags WHERE tag = ?");
+            s.bind(1, to).bind(2, from);
+            s.step();
+        }
+        Stmt d(db_, "DELETE FROM image_tags WHERE tag = ?");
+        d.bind(1, from);
+        d.step();
+    });
+    return ids;
+}
+
+std::vector<std::string> SqliteMetadataStore::removeTag(const std::string &tag) {
+    std::lock_guard<std::mutex> lk(m_);
+    std::vector<std::string> ids;
+    transaction(db_, [&] {
+        {
+            Stmt s(db_, "SELECT image_id FROM image_tags WHERE tag = ? ORDER BY image_id");
+            s.bind(1, tag);
+            while (s.step()) ids.push_back(s.text(0));
+        }
+        Stmt d(db_, "DELETE FROM image_tags WHERE tag = ?");
+        d.bind(1, tag);
+        d.step();
+    });
+    return ids;
+}
+
+void SqliteMetadataStore::addUsage(const std::vector<UsageRow> &rows) {
+    if (rows.empty()) return;
+    std::lock_guard<std::mutex> lk(m_);
+    transaction(db_, [&] {
+        for (const auto &r : rows) {
+            Stmt s(db_,
+                   "INSERT INTO usage_daily (day, actor, api_calls, uploads, upload_bytes, deliveries, renders, cache_hits, bytes_served) "
+                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(day, actor) DO UPDATE SET "
+                   "api_calls = api_calls + excluded.api_calls, uploads = uploads + excluded.uploads, "
+                   "upload_bytes = upload_bytes + excluded.upload_bytes, deliveries = deliveries + excluded.deliveries, "
+                   "renders = renders + excluded.renders, cache_hits = cache_hits + excluded.cache_hits, "
+                   "bytes_served = bytes_served + excluded.bytes_served");
+            s.bind(1, r.day).bind(2, r.actor).bind(3, r.apiCalls).bind(4, r.uploads).bind(5, r.uploadBytes);
+            s.bind(6, r.deliveries).bind(7, r.renders).bind(8, r.cacheHits).bind(9, r.bytesServed);
+            s.step();
+        }
+    });
+}
+
+std::vector<UsageRow> SqliteMetadataStore::usageSince(const std::string &day) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_,
+           "SELECT day, actor, api_calls, uploads, upload_bytes, deliveries, renders, cache_hits, bytes_served "
+           "FROM usage_daily WHERE day >= ? ORDER BY day, actor");
+    s.bind(1, day);
+    std::vector<UsageRow> out;
+    while (s.step()) {
+        UsageRow r;
+        r.day = s.text(0);
+        r.actor = s.text(1);
+        r.apiCalls = s.int64(2);
+        r.uploads = s.int64(3);
+        r.uploadBytes = s.int64(4);
+        r.deliveries = s.int64(5);
+        r.renders = s.int64(6);
+        r.cacheHits = s.int64(7);
+        r.bytesServed = s.int64(8);
+        out.push_back(std::move(r));
+    }
+    return out;
+}
+
+std::int64_t SqliteMetadataStore::pruneUsage(const std::string &beforeDay) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "DELETE FROM usage_daily WHERE day < ?");
+    s.bind(1, beforeDay);
+    s.step();
+    return sqlite3_changes(db_);
 }
 
 }  // namespace imagepp::metadata

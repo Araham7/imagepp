@@ -1,7 +1,8 @@
 /* Stage 5: organize images (mounted inside /api/v1).
 
      PATCH  /api/v1/images/:id   {"folder"?, "tags"?, "context"?, "access"?}       write
-     POST   /api/v1/images/bulk  {"ids": [...], "folder"?, "addTags"?, "removeTags"?, "access"?}   write
+     POST   /api/v1/images/bulk  {"ids": [...] | "query": {...}, "folder"?, "addTags"?, "removeTags"?, "access"?,
+                                  "delete"?, "dryRun"?}                            write
      GET    /api/v1/images/:id/duplicates                                          read
      GET    /api/v1/folders      ?prefix=avatars                                   read
      POST   /api/v1/folders/move {"from": "old", "to": "new"}                      write
@@ -15,6 +16,7 @@
 #include <set>
 
 #include "images/organize.hpp"
+#include "images/moderation.hpp"
 #include "images/presets.hpp"
 #include "middlewares/auth.middleware.hpp"
 #include "routes/ids.hpp"
@@ -34,6 +36,42 @@ std::string accessValue(const express::Json &v) {
     std::string a = v.isString() ? v.asString() : "";
     if (a != "public" && a != "private") throw std::invalid_argument("access: public or private");
     return a;
+}
+
+// {"folder", "recursive", "tag", "anyTag", "format", "access", "moderation", "q"} -> filters (400 on bad input)
+metadata::SearchQuery bulkQuery(const express::Json &j) {
+    if (!j.isObject()) throw express::HttpError(400, "query: an object like {\"folder\": \"avatars\", \"tag\": [\"old\"]}");
+    metadata::SearchQuery q;
+    auto tags = [&](const char *k) {
+        if (!j.isMember(k)) return std::vector<std::string>{};
+        if (j[k].isString()) return images::tagsFromCsv(j[k].asString());
+        return images::tagsFromJson(j[k]);
+    };
+    auto text = [&](const char *k) {
+        if (!j.isMember(k)) return std::string();
+        if (!j[k].isString()) throw std::invalid_argument(std::string("query.") + k + ": text");
+        return j[k].asString();
+    };
+    static const std::set<std::string> known = {"folder", "recursive", "tag", "anyTag", "format", "access", "moderation", "q"};
+    for (const auto &k : j.getMemberNames())
+        if (!known.count(k)) throw express::HttpError(400, "query." + k + ": unknown filter (use folder, recursive, tag, anyTag, format, access, moderation, q)");
+    try {
+        if (j.isMember("folder")) q.folder = images::normalizeFolder(text("folder"));
+        q.recursive = j["recursive"].isBool() && j["recursive"].asBool();
+        q.allTags = tags("tag");
+        q.anyTags = tags("anyTag");
+        q.format = text("format") == "jpg" ? "jpeg" : text("format");
+        q.access = text("access");
+        if (!q.access.empty() && q.access != "public" && q.access != "private") throw std::invalid_argument("query.access: public or private");
+        q.moderation = text("moderation");
+        if (!q.moderation.empty() && !images::validStatus(q.moderation))
+            throw std::invalid_argument("query.moderation: approved, pending or rejected");
+        q.text = text("q");
+        if (q.text.size() > 200) throw std::invalid_argument("query.q: at most 200 characters");
+    } catch (const std::invalid_argument &e) {
+        throw express::HttpError(400, e.what());
+    }
+    return q;
 }
 
 express::Json namedJson(const metadata::NamedTransformRecord &n) {
@@ -88,15 +126,27 @@ void organizeRoutes(express::Router &r, const Services &services) {
     });
 
     // ---- many images at once
+    // ids: up to 100 images by id; query (Stage 9): every image matching filters, up to 1000
+    //   {"query": {"folder", "recursive", "tag", "anyTag", "format", "access", "moderation", "q"}}
+    // dryRun: only count (and list the first 100 ids); delete: true moves them to the trash
     r.post("/images/bulk", need(Write), [meta, S](express::Req req, express::Res res) -> express::Task<> {
         const auto &b = req.json();
-        if (!b.isObject() || !b["ids"].isArray() || b["ids"].empty() || b["ids"].size() > 100)
-            throw express::HttpError(400, "Send JSON like {\"ids\": [\"a\", \"b\"], \"folder\": \"avatars\", \"addTags\": [\"x\"]} (1-100 ids)");
+        const char *usage = "Send JSON like {\"ids\": [\"a\", \"b\"], \"folder\": \"avatars\", \"addTags\": [\"x\"]} (1-100 ids) "
+                            "or {\"query\": {\"folder\": \"old\", \"tag\": [\"x\"]}, \"addTags\": [\"y\"], \"dryRun\": true} (up to 1000 images)";
+        if (!b.isObject() || b.isMember("ids") == b.isMember("query")) throw express::HttpError(400, usage);
         std::vector<std::string> ids;
-        for (const auto &v : b["ids"]) {
-            if (!v.isString() || !isImageId(v.asString())) throw express::HttpError(400, "ids: image ids");
-            ids.push_back(v.asString());
+        std::optional<metadata::SearchQuery> query;
+        if (b.isMember("ids")) {
+            if (!b["ids"].isArray() || b["ids"].empty() || b["ids"].size() > 100) throw express::HttpError(400, usage);
+            for (const auto &v : b["ids"]) {
+                if (!v.isString() || !isImageId(v.asString())) throw express::HttpError(400, "ids: image ids");
+                ids.push_back(v.asString());
+            }
+        } else {
+            query = bulkQuery(b["query"]);
         }
+        bool dryRun = b["dryRun"].isBool() && b["dryRun"].asBool();
+        bool trash = b["delete"].isBool() && b["delete"].asBool();
         std::optional<std::string> folder, access;
         std::vector<std::string> add, remove;
         try {
@@ -110,8 +160,64 @@ void organizeRoutes(express::Router &r, const Services &services) {
         } catch (const std::invalid_argument &e) {
             throw express::HttpError(400, e.what());
         }
-        if (!folder && add.empty() && remove.empty() && !access)
-            throw express::HttpError(400, "Nothing to do: give folder, addTags, removeTags or access");
+        bool edits = folder || !add.empty() || !remove.empty() || access;
+        if (trash && edits) throw express::HttpError(400, "delete: true can't be combined with folder, tags or access");
+        if (!edits && !trash && !dryRun)
+            throw express::HttpError(400, "Nothing to do: give folder, addTags, removeTags, access or delete (or dryRun)");
+
+        // ---- which images
+        if (query) {
+            auto q = *query;
+            auto found = co_await express::offload([meta, q]() mutable -> std::optional<std::vector<std::string>> {
+                if (meta->countSearch(q) > 1000) return std::nullopt;
+                q.limit = 1000;
+                q.offset = 0;
+                std::vector<std::string> out;
+                for (const auto &rec : meta->search(q)) out.push_back(rec.id);
+                return out;
+            });
+            if (!found) throw express::HttpError(400, "More than 1000 images match: narrow the query (or work folder by folder)");
+            ids = std::move(*found);
+        }
+        if (dryRun) {
+            auto existing = co_await express::offload([meta, ids] {
+                std::vector<std::string> out;
+                for (const auto &id : ids)
+                    if (meta->find(id)) out.push_back(id);
+                return out;
+            });
+            express::Json first(::Json::arrayValue);
+            for (std::size_t i = 0; i < existing.size() && i < 100; i++) first.append(existing[i]);
+            res.json(express::obj("dryRun", true, "matched", static_cast<int64_t>(existing.size()), "ids", first));
+            co_return;
+        }
+
+        // ---- delete: into the trash (or for good when the trash is off)
+        if (trash) {
+            auto svc = S.images;
+            if (!svc) throw express::HttpError(503, "Deleting is not set up on this server");
+            auto [removed, missing] = co_await express::offload([svc, ids] {
+                std::vector<metadata::ImageRecord> done;
+                std::vector<std::string> gone;
+                for (const auto &id : ids) {
+                    try {
+                        done.push_back(svc->remove(id, false));
+                    } catch (const express::HttpError &e) {
+                        if (e.status() != 404) throw;
+                        gone.push_back(id);
+                    }
+                }
+                return std::make_pair(done, gone);
+            });
+            express::Json m(::Json::arrayValue);
+            for (const auto &id : missing) m.append(id);
+            audit(S, req, "image.bulk_delete", "", "{\"deleted\":" + std::to_string(removed.size()) + "}");
+            if (S.webhooks && svc->trashEnabled())
+                for (const auto &rec : removed) S.webhooks->emit("image.deleted", rec, baseUrl(req));
+            res.json(express::obj("deleted", static_cast<int64_t>(removed.size()), "missing", m, "trash", svc->trashEnabled()));
+            co_return;
+        }
+
         auto [updated, missing] = co_await express::offload([meta, ids, folder, add, remove, access] {
             std::int64_t n = 0;
             std::vector<std::string> gone;
@@ -143,7 +249,9 @@ void organizeRoutes(express::Router &r, const Services &services) {
                 if (!gone.count(id))
                     if (auto rec = meta->find(id)) S.webhooks->emit("image.updated", *rec, baseUrl(req));
         }
-        res.json(express::obj("updated", static_cast<int64_t>(updated), "missing", m));
+        express::Json out = express::obj("updated", static_cast<int64_t>(updated), "missing", m);
+        if (query) out["matched"] = static_cast<int64_t>(ids.size());
+        res.json(out);
     });
 
     r.get("/images/:id/duplicates", need(Read), [meta](express::Req req, express::Res res) -> express::Task<> {

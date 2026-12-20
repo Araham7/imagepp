@@ -237,6 +237,13 @@ bool Webhooks::remove(const std::string &id) { return meta_->removeWebhook(id); 
 // ---------------------------------------------------------------- events
 
 void Webhooks::enqueue(Event e) {
+    if (observer_.onEvent && e.onlyWebhook.empty()) {
+        try {
+            observer_.onEvent(e.type, e.imageId, e.rec ? &*e.rec : nullptr);
+        } catch (const std::exception &) {
+            // live events are a convenience; never fail the caller over them
+        }
+    }
     if (!opt_.enabled) return;
     {
         std::lock_guard<std::mutex> lk(m_);
@@ -393,6 +400,12 @@ void Webhooks::deliver(metadata::WebhookDelivery d) {
         else d.nextAttemptAt = now + wait;
     }
     meta_->recordAttempt(d, a);
+    if (observer_.onDelivery) {
+        try {
+            observer_.onDelivery(d);
+        } catch (const std::exception &) {
+        }
+    }
 }
 
 void Webhooks::sendDue() {

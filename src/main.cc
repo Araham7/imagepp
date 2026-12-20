@@ -131,6 +131,59 @@ int main() {
                 std::printf("⚠️  MODERATION_FOLDERS is set but MODERATION is not manual: the folders are ignored\n");
         }
 
+        // Stage 9: dashboard logins, live events, usage counters
+        services.sessions = std::make_shared<imagepp::security::Sessions>(
+            services.metadata, services.auth,
+            imagepp::security::SessionOptions{.idleSeconds = c.sessionIdleMinutes * 60,
+                                              .maxSeconds = c.sessionMaxHours * 3600,
+                                              .loginLimit = c.loginRateLimit});
+        services.events = std::make_shared<imagepp::events::EventBus>(500, c.maxEventStreams);
+        services.usage = std::make_shared<imagepp::stats::Usage>(services.metadata, c.usageRetentionDays);
+        services.usage->start(60);
+        {
+            std::weak_ptr<imagepp::events::EventBus> bus = services.events;
+            services.webhooks->setObserver(imagepp::webhooks::Webhooks::Observer{
+                .onEvent =
+                    [bus](const std::string &type, const std::string &id, const imagepp::metadata::ImageRecord *rec) {
+                        auto b = bus.lock();
+                        if (!b) return;
+                        express::Json d = express::obj("id", rec ? rec->id : id);
+                        if (rec) {
+                            d["folder"] = rec->folder;
+                            d["format"] = rec->format;
+                            d["bytes"] = static_cast<int64_t>(rec->bytes);
+                            d["version"] = rec->version;
+                            d["access"] = rec->access.empty() ? "public" : rec->access;
+                            d["moderation"] = rec->moderation.empty() ? "approved" : rec->moderation;
+                        }
+                        b->publish(type, d);
+                    },
+                .onDelivery =
+                    [bus](const imagepp::metadata::WebhookDelivery &dl) {
+                        auto b = bus.lock();
+                        if (!b || dl.status == "pending") return;  // only the final word: delivered / failed
+                        b->publish(dl.status == "delivered" ? "webhook.delivered" : "webhook.failed",
+                                   express::obj("webhookId", dl.webhookId, "deliveryId", static_cast<int64_t>(dl.id), "event",
+                                                dl.type, "eventId", dl.eventId, "attempts", dl.attempts, "lastStatus", dl.lastStatus));
+                    }});
+        }
+        {
+            // expired dashboard logins are forgotten once an hour
+            std::weak_ptr<imagepp::security::Sessions> weak = services.sessions;
+            drogon::app().getLoop()->runEvery(3600.0, [weak] {
+                if (auto s = weak.lock()) {
+                    try {
+                        s->prune();
+                    } catch (const std::exception &e) {
+                        std::fprintf(stderr, "sessions: %s\n", e.what());
+                    }
+                }
+            });
+        }
+        std::printf("🧭 Dashboard: %s; logins end after %d min idle / %d h; live events: %s\n",
+                    c.adminEnabled ? ("/admin (" + c.adminDir + ")").c_str() : "OFF (ADMIN_ENABLED=false)",
+                    c.sessionIdleMinutes, c.sessionMaxHours, c.maxEventStreams > 0 ? "on" : "off");
+
         // Drogon parks big request bodies in <upload path>/tmp; keep that inside data/, not in the repo root
         drogon::app().setUploadPath(c.tmpDir);
 

@@ -629,6 +629,47 @@ sends `moderation.pending`). With `MODERATION_REJECTED_TRASH_DAYS=30` rejected i
 trash 30 days after the decision; with `0` (default) they stay, hidden. Automatic moderation
 (`"auto"`) comes in a later version.
 
+## Dashboard API (Stage 9)
+
+The dashboard is served by imagepp itself at **`/admin`** (a single-page app in `ADMIN_DIR`; this
+release ships a small placeholder page that logs in and shows live events). Its backend is part
+of `/api/v1`, so scripts can use the same routes with a key.
+
+**Login with a cookie instead of a key.** `POST /api/v1/session {"key": "<API_KEY or appId:secret>"}`
+answers with an `ipp_session` cookie (HttpOnly, SameSite=Strict, Path=/api/v1, Secure on HTTPS)
+and a `csrfToken`. Every `/api/v1` route then accepts the cookie in place of
+`Authorization`; requests that change something (not GET / HEAD) must also send
+`X-CSRF-Token: <csrfToken>`, and a cross-site `Origin` is refused.
+
+- Only keys with `admin` or `moderate` may log in (root `API_KEY` counts as admin).
+- A login ends after `SESSION_IDLE_MINUTES` (30) without a request, after `SESSION_MAX_HOURS` (12)
+  in any case, on logout, and **at once** when its app is rotated, revoked or loses `admin` /
+  `moderate` (or `API_KEY` changes). At most 20 logins per key.
+- The database stores only a SHA-256 of the cookie value. `LOGIN_RATE_LIMIT` (5) failed logins per
+  IP per 15 minutes, then 429. Logins, logouts and failed logins go to the audit log.
+
+**Thumbnails.** `GET /api/v1/images`, `/search` and `/moderation` take `?thumb=w_320,h_320,c_fill`:
+every image gets a `thumbnailUrl`. Public, approved images get a plain versioned URL
+(`/img/v3/w_320,h_320,c_fill/<id>`, cached for a year); private and pending ones get a URL signed
+by the server's own signer (`s--_sys.…--`, valid 10–20 minutes, needs `MASTER_SECRET`). Root can
+now call `POST /api/v1/sign/url` too (same signer), for the transform playground.
+
+**Live events.** `GET /api/v1/events` is a Server-Sent Events stream with the same event names as
+webhooks (`image.uploaded`, `moderation.pending`, …, plus `webhook.delivered` / `webhook.failed`).
+Each answer carries the events since `Last-Event-ID` (or `?after=`) as soon as there is one, or a
+`ping` after 25 s; the browser's `EventSource` reconnects by itself with `Last-Event-ID`, so
+nothing is missed. The last 500 events are kept in memory; a `resync` event means some were
+missed (reload the lists). `?format=json&after=<id>&wait=0..30` gives the same as JSON (long
+polling, handy in Postman). Admin keys see every event, `read` keys image + moderation events,
+`moderate`-only keys moderation events. At most `MAX_EVENT_STREAMS` (20) listeners at once.
+
+```js
+const es = new EventSource('/api/v1/events');            // the session cookie is sent by itself
+es.addEventListener('image.uploaded', (e) => console.log(JSON.parse(e.data)));
+```
+
+A Postman collection with every route is in [`docs/postman/`](docs/postman/).
+
 ## API
 
 | Method & path               | What it does                                   | Responses                         |
@@ -647,7 +688,7 @@ trash 30 days after the decision; with `0` (default) they stay, hidden. Automati
 | `POST /api/v1/images/:id/rename` 🔑 | new id, JSON `{"id": "..."}`             | 200 · 400 · 401 · 404 · 409 · 422 |
 | `POST /api/v1/images/:id/access` 🔑 | `{"access": "private" \| "public"}`     | 200 · 400 · 401 · 403 · 404       |
 | `PATCH /api/v1/images/:id` 🔑 | folder, tags, context, access                 | 200 · 400 · 401 · 403 · 404       |
-| `POST /api/v1/images/bulk` 🔑 | same for up to 100 images                      | 200 · 400 · 401 · 403             |
+| `POST /api/v1/images/bulk` 🔑 | same for up to 100 `ids`, or up to 1000 images by `query` (+ `delete`, `dryRun`) | 200 · 400 · 401 · 403 |
 | `GET /api/v1/images/:id/duplicates` 🔑 | images with the same bytes            | 200 · 401 · 404                   |
 | `GET /api/v1/search` 🔑       | same as `GET /api/v1/images` (filters above)   | 200 · 400 · 401                   |
 | `GET /api/v1/folders` · `POST /api/v1/folders/move` 🔑 | list / move folders   | 200 · 400 · 401 · 403             |
@@ -675,6 +716,17 @@ trash 30 days after the decision; with `0` (default) they stay, hidden. Automati
 | `DELETE /api/v1/images/:id/cache` 🔑 | delete this image's cached results     | 200 `{removed}` · 401 · 404       |
 | `DELETE /api/v1/cache` 🔑     | delete every cached result                     | 200 `{removed}` · 401             |
 | `GET /api/v1/cache/stats` 🔑  | cache size and hit counters                    | 200 · 401                         |
+| `POST /api/v1/session`      | dashboard login `{"key"}` → cookie + `csrfToken` | 201 · 400 · 401 · 403 · 429 |
+| `GET /api/v1/session` 🍪     | the logged-in key, `csrfToken`, expiry         | 200 · 401                         |
+| `DELETE /api/v1/session` 🍪  | log out (clears the cookie)                    | 204 · 403                         |
+| `GET /api/v1/system` 🔑      | version, features, limits, moderation mode (no secrets) | 200 · 401              |
+| `GET /api/v1/stats` 🔑       | images, bytes, by format, pending, trash, versions, uploads per day (30) | 200 · 401 · 403 |
+| `GET /api/v1/stats/usage` 🔑 | per day + per key: API calls, uploads, deliveries, renders, bytes served (`?days=30`, admin) | 200 · 400 · 401 · 403 |
+| `GET /api/v1/events` 🔑      | live events (SSE; `?format=json&after&wait`)   | 200 · 400 · 401 · 403 · 503       |
+| `POST /api/v1/tags/rename` 🔑 | `{"from", "to"}` on every image (merges)      | 200 · 400 · 401 · 403             |
+| `DELETE /api/v1/tags/:tag` 🔑 | remove a tag from every image                 | 200 · 400 · 401 · 403             |
+| `POST /api/v1/transforms/validate` 🔑 | is a transformation valid? `{ok, canonical, errors}` | 200 · 400 · 401   |
+| `GET /admin`                | the dashboard (static files from `ADMIN_DIR`)  | 200 · 301 · 404 · 503             |
 | `GET /img/:id`              | the original image (public)                    | 200 · 304 · 404                   |
 | `GET /img/:transformation/:id` | resized / converted image (public)          | 200 · 304 · 400 · 404 · 422 · 503 |
 | `GET /img/:component/…/:id` | several components, e.g. layers: `w_800/l_logo,g_south_east` | 200 · 304 · 400 · 401 · 403 · 404 |
@@ -683,7 +735,7 @@ trash 30 days after the decision; with `0` (default) they stay, hidden. Automati
 | `GET /img/s--…--/…`         | signed URL (needed for private images / `SIGNED_DELIVERY`) | 200 · 304 · 401 · 404 · 503 |
 | `GET /health`               | storage + database check (public)              | 200 · 503                         |
 
-🔑 = needs the API key.
+🔑 = needs the API key (or the dashboard's session cookie). 🍪 = the session cookie.
 
 Upload errors:
 
@@ -756,6 +808,13 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `MODERATION`      | `off`                | `manual`: new uploads wait for approval           |
 | `MODERATION_FOLDERS` | *(empty)*         | with `manual`: only these folders (comma-separated, and below) |
 | `MODERATION_REJECTED_TRASH_DAYS` | `0`   | move rejected images to the trash after N days (0 = keep hidden) |
+| `ADMIN_ENABLED`   | `true`               | serve the dashboard at `/admin`                   |
+| `ADMIN_DIR`       | `./admin` (Docker: `/opt/imagepp/admin`) | the dashboard's files (`index.html`, `assets/`) |
+| `SESSION_IDLE_MINUTES` | `30`            | a dashboard login ends after this long without a request (1–1440) |
+| `SESSION_MAX_HOURS` | `12`               | … and after this long in any case (1–720)         |
+| `LOGIN_RATE_LIMIT` | `5`                 | failed logins per IP per 15 minutes, then 429     |
+| `USAGE_RETENTION_DAYS` | `90`            | days of usage counters kept (`0` = forever)       |
+| `MAX_EVENT_STREAMS` | `20`               | live event listeners at once (`0` = off)          |
 
 ## Layout
 
@@ -791,6 +850,7 @@ src/
   routes/security.routes.cc      /api/v1/apps, /sign/url, /sign/upload, /audit
   routes/organize.routes.cc      PATCH / bulk / folders / tags / duplicates / presets / transforms
   routes/webhooks.routes.cc      /api/v1/webhooks, /api/v1/moderation, approve / reject
+  routes/dashboard.routes.cc     /api/v1/session, /system, /stats, /stats/usage, /events, tags, validate, thumbnails
   net/remote_fetch.*             upload from URL and webhook POSTs, SSRF-safe (libcurl)
   routes/health.routes.cc        /  and  /health
   routes/ids.hpp                 random public ids, chosen ids, v<n> tokens
@@ -798,11 +858,16 @@ src/
   security/auth.*                root key, app keys, permissions, URL / upload signature checks
   security/signing.*             app secrets, signed URL tokens, upload signatures (pure functions)
   security/audit_log.*           batched audit log writer
+  security/sessions.*            dashboard logins: cookie tokens (hashed), idle / max expiry, CSRF, failed-login limit
+  events/event_bus.*             live events in memory for GET /api/v1/events (long-held SSE answers)
+  stats/usage.*                  daily usage counters, written to SQLite once a minute
   middlewares/error.*            404 + error JSON, imagepp errors -> HTTP status
+admin/                           the dashboard's files (placeholder until Stage 9a's app)
+docs/postman/                    Postman collection + environment for every route
 deploy/                          docker-compose.yml, Caddyfile, install / update / restore / backup scripts
 docs/deploy/                     Oracle Cloud, local / Raspberry Pi, backups
 tests/docker/                    container smoke test, deploy + backup / restore end-to-end test
-tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark, media, webhooks, moderation  (+ fixtures/)
+tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark, media, webhooks, moderation, dashboard  (+ fixtures/); dashboard_api.sh: the dashboard API end to end
 ```
 
 ### Two interfaces, swappable backends
@@ -829,7 +894,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 6. **Avatars** ✅ g_face (OpenCV), c_thumb zoom, r_ / bo_ / b_ / c_pad / c_crop / gravity, e_blur / e_grayscale, dpr + client hints, d_ fallbacks, initials avatars, placeholders
 7. **SDKs** ✅ [imagepp-sdk](https://github.com/Araham7/imagepp-sdk): `@imagepp/js`, `node`, `react`, `cli`, C++ client (upload widget: 7b)
 8. Deploy: **Docker image (amd64 + arm64), one-line installer, Caddy HTTPS, R2 backups + restore** ✅ (8a); S3 / MinIO storage, own-DB driver, CDN + invalidation
-9. Dashboard (media library, trash, versions, keys, usage reports)
+9. Dashboard: **backend API** ✅ (logins with cookie + CSRF, stats, usage, live events, thumbnails, tag + bulk tools); the app itself: 9a media library + upload, 9b folders / bulk / trash / versions / playground, 9c moderation / watermarks / webhooks / keys / settings
 10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a), **animated GIF / WebP, PDF pages** ✅ (10b), **webhooks + manual moderation** ✅ (10c); automatic moderation, background removal, auto-tagging, OCR
 11. Video + audio: streaming/resumable uploads, ffmpeg transcoding, thumbnails, HLS
 

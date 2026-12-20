@@ -91,6 +91,20 @@ class SqliteMetadataStore : public MetadataStore {
     bool resetDelivery(std::int64_t id, std::int64_t when) override;
     std::int64_t pruneDeliveries(std::int64_t before) override;
 
+    void insertSession(const SessionRecord &s) override;
+    std::optional<SessionRecord> findSession(const std::string &tokenHash) const override;
+    void touchSession(const std::string &tokenHash, std::int64_t when) override;
+    bool removeSession(const std::string &tokenHash) override;
+    std::int64_t removeSessionsOf(const std::string &actor) override;
+    std::int64_t pruneSessions(std::int64_t now, std::int64_t idleBefore) override;
+    void trimSessions(const std::string &actor, int keep) override;
+    LibraryStats libraryStats(std::int64_t since) const override;
+    std::vector<std::string> renameTag(const std::string &from, const std::string &to) override;
+    std::vector<std::string> removeTag(const std::string &tag) override;
+    void addUsage(const std::vector<UsageRow> &rows) override;
+    std::vector<UsageRow> usageSince(const std::string &day) const override;
+    std::int64_t pruneUsage(const std::string &beforeDay) override;
+
   private:
     void exec(const char *sql) const;
     bool hasColumn(const char *table, const char *column) const;

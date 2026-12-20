@@ -4,6 +4,9 @@
 #include "middlewares/error.middleware.hpp"
 #include "routes/routes.hpp"
 
+#include <cstdio>
+#include <filesystem>
+
 namespace imagepp {
 
 void buildApp(express::App &app, const Services &services) {
@@ -25,7 +28,47 @@ void buildApp(express::App &app, const Services &services) {
     // routes
     app.use("/", routes::health(services));
     app.use("/api/v1", routes::api(services));   // upload / list / info / delete
-    app.use("/img", routes::delivery(services));  // the images themselves (transforms: Stage 2)
+    // the images themselves (transforms: Stage 2); every image sent counts for /api/v1/stats/usage
+    if (auto usage = services.usage) {
+        app.use("/img", [usage](express::Req, express::Res res, express::Next next) {
+            res.onFinish([usage, res](const express::FinishInfo &i) {
+                if (i.status != 200) return;
+                std::string x = res.get("X-Cache");
+                usage->delivery(static_cast<std::int64_t>(i.bytes), x == "MISS", x == "HIT");
+            });
+            next();
+        });
+    }
+    app.use("/img", routes::delivery(services));
+
+    // Stage 9: the dashboard, a single-page app built into ADMIN_DIR (index.html + assets/)
+    if (c.adminEnabled) {
+        std::string dir = c.adminDir;
+        // "/admin" -> "/admin/" so the page's relative links work (the route also matches "/admin/")
+        app.get("/admin", [](express::Req req, express::Res res, express::Next next) {
+            std::string url = req.originalUrl();
+            if (url == "/admin") return res.redirect("/admin/", 301);
+            next();
+        });
+        app.use("/admin", [](express::Req, express::Res res, express::Next next) {
+            // the dashboard talks only to this server; nothing may frame it
+            res.set("Content-Security-Policy",
+                    "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+                    "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
+            res.set("X-Frame-Options", "DENY");
+            res.set("Referrer-Policy", "same-origin");
+            res.set("Cross-Origin-Resource-Policy", "same-origin");
+            next();
+        });
+        // hashed asset files never change; index.html is checked every time (a new release shows at once)
+        app.use("/admin/assets", express::serveStatic(dir + "/assets", {.maxAge = 31536000, .immutable = true, .fallthrough = false}));
+        app.use("/admin", express::serveStatic(dir, {.spaFallback = "index.html"}));
+        app.use("/admin", [dir](express::Req, express::Res res) {
+            res.status(503).type("text/plain").send("The dashboard is not installed: no index.html in ADMIN_DIR (" + dir + ")");
+        });
+        if (!std::filesystem::exists(std::filesystem::path(dir) / "index.html"))
+            std::printf("⚠️  Dashboard: no %s/index.html (set ADMIN_DIR, or ADMIN_ENABLED=false)\n", dir.c_str());
+    }
 
     // errors (must be last)
     middlewares::registerErrorMappings(app);

@@ -69,6 +69,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=build /src/imagepp/build/imagepp /usr/local/bin/imagepp
 COPY deploy/backup.sh /usr/local/bin/imagepp-backup
 COPY LICENSE THIRD-PARTY-NOTICES.md /usr/share/doc/imagepp/
+# the dashboard (/admin): static files, served by imagepp itself
+COPY admin /opt/imagepp/admin
 RUN chmod 755 /usr/local/bin/imagepp-backup
 
 ENV NODE_ENV=production \
@@ -77,6 +79,7 @@ ENV NODE_ENV=production \
     STORAGE_ROOT=/data/storage \
     TMP_DIR=/data/tmp \
     DB_PATH=/data/imagepp.db \
+    ADMIN_DIR=/opt/imagepp/admin \
     FACE_CASCADE=/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml
 
 USER imagepp

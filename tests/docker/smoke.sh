@@ -24,6 +24,9 @@ start
 B="http://localhost:$PORT"
 H="Authorization: Bearer $KEY"
 curl -fs "$B/health"; echo; ok "/health"
+curl -fs "$B/admin/" | grep -q "imagepp dashboard" && ok "/admin: dashboard page from /opt/imagepp/admin"
+curl -fs -c /tmp/smoke-jar -H 'Content-Type: application/json' -d "{\"key\":\"$KEY\"}" "$B/api/v1/session" | grep -q csrfToken \
+    && curl -fs -b /tmp/smoke-jar "$B/api/v1/stats" | grep -q '"images"' && ok "dashboard login (cookie) + /api/v1/stats"
 
 test "$(docker exec "$NAME" id -u)" = 10001 && ok "runs as non-root user 10001"
 docker exec "$NAME" test -s /usr/share/doc/imagepp/THIRD-PARTY-NOTICES.md && ok "third-party notices in the image"

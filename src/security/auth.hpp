@@ -77,6 +77,18 @@ class Authenticator {
     metadata::AppRecord update(const std::string &appId, std::optional<std::string> name, std::optional<unsigned> perms);
     std::string secretOf(const metadata::AppRecord &a) const { return deriveSecret(master_, a.id, a.salt); }
 
+    // ---- Stage 9: dashboard sessions + the system URL signer
+    // What a session remembers about its caller: the app's salt (rotate changes it) or, for root, a
+    // fingerprint of API_KEY. "" = unknown / revoked app.
+    std::string sessionSalt(const std::string &actor);
+    // the caller as it is now (current permissions); nullopt once the app is revoked or rotated,
+    // or API_KEY changed since `salt` was taken
+    std::optional<Principal> current(const std::string &actor, const std::string &salt);
+    // Signed preview URLs made by the server itself (dashboard thumbnails, root's /sign/url):
+    // app id "_sys", may read + see pending images. Its secret depends on MASTER_SECRET and API_KEY.
+    static constexpr const char *kSystemSigner = "_sys";
+    std::optional<std::string> systemSecret() const;
+
   private:
     // active app + its secret, from cache or the store
     std::optional<std::pair<metadata::AppRecord, std::string>> app(const std::string &appId);

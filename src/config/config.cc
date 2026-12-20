@@ -103,6 +103,13 @@ const Config &load(const std::string &envFile) {
         }
     }
     c.moderationRejectedTrashDays = static_cast<int>(env::getInt("MODERATION_REJECTED_TRASH_DAYS", 0));
+    c.adminEnabled = env::getBool("ADMIN_ENABLED", true);
+    c.adminDir = env::get("ADMIN_DIR", "./admin");
+    c.sessionIdleMinutes = static_cast<int>(env::getInt("SESSION_IDLE_MINUTES", 30));
+    c.sessionMaxHours = static_cast<int>(env::getInt("SESSION_MAX_HOURS", 12));
+    c.loginRateLimit = static_cast<int>(env::getInt("LOGIN_RATE_LIMIT", 5));
+    c.usageRetentionDays = static_cast<int>(env::getInt("USAGE_RETENTION_DAYS", 90));
+    c.maxEventStreams = static_cast<int>(env::getInt("MAX_EVENT_STREAMS", 20));
     c.publicUrl = env::get("PUBLIC_URL");
     while (!c.publicUrl.empty() && c.publicUrl.back() == '/') c.publicUrl.pop_back();
 
@@ -119,6 +126,11 @@ const Config &load(const std::string &envFile) {
     if (c.moderation != "off" && c.moderation != "manual")
         throw std::runtime_error("MODERATION must be off or manual ('auto' comes with Stage 10d)");
     if (c.moderationRejectedTrashDays < 0) throw std::runtime_error("MODERATION_REJECTED_TRASH_DAYS must be >= 0");
+    if (c.sessionIdleMinutes < 1 || c.sessionIdleMinutes > 24 * 60) throw std::runtime_error("SESSION_IDLE_MINUTES must be 1..1440");
+    if (c.sessionMaxHours < 1 || c.sessionMaxHours > 24 * 30) throw std::runtime_error("SESSION_MAX_HOURS must be 1..720");
+    if (c.loginRateLimit < 1 || c.loginRateLimit > 1000) throw std::runtime_error("LOGIN_RATE_LIMIT must be 1..1000");
+    if (c.usageRetentionDays < 0) throw std::runtime_error("USAGE_RETENTION_DAYS must be >= 0 (0 = forever)");
+    if (c.maxEventStreams < 0 || c.maxEventStreams > 1000) throw std::runtime_error("MAX_EVENT_STREAMS must be 0..1000 (0 = off)");
     if (c.storageDriver != "local")
         throw std::runtime_error("STORAGE_DRIVER '" + c.storageDriver + "' is not supported yet (only 'local')");
     if (c.metadataDriver != "sqlite")

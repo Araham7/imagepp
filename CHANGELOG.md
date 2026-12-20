@@ -6,6 +6,47 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-20 — Stage 9: dashboard backend
+
+### Added
+- **Dashboard logins**: `POST /api/v1/session` with `API_KEY` or an app key (`admin` or
+  `moderate`) sets an `ipp_session` cookie (HttpOnly, SameSite=Strict, Path=/api/v1, Secure on
+  HTTPS) and returns a `csrfToken`; `GET` / `DELETE /api/v1/session`. Every `/api/v1` route
+  accepts the cookie instead of a key; changing requests need `X-CSRF-Token`, cross-site `Origin`
+  is refused. Sessions end after `SESSION_IDLE_MINUTES` / `SESSION_MAX_HOURS`, on logout, and at
+  once when the app is rotated, revoked or loses its permission (or `API_KEY` changes). Only a
+  SHA-256 of the token is stored (new `sessions` table); `LOGIN_RATE_LIMIT` failed logins per IP
+  per 15 minutes; logins, logouts and failures are audited.
+- **`/admin`**: the dashboard is served from `ADMIN_DIR` (single-page fallback, strict CSP, no
+  framing, immutable `assets/`). A placeholder page (login, numbers, live events) until 9a. The
+  Docker image has it in `/opt/imagepp/admin`.
+- **`GET /api/v1/system`** (features, limits, moderation mode; no secrets), **`GET /api/v1/stats`**
+  (images, bytes, private, pending / rejected, trash, versions, folders, tags, by format, uploads
+  per day for 30 days, cache), **`GET /api/v1/stats/usage`** (admin: API calls, uploads, deliveries,
+  renders, cache hits, bytes served per day and per key; new `usage_daily` table, written once a
+  minute, `USAGE_RETENTION_DAYS`).
+- **Live events** `GET /api/v1/events`: Server-Sent Events with the webhook event names plus
+  `webhook.delivered` / `webhook.failed`, replay from `Last-Event-ID` (last 500 kept), `resync`
+  when some were missed, `ping` every 25 s, `?format=json` long polling, filtered by permission,
+  `MAX_EVENT_STREAMS`. Works on Drogon 1.8 and through any proxy.
+- **Thumbnails in lists**: `?thumb=w_320,h_320,c_fill` on `/images`, `/search`, `/moderation` adds
+  `thumbnailUrl` (plain versioned URL for public approved images; signed by the server's `_sys`
+  signer for private / pending ones).
+- **`POST /api/v1/tags/rename`**, **`DELETE /api/v1/tags/:tag`** (every image; rename merges),
+  **`POST /api/v1/transforms/validate`** (`{ok, canonical, errors}`, nothing rendered).
+- **Bulk by query**: `POST /api/v1/images/bulk` takes `query` (folder, recursive, tag, anyTag,
+  format, access, moderation, q; up to 1000 images) instead of `ids`, `dryRun: true` (count + first
+  100 ids) and `delete: true` (to the trash).
+- **Postman collection** `docs/postman/imagepp.postman_collection.json` + environment: every route,
+  with the login flow storing the CSRF token for the next requests.
+- Tests: `tests/dashboard.test.cc` (sessions, system signer, event bus, usage, new queries) and
+  `tests/dashboard_api.sh` (62 end-to-end checks, run in CI).
+
+### Changed
+- `POST /api/v1/sign/url` also works with the root `API_KEY` (signed by the server's `_sys`
+  signer, valid while `MASTER_SECRET` and `API_KEY` stay the same). App keys sign as before.
+- Rotating or revoking an app ends its dashboard logins.
+
 ## [0.14.0] - 2026-12-20 — Stage 8a: Docker image, installer, backups
 
 ### Added

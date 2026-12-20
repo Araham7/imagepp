@@ -9,6 +9,7 @@
      DELETE /api/v1/apps/:id                                  admin: revoke (kept for the audit log)
 
      POST   /api/v1/sign/url     {"id", "transformation"?, "version"?, "expiresIn"?}   read
+            (root signs with the server's own "_sys" signer, so the dashboard can preview anything)
             transformation as the server reads it ("w_400/l_text:arial_30:Hi%20there"); the URL
             returned has it percent-encoded for the wire
             -> {url, expiresAt}   signed with the calling app's secret
@@ -42,24 +43,6 @@ express::Json appJson(const metadata::AppRecord &a) {
                                    "active", a.revokedAt == 0);
     if (a.revokedAt) j["revokedAt"] = static_cast<int64_t>(a.revokedAt);
     return j;
-}
-
-// percent-encode what can't stand in a URL path as is ('%', spaces, '+' (the server reads it as a
-// space), non-ASCII ...); '/' stays
-std::string encodePath(const std::string &path) {
-    static const char *digits = "0123456789ABCDEF";
-    std::string out;
-    for (unsigned char c : path) {
-        bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                    std::string_view("-_.~,:!$&'()*=@/").find(static_cast<char>(c)) != std::string_view::npos;
-        if (safe) out += static_cast<char>(c);
-        else {
-            out += '%';
-            out += digits[c >> 4];
-            out += digits[c & 15];
-        }
-    }
-    return out;
 }
 
 // IMAGEPP_URL=imagepp://<appId>:<secret>@host[:port][?secure=true]   (like CLOUDINARY_URL)
@@ -110,6 +93,24 @@ const security::Principal &appCaller(const express::Req &req) {
 }
 
 }  // namespace
+
+// percent-encode what can't stand in a URL path as is ('%', spaces, '+' (the server reads it as a
+// space), non-ASCII ...); '/' stays
+std::string encodePath(const std::string &path) {
+    static const char *digits = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : path) {
+        bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                    std::string_view("-_.~,:!$&'()*=@/").find(static_cast<char>(c)) != std::string_view::npos;
+        if (safe) out += static_cast<char>(c);
+        else {
+            out += '%';
+            out += digits[c >> 4];
+            out += digits[c & 15];
+        }
+    }
+    return out;
+}
 
 void securityRoutes(express::Router &r, const Services &services) {
     auto auth = services.auth;
@@ -170,6 +171,7 @@ void securityRoutes(express::Router &r, const Services &services) {
     r.post("/apps/:appId/rotate", need(Admin), [auth, S](express::Req req, express::Res res) -> express::Task<> {
         std::string id = req.param("appId");
         auto made = co_await express::offload([auth, id] { return auth->rotate(id); });
+        if (S.sessions) co_await express::offload([S, id] { return S.sessions->endAllOf(id); });  // its dashboard logins end
         audit(S, req, "app.rotate", id);
         auto j = appJson(made.app);
         j["secret"] = made.secret;
@@ -180,13 +182,18 @@ void securityRoutes(express::Router &r, const Services &services) {
     r.del("/apps/:appId", need(Admin), [auth, S](express::Req req, express::Res res) -> express::Task<> {
         std::string id = req.param("appId");
         auto a = co_await express::offload([auth, id] { return auth->revoke(id); });
+        if (S.sessions) co_await express::offload([S, id] { return S.sessions->endAllOf(id); });
         audit(S, req, "app.revoke", id);
         res.json(appJson(a));
     });
 
     // ---- signing
     r.post("/sign/url", need(security::Read), [auth, meta](express::Req req, express::Res res) -> express::Task<> {
-        const auto &caller = appCaller(req);
+        // root (API_KEY, e.g. the dashboard) signs with the server's own signer (Stage 9)
+        const auto *who = middlewares::principal(req);
+        const bool system = who && who->isRoot();
+        if (system && !auth->systemSecret()) throw express::HttpError(503, "Signed URLs need MASTER_SECRET in the server's .env");
+        const auto &caller = system ? *who : appCaller(req);
         const auto &b = req.json();
         if (!b.isObject() || !b["id"].isString()) throw express::HttpError(400, "Send JSON like {\"id\": \"...\", \"transformation\": \"w_200,h_200,c_fill\", \"expiresIn\": 3600}");
         std::string id = b["id"].asString();
@@ -199,9 +206,10 @@ void securityRoutes(express::Router &r, const Services &services) {
         std::int64_t expiresIn = b["expiresIn"].isInt64() ? b["expiresIn"].asInt64() : 0;
         if (expiresIn < 0 || expiresIn > 10LL * 365 * 86400) throw express::HttpError(400, "expiresIn: seconds, 0 = never");
 
-        std::string appId = caller.actor;
-        auto found = co_await express::offload([auth, meta, appId, id]() -> std::optional<std::string> {
+        std::string appId = system ? std::string(security::Authenticator::kSystemSigner) : caller.actor;
+        auto found = co_await express::offload([auth, meta, appId, id, system]() -> std::optional<std::string> {
             if (!meta->find(id)) return std::nullopt;
+            if (system) return auth->systemSecret();
             auto a = meta->findApp(appId);
             if (!a) return std::nullopt;
             return auth->secretOf(*a);

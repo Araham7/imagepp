@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>imagepp dashboard</title>
+  <link rel="stylesheet" href="/admin/assets/placeholder.css">
+  <script type="module" src="/admin/assets/placeholder.js"></script>
+</head>
+<body>
+  <!-- Placeholder until the Stage 9a dashboard is built: it only checks login, logout and live events. -->
+  <main>
+    <h1>imagepp</h1>
+    <p class="quiet" id="version">dashboard</p>
+
+    <form id="login" hidden>
+      <label for="key">API key</label>
+      <input id="key" name="key" type="password" autocomplete="current-password" placeholder="API_KEY or appId:secret" required>
+      <button type="submit">Log in</button>
+      <p class="error" id="login-error" role="alert"></p>
+    </form>
+
+    <section id="me" hidden>
+      <p>Logged in as <strong id="who"></strong></p>
+      <p class="quiet" id="perms"></p>
+      <dl id="numbers"></dl>
+      <h2>Live events</h2>
+      <ul id="events"><li class="quiet">Waiting for uploads, edits, moderation ...</li></ul>
+      <button id="logout" type="button">Log out</button>
+    </section>
+    <p class="quiet small">The full dashboard (Stage 9a) replaces this page. API: <code>/api/v1</code></p>
+  </main>
+</body>
+</html>
