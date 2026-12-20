@@ -5,7 +5,7 @@
 # /system, /stats, thumbnails, tags, bulk by query, validate, usage, live events and /admin.
 set -Eeuo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BIN=${1:-$ROOT/build/imagepp}
+BIN=$(realpath "${1:-$ROOT/build/imagepp}")
 FIX=$ROOT/tests/fixtures
 WORK=$(mktemp -d)
 PORT=${PORT:-4321}
