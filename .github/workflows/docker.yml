@@ -57,7 +57,7 @@ jobs:
       - name: Smoke test (health, upload with API key, transforms, faces, PDF, healthcheck, restart)
         run: tests/docker/smoke.sh imagepp:test
 
-      - name: Deploy test (install.sh, update, backup to MinIO, wipe, restore.sh)
+      - name: Deploy test (install.sh, update, backup to a local S3 server, wipe, restore.sh)
         if: matrix.arch == 'amd64'
         run: sudo tests/docker/deploy.sh imagepp:test
 

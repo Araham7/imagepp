@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end test of deploy/: install.sh (local mode) with a locally built image, an upgrade
-# (--update keeps keys), backups to a MinIO container standing in for Cloudflare R2, wiping all
+# (--update keeps keys), backups to a local S3 server (moto) standing in for Cloudflare R2, wiping all
 # data, and restore.sh. Needs root (sudo) and Docker. Used by .github/workflows/docker.yml.
 #   sudo tests/docker/deploy.sh imagepp:test
 set -Eeuo pipefail
@@ -12,7 +12,7 @@ ok() { echo "ok - $*"; }
 dc() { docker compose --project-directory "$DIR" -f "$DIR/docker-compose.yml" "$@"; }
 envget() { sed -n "s/^$1=//p" "$DIR/.env" | tail -1; }
 J() { python3 -c "import sys,json;d=json.load(sys.stdin);print($1)"; }
-trap 'echo "--- logs"; dc logs --tail 40 || true; docker logs minio 2>&1 | tail -5 || true' ERR
+trap 'echo "--- logs"; dc logs --tail 40 || true; tail -5 /tmp/moto.log 2>/dev/null || true' ERR
 
 echo "=== install (local mode)"
 bash "$ROOT/deploy/install.sh" --local --no-docker --image "$IMAGE" --dir "$DIR"
@@ -33,14 +33,18 @@ curl -fs -o /dev/null "$B/img/w_40/$FIRST"
 curl -fs -X POST -H "$H" -H 'Content-Type: application/json' -d '{"name":"site","permissions":["read"]}' "$B/api/v1/apps" >/dev/null
 ok "4 uploads, a second version, a cached transform, an app"
 
-echo "=== R2 stand-in (MinIO) + backup settings"
-docker run -d --name minio --network imagepp_default -e MINIO_ROOT_USER=minioadmin \
-    -e MINIO_ROOT_PASSWORD=minioadmin minio/minio server /data >/dev/null
-docker run --rm --network imagepp_default --entrypoint sh minio/mc -c \
-    'for i in $(seq 1 30); do mc alias set m http://minio:9000 minioadmin minioadmin >/dev/null 2>&1 && break; sleep 1; done; mc mb m/imagepp-backup'
-sed -i -e 's|^R2_ACCESS_KEY_ID=.*|R2_ACCESS_KEY_ID=minioadmin|' -e 's|^R2_SECRET_ACCESS_KEY=.*|R2_SECRET_ACCESS_KEY=minioadmin|' \
+echo "=== R2 stand-in (moto S3 server on this machine) + backup settings"
+# the S3 server runs on the host; containers reach it through their network's gateway address
+gateway() { docker network inspect imagepp_default -f '{{(index .IPAM.Config 0).Gateway}}'; }
+python3 -m pip install -q --break-system-packages 'moto[server]' >/dev/null 2>&1 || python3 -m pip install -q 'moto[server]'
+(moto_server -H 0.0.0.0 -p 5055 > /tmp/moto.log 2>&1 &)
+for _ in $(seq 1 30); do curl -fs -o /dev/null http://127.0.0.1:5055/ && break; sleep 1; done
+AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test python3 -c \
+    "import boto3;boto3.client('s3',endpoint_url='http://127.0.0.1:5055',region_name='us-east-1').create_bucket(Bucket='imagepp-backup')"
+sed -i -e 's|^R2_ACCESS_KEY_ID=.*|R2_ACCESS_KEY_ID=test|' -e 's|^R2_SECRET_ACCESS_KEY=.*|R2_SECRET_ACCESS_KEY=test|' \
        -e 's|^R2_BUCKET=.*|R2_BUCKET=imagepp-backup|' "$DIR/.env"
-echo 'R2_ENDPOINT=http://minio:9000' >> "$DIR/.env"
+echo "R2_ENDPOINT=http://$(gateway):5055" >> "$DIR/.env"
+grep R2_ENDPOINT "$DIR/.env"
 
 echo "=== upgrade (install.sh --update): keys, data stay"
 bash "$ROOT/deploy/install.sh" --update --no-docker --dir "$DIR" | tee /tmp/update.log
@@ -66,10 +70,9 @@ curl -fs -H "$H" "$B/api/v1/apps" | J "sorted(a['name'] for a in (d['apps'] if i
 cat /tmp/apps.before
 
 echo "=== disaster: delete the data volume"
-docker network disconnect imagepp_default minio
 dc down -v
 dc up -d
-docker network connect imagepp_default minio
+sed -i "s|^R2_ENDPOINT=.*|R2_ENDPOINT=http://$(gateway):5055|" "$DIR/.env"   # in case the network got a new address
 for _ in $(seq 1 60); do curl -fs "$B/health" >/dev/null && break; sleep 1; done
 test "$(curl -fs -H "$H" "$B/api/v1/images?limit=100" | J "d['total']")" = 0 && ok "fresh empty server"
 ! dc run --rm --no-deps -T --entrypoint imagepp-backup backup now 2>&1 | tee /tmp/guard.log | tail -1
