@@ -6,6 +6,36 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-20 — Stage 8a: Docker image, installer, backups
+
+### Added
+- **Container image** `ghcr.io/araham7/imagepp` for linux/amd64 and linux/arm64 (Oracle Cloud Ampere,
+  Raspberry Pi, Apple Silicon): multi-stage `Dockerfile` on Ubuntu 24.04 with pinned Express++ and
+  vipspp commits, Release build, runtime libraries only, non-root user (uid 10001), everything in
+  the `/data` volume, `HEALTHCHECK` on `/health`, OpenCV face cascade, AVIF / HEIC encoder, fonts,
+  `LICENSE` and `THIRD-PARTY-NOTICES.md` in `/usr/share/doc/imagepp/`.
+- **GitHub Actions `docker.yml`**: native amd64 and arm64 builds, a smoke test of each image (health,
+  upload with the API key, WebP / AVIF transforms, face crop, text layer, PDF pages, animated GIF,
+  non-root user, healthcheck, data kept across restarts), an end-to-end deploy test, then
+  `:latest`, `:<version>`, `:sha-<commit>` (and `:<x.y.z>`, `:<x.y>` for `v*` tags).
+- **`deploy/`**: `docker-compose.yml` (imagepp + Caddy with automatic HTTPS + backup service; local
+  mode without Caddy on `localhost:4000`), `Caddyfile` (security headers, request body limit),
+  `.env.example`.
+- **`deploy/install.sh`**: one line on a fresh Ubuntu / Debian server — Docker from the official
+  repository, ports 80/443 opened in iptables before Oracle's REJECT rule and saved with
+  netfilter-persistent (ufw too), domain + email (HTTPS), `--ip-only` (HTTP, with a warning) or
+  `--local`, new random `API_KEY` + `MASTER_SECRET` in `/opt/imagepp/.env` (mode 600), image pull,
+  start, wait for `/health`, URL and key printed once. Running it again (`update.sh`, `--update`)
+  upgrades and keeps keys, settings and data. `--dry-run` shows the steps.
+- **Backups to Cloudflare R2** (any S3 service): `imagepp-backup` in the image, run nightly by the
+  compose `backup` service at `BACKUP_TIME` — consistent SQLite snapshot checked with
+  `integrity_check` and gzipped (`BACKUP_KEEP_DAYS`), incremental originals without the cache,
+  deleted files kept under `deleted/<date>/` (`DELETED_KEEP_DAYS`). Off when `R2_*` is empty; an
+  empty server refuses to back up over existing snapshots (`BACKUP_FORCE`). `deploy/restore.sh`
+  brings the newest (or a named) snapshot and exactly the originals it refers to onto a new server.
+- Guides for phones and beginners: `docs/deploy/oracle.md`, `docs/deploy/local.md` (Docker Desktop,
+  Linux, Raspberry Pi, Cloudflare Tunnel), `docs/deploy/backup.md`; README "Deploy" section.
+
 ## [0.13.0] - 2026-12-15 — Stage 10c: webhooks and moderation
 
 ### Added

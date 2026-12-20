@@ -1,0 +1,88 @@
+# imagepp container image (linux/amd64 and linux/arm64, e.g. Oracle Cloud Ampere A1, Raspberry Pi 4/5).
+#
+#   docker build -t imagepp .
+#   docker run -p 4000:4000 -v imagepp-data:/data -e API_KEY=... -e MASTER_SECRET=... imagepp
+#
+# Ready-made image: ghcr.io/araham7/imagepp (see docs/deploy/). Everything imagepp writes lives in
+# /data: storage/ (originals + cache), imagepp.db (SQLite), tmp/.
+
+ARG UBUNTU=ubuntu:24.04
+
+# ------------------------------------------------------------------ build
+FROM ${UBUNTU} AS build
+ARG DEBIAN_FRONTEND=noninteractive
+# pinned dependency versions (commits on main): change them to update
+ARG EXPRESSPP_REF=4b5600f7db9c5d1bd670a9009269f90164c6d147
+ARG VIPSPP_REF=c3f7522bdb9250f09b5929de45af783ce4d757f1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential cmake pkg-config git ca-certificates \
+      libdrogon-dev libtrantor-dev libjsoncpp-dev uuid-dev zlib1g-dev libbrotli-dev libc-ares-dev \
+      libssl-dev libsodium-dev libcrypt-dev libhiredis-dev libsqlite3-dev libpq-dev libmariadb-dev \
+      libyaml-cpp-dev libvips-dev libcurl4-openssl-dev libqpdf-dev \
+      libopencv-objdetect-dev libopencv-imgproc-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# fetch one commit of a GitHub repo (no history)
+RUN printf '#!/bin/sh\nset -e\nmkdir -p "$3" && cd "$3" && git init -q && git remote add origin "$1" && git fetch -q --depth 1 origin "$2" && git checkout -q FETCH_HEAD\n' \
+      > /usr/local/bin/fetch-commit && chmod +x /usr/local/bin/fetch-commit
+
+RUN fetch-commit https://github.com/Araham7/expresspp "$EXPRESSPP_REF" /src/expresspp \
+ && cmake -S /src/expresspp -B /src/expresspp/build -DCMAKE_BUILD_TYPE=Release \
+      -DEXPRESSPP_BUILD_TESTS=OFF -DEXPRESSPP_BUILD_EXAMPLES=OFF \
+ && cmake --build /src/expresspp/build -j"$(nproc)" && cmake --install /src/expresspp/build
+
+RUN fetch-commit https://github.com/Araham7/vipspp "$VIPSPP_REF" /src/vipspp \
+ && cmake -S /src/vipspp -B /src/vipspp/build -DCMAKE_BUILD_TYPE=Release \
+      -DVIPSPP_BUILD_TESTS=OFF -DVIPSPP_BUILD_EXAMPLES=OFF \
+ && cmake --build /src/vipspp/build -j"$(nproc)" && cmake --install /src/vipspp/build
+
+COPY CMakeLists.txt expresspp.json /src/imagepp/
+COPY src /src/imagepp/src
+RUN cmake -S /src/imagepp -B /src/imagepp/build -DCMAKE_BUILD_TYPE=Release -DIMAGEPP_BUILD_TESTS=OFF \
+ && cmake --build /src/imagepp/build -j"$(nproc)" --target imagepp \
+ && strip /src/imagepp/build/imagepp
+
+# ------------------------------------------------------------------ runtime
+FROM ${UBUNTU}
+ARG DEBIAN_FRONTEND=noninteractive
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="imagepp" \
+      org.opencontainers.image.description="Self-hosted image service (uploads, URL transformations, avatars, watermarks) on Express++ / libvips" \
+      org.opencontainers.image.source="https://github.com/Araham7/imagepp" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${VERSION}"
+
+# runtime libraries only; sqlite3 + rclone are for the backup service (deploy/docker-compose.yml)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl tzdata \
+      libdrogon1t64 libtrantor1 libjsoncpp25 libvips42t64 libheif-plugin-aomenc \
+      libqpdf29t64 libcurl4t64 libsqlite3-0 libuuid1 zlib1g \
+      libopencv-objdetect406t64 libopencv-imgproc406t64 libopencv-core406t64 opencv-data \
+      fonts-dejavu-core fontconfig \
+      sqlite3 rclone \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin imagepp \
+    && mkdir -p /data /usr/share/doc/imagepp \
+    && chown imagepp:imagepp /data
+
+COPY --from=build /src/imagepp/build/imagepp /usr/local/bin/imagepp
+COPY deploy/backup.sh /usr/local/bin/imagepp-backup
+COPY LICENSE THIRD-PARTY-NOTICES.md /usr/share/doc/imagepp/
+RUN chmod 755 /usr/local/bin/imagepp-backup
+
+ENV NODE_ENV=production \
+    PORT=4000 \
+    HOST=0.0.0.0 \
+    STORAGE_ROOT=/data/storage \
+    TMP_DIR=/data/tmp \
+    DB_PATH=/data/imagepp.db \
+    FACE_CASCADE=/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml
+
+USER imagepp
+WORKDIR /data
+VOLUME ["/data"]
+EXPOSE 4000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s --retries=3 \
+  CMD curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null || exit 1
+CMD ["imagepp"]

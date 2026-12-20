@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Smoke test of a built imagepp container image (used by .github/workflows/docker.yml).
+#   tests/docker/smoke.sh imagepp:test
+set -Eeuo pipefail
+IMAGE=${1:?usage: smoke.sh IMAGE}
+cd "$(dirname "$0")/../fixtures"
+PORT=4100
+NAME=imagepp-smoke-$$
+KEY=$(openssl rand -hex 32)
+cleanup() { docker logs "$NAME" 2>&1 | tail -30 || true; docker rm -f "$NAME" >/dev/null 2>&1 || true; docker volume rm -f "$NAME" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+ok() { echo "ok - $*"; }
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+J() { python3 -c "import sys,json;d=json.load(sys.stdin);print($1)"; }
+magic() { head -c "$2" "$1" | tail -c "$3"; }
+
+start() {
+    docker run -d --name "$NAME" -p "127.0.0.1:$PORT:4000" -v "$NAME:/data" \
+        -e API_KEY="$KEY" -e MASTER_SECRET="$(openssl rand -hex 32)" -e ALLOW_PDF=true "$IMAGE" >/dev/null
+    for _ in $(seq 1 60); do curl -fs "localhost:$PORT/health" >/dev/null && return; sleep 1; done
+    echo "no /health after 60 s"; exit 1
+}
+start
+B="http://localhost:$PORT"
+H="Authorization: Bearer $KEY"
+curl -fs "$B/health"; echo; ok "/health"
+
+test "$(docker exec "$NAME" id -u)" = 10001 && ok "runs as non-root user 10001"
+docker exec "$NAME" test -s /usr/share/doc/imagepp/THIRD-PARTY-NOTICES.md && ok "third-party notices in the image"
+docker exec "$NAME" sh -c 'test -s "$FACE_CASCADE"' && ok "face cascade present"
+docker exec "$NAME" sh -c 'command -v sqlite3 && command -v rclone && command -v imagepp-backup' >/dev/null && ok "backup tools present"
+test "$(docker exec "$NAME" sh -c 'echo $NODE_ENV')" = production && ok "NODE_ENV=production"
+
+test "$(code -F file=@photo.png "$B/api/v1/upload")" = 401 && ok "upload without key: 401"
+ID=$(curl -fs -H "$H" -F file=@photo.png "$B/api/v1/upload" | J "d['id']")
+curl -fs -o /tmp/got.png "$B/img/$ID" && cmp /tmp/got.png photo.png && ok "upload + original back byte-identical"
+curl -fs -o /tmp/t.webp "$B/img/w_32,h_32,c_fill,f_webp/$ID"
+test "$(magic /tmp/t.webp 12 4)" = WEBP && ok "transform to WebP"
+curl -fs -o /tmp/t.avif "$B/img/w_32,f_avif/$ID"
+test "$(magic /tmp/t.avif 8 4)" = ftyp && ok "AVIF encoding (libheif + aom)"
+F=$(curl -fs -H "$H" -F file=@face.jpg "$B/api/v1/upload" | J "d['id']")
+curl -fs -o /tmp/f.png "$B/img/w_48,h_48,c_thumb,g_face,f_png/$F"
+test "$(magic /tmp/f.png 4 3)" = PNG && ok "face crop (OpenCV)"
+curl -fs -o /dev/null "$B/img/w_120,e_pixelate_faces/$F" && ok "face pixelate"
+curl -fs -o /dev/null "$B/img/w_200/l_text:arial_30_bold:Hello,co_white,g_south/$F" && ok "text layer (fonts)"
+P=$(curl -fs -H "$H" -F file=@pages.pdf "$B/api/v1/upload" | J "d['id'] if d['pages']>1 else ''")
+test -n "$P" && ok "PDF upload (ALLOW_PDF=true)"
+curl -fs -o /tmp/p.png "$B/img/pg_2,w_100,f_png/$P"
+test "$(magic /tmp/p.png 4 3)" = PNG && ok "PDF page 2 rendered"
+G=$(curl -fs -H "$H" -F file=@anim.gif "$B/api/v1/upload" | J "d['id'] if d['animated'] else ''")
+curl -fs -o /tmp/a.gif "$B/img/w_24,f_gif/$G" && test "$(magic /tmp/a.gif 3 3)" = GIF && ok "animated GIF"
+
+for _ in $(seq 1 45); do
+    s=$(docker inspect -f '{{.State.Health.Status}}' "$NAME"); [[ "$s" == healthy ]] && break; sleep 1
+done
+test "$s" = healthy && ok "Docker HEALTHCHECK: healthy"
+
+docker restart "$NAME" >/dev/null
+for _ in $(seq 1 60); do curl -fs "$B/health" >/dev/null && break; sleep 1; done
+curl -fs -o /tmp/got2.png "$B/img/$ID" && cmp /tmp/got2.png photo.png && ok "data kept across a restart (volume /data)"
+echo "all smoke tests passed"

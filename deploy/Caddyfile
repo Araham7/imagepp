@@ -1,0 +1,32 @@
+# Caddy in front of imagepp. SITE_ADDRESS is your domain (HTTPS certificate from Let's Encrypt,
+# automatic) or ":80" for plain HTTP on the server's IP address. Values come from .env.
+{
+	{$CADDY_GLOBAL_EMAIL}
+}
+
+{$SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "SAMEORIGIN"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	# a bit above MAX_UPLOAD_SIZE (multipart form overhead); imagepp checks the exact limit
+	request_body {
+		max_size {$PROXY_MAX_BODY:12MB}
+	}
+
+	reverse_proxy imagepp:4000 {
+		header_up X-Real-IP {remote_host}
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

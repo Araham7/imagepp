@@ -1,6 +1,7 @@
 # imagepp
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Araham7/imagepp/ci.yml?branch=main&label=CI)](https://github.com/Araham7/imagepp/actions/workflows/ci.yml)
+[![Docker image](https://img.shields.io/github/actions/workflow/status/Araham7/imagepp/docker.yml?branch=main&label=image)](https://github.com/Araham7/imagepp/pkgs/container/imagepp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Self-hosted image service in C++20 — Cloudinary-style uploads and URL transforms, built on
@@ -44,6 +45,44 @@ get a resized copy:
 ```
 http://localhost:4000/img/w_200,h_200,c_fill,f_auto/6MnvYGd8DY5TxWy_
 ```
+
+## Deploy
+
+A ready-made image for **linux/amd64 and linux/arm64** is on GitHub's registry:
+`ghcr.io/araham7/imagepp` (`:latest`, `:<version>` like `:0.14.0`, `:sha-<commit>`).
+
+| Where | Guide | Cost |
+|-------|-------|------|
+| Oracle Cloud Always Free (Ampere A1, Ubuntu), from a phone | [docs/deploy/oracle.md](docs/deploy/oracle.md) | free |
+| Your PC (Docker Desktop on Windows / macOS, Linux), Raspberry Pi, Cloudflare Tunnel | [docs/deploy/local.md](docs/deploy/local.md) | free |
+| Nightly backups to Cloudflare R2 + restore | [docs/deploy/backup.md](docs/deploy/backup.md) | free up to 10 GB |
+
+On a fresh Ubuntu server, one line installs Docker, opens ports 80/443, writes new keys and starts
+imagepp behind [Caddy](https://caddyserver.com/) with automatic HTTPS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Araham7/imagepp/main/deploy/install.sh | sudo bash -s -- --domain img.example.com --email you@example.com
+```
+
+`--ip-only` serves plain HTTP on the server's IP, `--local` runs it on `http://localhost:4000`.
+Run it again (or `sudo /opt/imagepp/update.sh`) to upgrade; keys and data stay.
+
+```mermaid
+flowchart LR
+  user([Browser / your website]) -->|HTTPS 443| caddy[Caddy<br/>certificates, headers, body limit]
+  caddy --> app[imagepp<br/>:4000]
+  app --- vol[(volume imagepp-data<br/>originals · cache · SQLite)]
+  backup[backup service<br/>every night] --- vol
+  backup -->|DB snapshot + new originals| r2[(Cloudflare R2)]
+```
+
+Files in [`deploy/`](deploy): `docker-compose.yml`, `Caddyfile`, `.env.example`, `install.sh`,
+`update.sh`, `restore.sh`, `backup.sh` (inside the image as `imagepp-backup`). The image runs as
+an unprivileged user, keeps everything in `/data`, has a `HEALTHCHECK` on `/health` and includes
+the OpenCV face cascade. Licenses of the bundled libraries (libvips is LGPL):
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+Build it yourself: `docker build -t imagepp .`
 
 ## Transformations
 
@@ -760,6 +799,9 @@ src/
   security/signing.*             app secrets, signed URL tokens, upload signatures (pure functions)
   security/audit_log.*           batched audit log writer
   middlewares/error.*            404 + error JSON, imagepp errors -> HTTP status
+deploy/                          docker-compose.yml, Caddyfile, install / update / restore / backup scripts
+docs/deploy/                     Oracle Cloud, local / Raspberry Pi, backups
+tests/docker/                    container smoke test, deploy + backup / restore end-to-end test
 tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark, media, webhooks, moderation  (+ fixtures/)
 ```
 
@@ -786,7 +828,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 5. **Organize** ✅ folders + move, tags, context, search, bulk edits, duplicates, presets (unsigned too), named + eager transforms, upload from URL
 6. **Avatars** ✅ g_face (OpenCV), c_thumb zoom, r_ / bo_ / b_ / c_pad / c_crop / gravity, e_blur / e_grayscale, dpr + client hints, d_ fallbacks, initials avatars, placeholders
 7. **SDKs** ✅ [imagepp-sdk](https://github.com/Araham7/imagepp-sdk): `@imagepp/js`, `node`, `react`, `cli`, C++ client (upload widget: 7b)
-8. S3 / MinIO storage, own-DB driver, CDN + invalidation, Docker, backups
+8. Deploy: **Docker image (amd64 + arm64), one-line installer, Caddy HTTPS, R2 backups + restore** ✅ (8a); S3 / MinIO storage, own-DB driver, CDN + invalidation
 9. Dashboard (media library, trash, versions, keys, usage reports)
 10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a), **animated GIF / WebP, PDF pages** ✅ (10b), **webhooks + manual moderation** ✅ (10c); automatic moderation, background removal, auto-tagging, OCR
 11. Video + audio: streaming/resumable uploads, ffmpeg transcoding, thumbnails, HLS

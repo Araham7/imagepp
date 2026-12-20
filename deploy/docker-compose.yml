@@ -1,0 +1,72 @@
+# imagepp + Caddy (automatic HTTPS) + nightly backups to Cloudflare R2.
+#
+#   Server (Oracle VM etc.):  COMPOSE_PROFILES=server in .env  -> Caddy on ports 80/443
+#   Local PC / Raspberry Pi:  COMPOSE_PROFILES empty           -> http://localhost:4000
+#
+#   docker compose up -d          start / apply changes
+#   docker compose pull && docker compose up -d     update to the newest image
+#   docker compose logs -f imagepp                   server log
+#   docker compose logs backup                       backup log
+#
+# Settings live in .env (see .env.example; deploy/install.sh writes it for you).
+# All data (images, database) is in the Docker volume "imagepp-data".
+
+name: imagepp
+
+services:
+  imagepp:
+    image: ${IMAGEPP_IMAGE:-ghcr.io/araham7/imagepp:latest}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: "4000"
+      STORAGE_ROOT: /data/storage
+      TMP_DIR: /data/tmp
+      DB_PATH: /data/imagepp.db
+    volumes:
+      - imagepp-data:/data
+    ports:
+      # only this computer by default; LOCAL_BIND=0.0.0.0 opens it to your network (local mode)
+      - "${LOCAL_BIND:-127.0.0.1}:${LOCAL_PORT:-4000}:4000"
+    logging: &logging
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: [server]
+    restart: unless-stopped
+    depends_on: [imagepp]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+      CADDY_GLOBAL_EMAIL: ${ACME_EMAIL:+email ${ACME_EMAIL}}
+      PROXY_MAX_BODY: ${PROXY_MAX_BODY:-12MB}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    logging: *logging
+
+  backup:
+    image: ${IMAGEPP_IMAGE:-ghcr.io/araham7/imagepp:latest}
+    restart: unless-stopped
+    entrypoint: ["imagepp-backup"]
+    command: ["daemon"]
+    env_file: .env
+    environment:
+      STORAGE_ROOT: /data/storage
+      DB_PATH: /data/imagepp.db
+    volumes:
+      - imagepp-data:/data
+    healthcheck:
+      disable: true
+    logging: *logging
+
+volumes:
+  imagepp-data:
+  caddy-data:
+  caddy-config:

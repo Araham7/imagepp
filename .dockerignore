@@ -1,0 +1,13 @@
+build/
+build-*/
+data/
+.env
+.git/
+.github/
+.expresspp/
+.cache/
+compile_commands.json
+tests/
+docs/
+*.md
+!THIRD-PARTY-NOTICES.md
