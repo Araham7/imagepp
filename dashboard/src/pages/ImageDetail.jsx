@@ -1,0 +1,463 @@
+import { useEffect, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ArrowLeft, Download, Globe, History, Lock, Pencil, RefreshCw, Save, ShieldCheck, ShieldX, Trash2, Upload, Wand2 } from 'lucide-react';
+import { del, get, patch, post, upload } from '../api.js';
+import { useLiveRefresh, useSession } from '../session.jsx';
+import { Badge, Button, Card, CopyButton, ErrorBox, Field, Modal, PageHead, Spinner, TagInput, useConfirm, useLoad, useToast } from '../ui.jsx';
+import { ImageTile, ModerationBadge, THUMB } from '../components.jsx';
+import { bytes, contextToText, dateTime, textToContext } from '../util.js';
+import { useSuggestions } from './Library.jsx';
+
+// a URL the browser may show: public + approved -> plain; otherwise signed for 10 minutes
+function usePreview(image, transformation) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    if (!image) return;
+    let off = false;
+    const open = image.access !== 'private' && (!image.moderation || image.moderation.status === 'approved');
+    const tx = transformation === 'original' ? '' : transformation || 'w_1200,c_limit,f_auto';
+    if (open) setUrl(`/img/v${image.version}/${tx ? tx + '/' : ''}${encodeURIComponent(image.id)}`);
+    else
+      post('/sign/url', tx ? { id: image.id, transformation: tx, expiresIn: 600 } : { id: image.id, expiresIn: 600 })
+        .then((d) => !off && setUrl(d.url))
+        .catch(() => !off && setUrl(''));
+    return () => {
+      off = true;
+    };
+  }, [image && image.id, image && image.version, image && image.access, image && image.moderation && image.moderation.status, transformation]);
+  return url;
+}
+
+function EditDialog({ image, onClose, onSaved }) {
+  const toast = useToast();
+  const suggestions = useSuggestions();
+  const [folder, setFolder] = useState(image.folder || '');
+  const [tags, setTags] = useState(image.tags || []);
+  const [context, setContext] = useState(contextToText(image.context));
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await patch('/images/' + encodeURIComponent(image.id), { folder, tags, context: textToContext(context) });
+      toast.ok('Saved');
+      onSaved(r);
+    } catch (e) {
+      toast.error(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      title="Edit details"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button kind="primary" icon={Save} busy={busy} onClick={save}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="form">
+        <Field label="Folder" hint="Empty = top level.">
+          <input list="edit-folders" value={folder} onChange={(e) => setFolder(e.target.value)} />
+          <datalist id="edit-folders">
+            {suggestions.folders.map((f) => (
+              <option key={f} value={f} />
+            ))}
+          </datalist>
+        </Field>
+        <Field label="Tags" hint="Up to 30.">
+          <TagInput value={tags} onChange={setTags} suggestions={suggestions.tags} />
+        </Field>
+        <Field label="Context" hint="One key=value per line, e.g. alt=Profile photo">
+          <textarea value={context} onChange={(e) => setContext(e.target.value)} className="mono" />
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+
+function RenameDialog({ image, onClose, onDone }) {
+  const toast = useToast();
+  const [id, setId] = useState(image.id);
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try {
+      const r = await post('/images/' + encodeURIComponent(image.id) + '/rename', { id });
+      toast.ok('Renamed');
+      onDone(r);
+    } catch (e) {
+      toast.error(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      title="Rename"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button kind="primary" busy={busy} onClick={go} disabled={!id || id === image.id}>
+            Rename
+          </Button>
+        </>
+      }
+    >
+      <Field label="New id" hint="Old URLs stop working. Letters, digits, - _ . / (folders are separate).">
+        <input value={id} onChange={(e) => setId(e.target.value)} className="mono" autoCapitalize="off" />
+      </Field>
+    </Modal>
+  );
+}
+
+function Versions({ image, onChanged }) {
+  const toast = useToast();
+  const confirm = useConfirm();
+  const { can } = useSession();
+  const v = useLoad(() => get(`/images/${encodeURIComponent(image.id)}/versions`), [image.id, image.version]);
+  const [progress, setProgress] = useState(null);
+
+  const replace = async (file) => {
+    const f = new FormData();
+    f.append('file', file);
+    setProgress(0);
+    try {
+      const r = await upload(`/images/${encodeURIComponent(image.id)}`, f, setProgress, 'PUT');
+      toast.ok(`Version ${r.version} uploaded`);
+      onChanged(r);
+    } catch (e) {
+      toast.error(e);
+    } finally {
+      setProgress(null);
+    }
+  };
+
+  return (
+    <Card
+      title="Versions"
+      actions={
+        can('write') && (
+          <label className="btn small">
+            <Upload size={16} aria-hidden="true" />
+            <span>{progress !== null ? `${Math.round(progress * 100)}%` : 'Replace image'}</span>
+            <input type="file" accept="image/*,application/pdf" hidden onChange={(e) => e.target.files[0] && replace(e.target.files[0])} />
+          </label>
+        )
+      }
+    >
+      {v.loading && !v.data && <Spinner />}
+      <ErrorBox error={v.error} retry={v.reload} />
+      {v.data && (
+        <div className="list">
+          {v.data.versions.map((x) => (
+            <div className="list-item" key={x.version}>
+              <History size={18} className="muted" aria-hidden="true" />
+              <div className="grow">
+                <p>
+                  <strong>v{x.version}</strong> {x.current && <Badge tone="ok">current</Badge>}
+                </p>
+                <p className="muted small">
+                  {x.width}×{x.height} · {x.format} · {bytes(x.bytes)} · {dateTime(x.createdAt)}
+                </p>
+              </div>
+              {!x.current && can('write') && (
+                <>
+                  <Button
+                    small
+                    onClick={async () => {
+                      try {
+                        const r = await post(`/images/${encodeURIComponent(image.id)}/versions/${x.version}/restore`);
+                        toast.ok(`v${x.version} is the current image again`);
+                        onChanged(r);
+                      } catch (e) {
+                        toast.error(e);
+                      }
+                    }}
+                  >
+                    Restore
+                  </Button>
+                  <Button
+                    small
+                    kind="danger-ghost"
+                    icon={Trash2}
+                    aria-label={`Delete version ${x.version}`}
+                    onClick={async () => {
+                      if (!(await confirm({ title: `Delete v${x.version}?`, message: 'This old version is removed for good.', confirm: 'Delete', danger: true }))) return;
+                      try {
+                        await del(`/images/${encodeURIComponent(image.id)}/versions/${x.version}`);
+                        toast.ok('Version deleted');
+                        v.reload(true);
+                      } catch (e) {
+                        toast.error(e);
+                      }
+                    }}
+                  />
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+export default function ImageDetail() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const { can, system } = useSession();
+  const img = useLoad(() => get('/images/' + encodeURIComponent(id)), [id]);
+  const dups = useLoad(() => get(`/images/${encodeURIComponent(id)}/duplicates`).catch(() => null), [id]);
+  const [dialog, setDialog] = useState(null);
+  const [page, setPage] = useState(1);
+  const image = img.data;
+  const pages = image && image.pages > 1 ? image.pages : 0;
+  const preview = usePreview(image, pages ? `pg_${page},w_1200,c_limit,f_auto` : null);
+  const original = usePreview(image, 'original');
+
+  useLiveRefresh(['image.', 'moderation.'], (e) => {
+    if (e.data && e.data.id === id) img.reload(true);
+  });
+
+  if (img.error && img.error.status === 404)
+    return (
+      <>
+        <PageHead title="Not found" />
+        <p>
+          There is no image <code>{id}</code> (maybe it is in the <Link to="/trash">trash</Link>).
+        </p>
+      </>
+    );
+  if (!image) return img.error ? <ErrorBox error={img.error} retry={img.reload} /> : <Spinner />;
+
+  const status = image.moderation ? image.moderation.status : 'approved';
+  const signed = system && system.delivery && system.delivery.signedDelivery !== 'off';
+  const act = async (fn, okMsg) => {
+    try {
+      const r = await fn();
+      if (okMsg) toast.ok(okMsg);
+      if (r && r.id) img.setData(r);
+      else img.reload(true);
+    } catch (e) {
+      toast.error(e);
+    }
+  };
+  const examples = [
+    ['Original', image.url],
+    ['This version (cached a year)', image.versionUrl],
+    ['400 px wide WebP', image.url.replace('/img/', '/img/w_400,f_webp/')],
+    ['Square avatar', image.url.replace('/img/', '/img/w_200,h_200,c_thumb,g_face,r_max,f_png/')],
+  ];
+
+  return (
+    <>
+      <PageHead
+        title={<span className="break">{image.id}</span>}
+        subtitle={image.folder ? `in ${image.folder}/` : 'top level'}
+        actions={
+          <Button icon={ArrowLeft} onClick={() => navigate(-1)}>
+            Back
+          </Button>
+        }
+      />
+      <div className="detail">
+        <div className="stack">
+          <div className="preview checker thumb" style={{ aspectRatio: 'auto' }}>
+            {preview ? <img src={preview} alt={(image.context && image.context.alt) || image.id} /> : <Spinner />}
+          </div>
+          {pages > 0 && (
+            <div className="row">
+              <Button small disabled={page <= 1} onClick={() => setPage(page - 1)}>
+                Previous {image.format === 'pdf' ? 'page' : 'frame'}
+              </Button>
+              <span className="muted small">
+                {page} / {pages}
+              </span>
+              <Button small disabled={page >= pages} onClick={() => setPage(page + 1)}>
+                Next
+              </Button>
+            </div>
+          )}
+          <div className="row">
+            {can('write') && (
+              <Button icon={Pencil} onClick={() => setDialog('edit')}>
+                Edit
+              </Button>
+            )}
+            {can('write') && (
+              <Button
+                icon={image.access === 'private' ? Globe : Lock}
+                onClick={() =>
+                  act(
+                    () => post(`/images/${encodeURIComponent(image.id)}/access`, { access: image.access === 'private' ? 'public' : 'private' }),
+                    image.access === 'private' ? 'Now public' : 'Now private',
+                  )
+                }
+              >
+                Make {image.access === 'private' ? 'public' : 'private'}
+              </Button>
+            )}
+            <Button icon={Wand2} onClick={() => navigate('/playground?id=' + encodeURIComponent(image.id))}>
+              Playground
+            </Button>
+            {original && (
+              <a className="btn" href={original} target="_blank" rel="noreferrer" download>
+                <Download size={16} aria-hidden="true" />
+                <span>Original</span>
+              </a>
+            )}
+            {can('write') && <Button onClick={() => setDialog('rename')}>Rename</Button>}
+            {can('write') && (
+              <Button
+                icon={RefreshCw}
+                onClick={() => act(() => del(`/images/${encodeURIComponent(image.id)}/cache`), 'Cached renders cleared')}
+              >
+                Clear cache
+              </Button>
+            )}
+            {can('write') && (
+              <Button
+                kind="danger-ghost"
+                icon={Trash2}
+                onClick={async () => {
+                  if (!(await confirm({ title: 'Delete this image?', message: system && system.features.trash ? 'It goes to the trash; you can restore it.' : 'It is removed for good.', confirm: 'Delete', danger: true })))
+                    return;
+                  try {
+                    await del('/images/' + encodeURIComponent(image.id));
+                    toast.ok('Moved to the trash');
+                    navigate('/library');
+                  } catch (e) {
+                    toast.error(e);
+                  }
+                }}
+              >
+                Delete
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <div className="stack">
+          {status !== 'approved' && (
+            <Card>
+              <div className="row between">
+                <span>
+                  <ModerationBadge status={status} /> {status === 'pending' ? 'Waiting for approval: hidden from the public.' : 'Rejected: hidden from the public.'}
+                  {image.moderation.reason && <span className="muted"> Reason: {image.moderation.reason}</span>}
+                </span>
+                {can('moderate') && (
+                  <span className="row">
+                    <Button small kind="primary" icon={ShieldCheck} onClick={() => act(() => post(`/images/${encodeURIComponent(image.id)}/approve`), 'Approved')}>
+                      Approve
+                    </Button>
+                    {status === 'pending' && (
+                      <Button small icon={ShieldX} onClick={() => act(() => post(`/images/${encodeURIComponent(image.id)}/reject`, {}), 'Rejected')}>
+                        Reject
+                      </Button>
+                    )}
+                  </span>
+                )}
+              </div>
+            </Card>
+          )}
+          <Card title="Details">
+            <dl className="kv">
+              <dt>Size</dt>
+              <dd>
+                {image.width}×{image.height} px · {bytes(image.bytes)}
+              </dd>
+              <dt>Format</dt>
+              <dd>
+                {image.format} {image.animated && <Badge>{image.pages} frames</Badge>} {image.format === 'pdf' && <Badge>{image.pages} pages</Badge>}
+              </dd>
+              <dt>Access</dt>
+              <dd>{image.access === 'private' ? <Badge tone="accent">private</Badge> : 'public'}</dd>
+              <dt>Version</dt>
+              <dd>v{image.version}</dd>
+              <dt>Tags</dt>
+              <dd>
+                {image.tags.length ? (
+                  <span className="chips">
+                    {image.tags.map((t) => (
+                      <Link key={t} className="chip plain" to={'/library?tag=' + encodeURIComponent(t)}>
+                        {t}
+                      </Link>
+                    ))}
+                  </span>
+                ) : (
+                  <span className="muted">none</span>
+                )}
+              </dd>
+              {Object.entries(image.context || {}).map(([k, v]) => (
+                <div key={k} style={{ display: 'contents' }}>
+                  <dt>{k}</dt>
+                  <dd>{v}</dd>
+                </div>
+              ))}
+              <dt>Uploaded as</dt>
+              <dd className="break">{image.originalName || '—'}</dd>
+              <dt>Created</dt>
+              <dd>{dateTime(image.createdAt)}</dd>
+              <dt>Changed</dt>
+              <dd>{dateTime(image.updatedAt)}</dd>
+            </dl>
+          </Card>
+          <Card title="URLs">
+            {image.access === 'private' || signed ? (
+              <p className="muted small">This image needs a signed URL (make one in the Playground). Plain URLs answer 401.</p>
+            ) : null}
+            <div className="stack">
+              {examples.map(([label, url]) => (
+                <div key={label}>
+                  <p className="muted small">{label}</p>
+                  <div className="url-row">
+                    <code title={url}>{url}</code>
+                    <CopyButton text={url} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
+          <Versions image={image} onChanged={(r) => (r && r.id ? img.setData(r) : img.reload(true))} />
+          {dups.data && dups.data.duplicates && dups.data.duplicates.length > 0 && (
+            <Card title={`Same picture (${dups.data.duplicates.length})`}>
+              <div className="media-grid">
+                {dups.data.duplicates.map((d) => (
+                  <ImageTile key={d.id} image={{ ...d, thumbnailUrl: d.access !== 'private' ? d.url.replace('/img/', `/img/v${d.version}/${THUMB}/`) : null }} />
+                ))}
+              </div>
+            </Card>
+          )}
+        </div>
+      </div>
+      {dialog === 'edit' && (
+        <EditDialog
+          image={image}
+          onClose={() => setDialog(null)}
+          onSaved={(r) => {
+            setDialog(null);
+            img.setData(r);
+          }}
+        />
+      )}
+      {dialog === 'rename' && (
+        <RenameDialog
+          image={image}
+          onClose={() => setDialog(null)}
+          onDone={(r) => {
+            setDialog(null);
+            navigate('/images/' + encodeURIComponent(r.id), { replace: true });
+          }}
+        />
+      )}
+    </>
+  );
+}

@@ -6,6 +6,28 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-20 — Stage 9: the dashboard
+
+### Added
+- **The dashboard at `/admin`** (replaces the placeholder page): React in plain JavaScript,
+  phone-first (bottom tabs on phones and portrait tablets, sidebar from 900 px), light and dark
+  mode, live updates through `GET /api/v1/events`.
+  - 9a: login, Home (numbers, uploads per day, formats, latest images, live activity), Library
+    (thumbnails, search, filters, sort, paging), image page (preview with pages / frames, details,
+    URLs, edit, public / private, rename, versions, duplicates, cache, delete), Upload (several
+    files with progress, options, presets, from a URL).
+  - 9b: Folders & tags (tree, move / rename; tag rename / remove everywhere), bulk changes (selected
+    images or everything matching the filters), Trash, versions, transform Playground (controls,
+    live preview, plain and signed URLs, save as a named transform).
+  - 9c: Moderation (approve / reject with a reason, many at once), Watermarks (with a live
+    preview), Webhooks (events, test, deliveries, send again, new secret), API keys (permissions,
+    new secret, revoke; secrets shown once), Presets & named transforms, Usage, Audit log, Settings.
+  - Only what the logged-in key may do is shown; a `moderate`-only key sees Moderation and Settings.
+- Source in `dashboard/` (Vite); the built files are committed in `admin/`. The Docker image builds
+  them in a Node stage. CI checks that `admin/` matches the source and runs the dashboard in Chrome
+  (`tests/dashboard_e2e.py`: 32 checks on phone and laptop sizes).
+- README: screenshots of the dashboard on a phone, a tablet and a laptop.
+
 ## [0.15.0] - 2026-12-20 — Stage 9: dashboard backend
 
 ### Added

@@ -48,6 +48,25 @@ jobs:
       - name: Dashboard API test (login, CSRF, stats, thumbnails, tags, bulk, events, usage, /admin)
         run: tests/dashboard_api.sh build/imagepp
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Dashboard build is up to date (admin/ = npm run build of dashboard/)
+        run: |
+          cd dashboard && npm ci --no-audit --no-fund && npm run build && cd ..
+          git diff --exit-code -- admin/ || { echo "admin/ is stale: run 'npm run build' in dashboard/ and commit admin/"; exit 1; }
+          test -z "$(git status --porcelain -- admin/)" || { git status --porcelain -- admin/; echo "admin/ has new or missing files"; exit 1; }
+
+      - name: Dashboard in a browser (phone + laptop sizes, every page)
+        run: |
+          pip install --break-system-packages playwright==1.49.1 || pip install playwright==1.49.1
+          D=$(mktemp -d); K=$(openssl rand -hex 24)
+          (cd "$D" && exec env API_KEY=$K MASTER_SECRET=$(openssl rand -hex 32) PORT=4700 HOST=127.0.0.1 \
+              ADMIN_DIR=$GITHUB_WORKSPACE/admin MODERATION=manual MODERATION_FOLDERS=queue $GITHUB_WORKSPACE/build/imagepp > "$D/log" 2>&1) &
+          for _ in $(seq 40); do curl -fs localhost:4700/health >/dev/null && break; sleep 0.25; done
+          python3 tests/dashboard_e2e.py http://localhost:4700 "$K" || { tail -40 "$D/log"; exit 1; }
+
       - name: Smoke test (start server, upload, fetch)
         run: |
           export API_KEY=$(openssl rand -hex 32) MASTER_SECRET=$(openssl rand -hex 32)

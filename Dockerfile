@@ -9,6 +9,14 @@
 ARG UBUNTU=ubuntu:24.04
 
 # ------------------------------------------------------------------ build
+# ---- the dashboard (/admin): plain-JavaScript React app, built once (its files run on any CPU)
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS dashboard
+WORKDIR /src/dashboard
+COPY dashboard/package.json dashboard/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY dashboard/ ./
+RUN npm run build   # -> /src/admin
+
 FROM ${UBUNTU} AS build
 ARG DEBIAN_FRONTEND=noninteractive
 # pinned dependency versions (commits on main): change them to update
@@ -70,7 +78,7 @@ COPY --from=build /src/imagepp/build/imagepp /usr/local/bin/imagepp
 COPY deploy/backup.sh /usr/local/bin/imagepp-backup
 COPY LICENSE THIRD-PARTY-NOTICES.md /usr/share/doc/imagepp/
 # the dashboard (/admin): static files, served by imagepp itself
-COPY admin /opt/imagepp/admin
+COPY --from=dashboard /src/admin /opt/imagepp/admin
 RUN chmod 755 /usr/local/bin/imagepp-backup
 
 ENV NODE_ENV=production \

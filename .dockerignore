@@ -11,3 +11,5 @@ tests/
 docs/
 *.md
 !THIRD-PARTY-NOTICES.md
+dashboard/node_modules/
+admin/

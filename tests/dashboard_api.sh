@@ -146,7 +146,8 @@ curl -fs -D "$WORK/ah" -o "$WORK/a.html" "$B/admin/" && grep -q '<title>imagepp 
 grep -qi "^content-security-policy: default-src 'self'" "$WORK/ah" && grep -qi '^x-frame-options: DENY' "$WORK/ah" && ok "/admin: CSP + no framing" || fail "/admin: CSP + no framing"
 curl -fs -o /dev/null -H "Accept: text/html" "$B/admin/library/some/page" && ok "/admin/<any page>: SPA fallback" || fail "/admin/<any page>: SPA fallback"
 test "$(code "$B/admin/assets/missing.js")" = 404 && ok "/admin/assets: a missing file is 404" || fail "/admin/assets: a missing file is 404"
-curl -fs "$B/admin/assets/placeholder.js" | grep -q EventSource && ok "/admin/assets served" || fail "/admin/assets served"
+JS=$(grep -o '/admin/assets/[^"]*\.js' "$WORK/a.html" | head -1)
+curl -fs -D "$WORK/jh" -o "$WORK/app.js" "$B$JS" && grep -q EventSource "$WORK/app.js" && grep -qi 'immutable' "$WORK/jh" && ok "/admin/assets: the app's script, cached as immutable" || fail "/admin/assets served"
 
 # ---------------------------------------------------------------- logout + rate limit
 test "$(code -b "$JAR" -X DELETE "$B/api/v1/session")" = 403 && ok "logout needs the CSRF token" || fail "logout needs the CSRF token"

@@ -629,11 +629,47 @@ sends `moderation.pending`). With `MODERATION_REJECTED_TRASH_DAYS=30` rejected i
 trash 30 days after the decision; with `0` (default) they stay, hidden. Automatic moderation
 (`"auto"`) comes in a later version.
 
-## Dashboard API (Stage 9)
+## Dashboard (Stage 9)
 
-The dashboard is served by imagepp itself at **`/admin`** (a single-page app in `ADMIN_DIR`; this
-release ships a small placeholder page that logs in and shows live events). Its backend is part
-of `/api/v1`, so scripts can use the same routes with a key.
+Open **`https://<your server>/admin`** and log in with `API_KEY` (or an app key with `admin` or
+`moderate`). Everything the API does, in a browser: made for phones first, with a sidebar on
+tablets in landscape, laptops and desktops, light and dark mode.
+
+![Dashboard: Home on a phone, a tablet and a laptop](docs/screenshots/dashboard-home.jpg)
+
+| Page | What you can do |
+|------|-----------------|
+| Home | numbers (images, storage, waiting for approval, trash), uploads per day, formats, latest images, live activity |
+| Library | grid with thumbnails, search, filters (folder, tag, format, access, moderation), sort; select up to 100 or change every image that matches (up to 1000): tags, folder, access, trash |
+| Image | preview (pages / frames), details, copyable URLs, edit folder / tags / context, public ↔ private, rename, versions (replace, restore, delete), duplicates, clear cache, delete |
+| Upload | several files at once with progress, folder / tags / access / preset / duplicates, upload from a URL |
+| Moderation | waiting and rejected images, approve / reject (with a reason), many at once |
+| Folders & tags | folder tree with counts, rename / move a folder; rename (merge) or remove a tag everywhere |
+| Trash | restore, delete for good, empty |
+| Playground | build a transformation with controls, live preview (private images too), copy the URL or a signed URL, save as `t_<name>` |
+| Presets & transforms | upload presets and named transformations |
+| Watermarks | logo, position, opacity, size, which folders / tags, live preview, on / off |
+| Webhooks | add, events, on / off, test, deliveries with errors, send again, new secret |
+| API keys | add with permissions, change, new secret, revoke (secrets are shown once) |
+| Usage | images delivered, bytes served, uploads, API calls per day and per key |
+| Audit log | who did what, filter by key or action |
+| Settings | what this server can do, render cache, your login |
+
+Pages update by themselves (live events): an upload from your website shows up at once.
+
+![Library](docs/screenshots/dashboard-library.jpg)
+![Image page](docs/screenshots/dashboard-detail.jpg)
+![Transform playground](docs/screenshots/dashboard-playground.jpg)
+![Moderation](docs/screenshots/dashboard-moderation.jpg)
+
+The app's source is in [`dashboard/`](dashboard/) (React, plain JavaScript, built with Vite); the
+built files are committed in `admin/`, so a plain `./build/imagepp` serves them without Node.js.
+After changing the dashboard: `cd dashboard && npm ci && npm run build`, then commit `admin/` (CI
+checks that it matches). The Docker image builds it itself.
+
+### Dashboard API
+
+The dashboard's backend is part of `/api/v1`, so scripts can use the same routes with a key.
 
 **Login with a cookie instead of a key.** `POST /api/v1/session {"key": "<API_KEY or appId:secret>"}`
 answers with an `ipp_session` cookie (HttpOnly, SameSite=Strict, Path=/api/v1, Secure on HTTPS)
@@ -862,12 +898,13 @@ src/
   events/event_bus.*             live events in memory for GET /api/v1/events (long-held SSE answers)
   stats/usage.*                  daily usage counters, written to SQLite once a minute
   middlewares/error.*            404 + error JSON, imagepp errors -> HTTP status
-admin/                           the dashboard's files (placeholder until Stage 9a's app)
+dashboard/                       the dashboard's source (React, plain JavaScript, Vite)
+admin/                           the dashboard, built (served at /admin; `npm run build` in dashboard/ writes it)
 docs/postman/                    Postman collection + environment for every route
 deploy/                          docker-compose.yml, Caddyfile, install / update / restore / backup scripts
 docs/deploy/                     Oracle Cloud, local / Raspberry Pi, backups
 tests/docker/                    container smoke test, deploy + backup / restore end-to-end test
-tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark, media, webhooks, moderation, dashboard  (+ fixtures/); dashboard_api.sh: the dashboard API end to end
+tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark, media, webhooks, moderation, dashboard  (+ fixtures/); dashboard_api.sh: the dashboard API end to end; dashboard_e2e.py: the dashboard in a browser
 ```
 
 ### Two interfaces, swappable backends
@@ -894,7 +931,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 6. **Avatars** ✅ g_face (OpenCV), c_thumb zoom, r_ / bo_ / b_ / c_pad / c_crop / gravity, e_blur / e_grayscale, dpr + client hints, d_ fallbacks, initials avatars, placeholders
 7. **SDKs** ✅ [imagepp-sdk](https://github.com/Araham7/imagepp-sdk): `@imagepp/js`, `node`, `react`, `cli`, C++ client (upload widget: 7b)
 8. Deploy: **Docker image (amd64 + arm64), one-line installer, Caddy HTTPS, R2 backups + restore** ✅ (8a); S3 / MinIO storage, own-DB driver, CDN + invalidation
-9. Dashboard: **backend API** ✅ (logins with cookie + CSRF, stats, usage, live events, thumbnails, tag + bulk tools); the app itself: 9a media library + upload, 9b folders / bulk / trash / versions / playground, 9c moderation / watermarks / webhooks / keys / settings
+9. Dashboard ✅ backend (cookie logins + CSRF, stats, usage, live events, thumbnails, tag + bulk tools) and the app at `/admin`: 9a home, library, image page, upload · 9b folders, tags, bulk, trash, versions, playground · 9c moderation, watermarks, webhooks, keys, presets, usage, audit, settings
 10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a), **animated GIF / WebP, PDF pages** ✅ (10b), **webhooks + manual moderation** ✅ (10c); automatic moderation, background removal, auto-tagging, OCR
 11. Video + audio: streaming/resumable uploads, ffmpeg transcoding, thumbnails, HLS
 
