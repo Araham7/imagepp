@@ -36,10 +36,10 @@ ok "4 uploads, a second version, a cached transform, an app"
 echo "=== R2 stand-in (moto S3 server on this machine) + backup settings"
 # the S3 server runs on the host; containers reach it through their network's gateway address
 gateway() { docker network inspect imagepp_default -f '{{(index .IPAM.Config 0).Gateway}}'; }
-python3 -m pip install -q --break-system-packages 'moto[server]' >/dev/null 2>&1 || python3 -m pip install -q 'moto[server]'
-(moto_server -H 0.0.0.0 -p 5055 > /tmp/moto.log 2>&1 &)
+python3 -m venv /tmp/moto-venv && /tmp/moto-venv/bin/pip install -q 'moto[server]'
+(/tmp/moto-venv/bin/moto_server -H 0.0.0.0 -p 5055 > /tmp/moto.log 2>&1 &)
 for _ in $(seq 1 30); do curl -fs -o /dev/null http://127.0.0.1:5055/ && break; sleep 1; done
-AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test python3 -c \
+AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test /tmp/moto-venv/bin/python -c \
     "import boto3;boto3.client('s3',endpoint_url='http://127.0.0.1:5055',region_name='us-east-1').create_bucket(Bucket='imagepp-backup')"
 sed -i -e 's|^R2_ACCESS_KEY_ID=.*|R2_ACCESS_KEY_ID=test|' -e 's|^R2_SECRET_ACCESS_KEY=.*|R2_SECRET_ACCESS_KEY=test|' \
        -e 's|^R2_BUCKET=.*|R2_BUCKET=imagepp-backup|' "$DIR/.env"
