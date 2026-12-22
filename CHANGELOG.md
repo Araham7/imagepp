@@ -6,6 +6,28 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-22 — edit an image that is already uploaded
+
+### Added
+- `PUT /api/v1/images/:id?ifVersion=N`: the new version is saved only if N is still the current one;
+  otherwise **409** ("the image changed since you opened it"), so an editor never throws away someone
+  else's newer version.
+- Signed *replace* uploads for browsers: `POST /api/v1/sign/upload {"id", "replace": true, "version"?}`
+  (the app needs `upload` + `write`; the image must exist) gives fields that make `POST /api/v1/upload`
+  save the file as that image's next version. The signature covers id, replace and version; extra
+  fields are refused; losing `write` before the upload means 403. Keys can do the same on
+  `/api/v1/upload` with `replace=true` (+ `id`, `version`).
+- Dashboard: **Edit image** on the image page: turn left / right, flip, crop to a shape (square, 4:3,
+  3:4, 16:9, 9:16, moved with sliders), brightness, contrast, saturation; saved as a new version with
+  `ifVersion`. If another version is saved while the editor is open (live events), it says so and
+  Save is off. The old version stays in Versions.
+- `tests/replace_api.sh` (23 checks, in CI); the dashboard browser test edits an image (35 checks).
+
+### Changed
+- An edit (any replace) of an image in a moderated folder puts it back in the queue, as before;
+  now shared by `PUT` and the signed replace.
+- Dashboard: the image page's metadata button is now "Edit details" (next to "Edit image").
+
 ## [0.16.0] - 2026-12-20 — Stage 9: the dashboard
 
 ### Added

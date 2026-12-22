@@ -1,9 +1,11 @@
 # Postman collection
 
-`imagepp.postman_collection.json` has every imagepp route (90 requests in 13 folders);
+`imagepp.postman_collection.json` has every imagepp route (92 requests in 13 folders);
 `imagepp.postman_environment.json` holds the variables.
 
 1. Import both files in Postman (desktop, or the web app at postman.com).
+   Or import just `imagepp.postman.json`: the same requests with the variables inside (set
+   `baseUrl` and `apiKey` in the collection's Variables tab).
 2. Pick the environment **imagepp local** and set `baseUrl` (e.g. `https://img.example.com`) and
    `apiKey` (your `API_KEY`).
 3. Run **02 · Images → Upload** first (choose a file in the `file` field): it saves `imageId`, which

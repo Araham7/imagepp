@@ -304,6 +304,7 @@ tr:last-child td { border-bottom: 0; }
   .modal-backdrop { align-items: center; padding: 1rem; }
   .modal { max-width: 520px; border-radius: 16px; }
   .modal.wide { max-width: 760px; }
+  .modal.wide:has(.editor) { max-width: 1040px; }
 }
 
 /* toasts */
@@ -321,3 +322,21 @@ tr:last-child td { border-bottom: 0; }
 .feed-item { display: flex; gap: 0.5rem; align-items: baseline; font-size: 0.86rem; padding: 0.3rem 0; border-bottom: 1px dashed var(--line); }
 .feed-item time { color: var(--muted); font-size: 0.75rem; flex: none; width: 4.2rem; }
 .mt { margin-top: 1rem; }
+
+/* Edit image (0.17) */
+.editor { display: flex; flex-direction: column; gap: 0.9rem; }
+.editor-stage { display: flex; align-items: center; justify-content: center; min-height: 220px; max-height: 52vh; border-radius: 12px; overflow: hidden; padding: 0.5rem;
+  background-image: conic-gradient(var(--surface-2) 25%, var(--surface) 0 50%, var(--surface-2) 0 75%, var(--surface) 0); background-size: 16px 16px; }
+.editor-stage canvas { max-width: 100%; max-height: calc(52vh - 1rem); width: auto; height: auto; display: block; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.25); }
+.editor-tools { display: flex; flex-direction: column; gap: 0.8rem; }
+.seg { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.seg button { border: 1px solid var(--line); background: var(--surface); color: var(--text); border-radius: 999px; padding: 0.35rem 0.8rem; font: inherit; font-size: 0.85rem; cursor: pointer; min-height: 34px; }
+.seg button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.field.slider input[type='range'] { width: 100%; accent-color: var(--accent); min-height: 28px; }
+.btn[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+@media (min-width: 900px) {
+  .editor { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(240px, 1fr); align-items: start; }
+  .editor-stage { max-height: 64vh; min-height: 360px; }
+  .editor-stage canvas { max-height: calc(64vh - 1rem); }
+  .editor > .field-error { grid-column: 1 / -1; }
+}

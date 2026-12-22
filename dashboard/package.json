@@ -1,7 +1,7 @@
 {
   "name": "imagepp-dashboard",
   "private": true,
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "The imagepp dashboard (served by imagepp at /admin). Plain JavaScript + React.",
   "type": "module",
   "scripts": {

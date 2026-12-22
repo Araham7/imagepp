@@ -48,6 +48,9 @@ jobs:
       - name: Dashboard API test (login, CSRF, stats, thumbnails, tags, bulk, events, usage, /admin)
         run: tests/dashboard_api.sh build/imagepp
 
+      - name: Editing uploaded images (signed replace, ifVersion)
+        run: tests/replace_api.sh build/imagepp
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22

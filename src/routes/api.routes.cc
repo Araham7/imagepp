@@ -257,6 +257,52 @@ void audit(const Services &s, const express::Req &req, const std::string &action
     }
 }
 
+// a new version of an existing image (PUT /images/:id and signed "replace" uploads)
+// expectVersion > 0: only if that is still the current version (409 otherwise: someone else saved first)
+express::Task<metadata::ImageRecord> replaceImage(const Services &S, express::Req req, const std::string &id,
+                                                  std::shared_ptr<images::NewVersion> v, int expectVersion) {
+    auto svc = S.images;
+    auto mod = S.moderation;
+    auto meta = S.metadata;
+    auto rec = co_await express::offload([svc, meta, id, v, mod, expectVersion] {
+        if (expectVersion > 0) {
+            auto now = meta->find(id);
+            if (!now) throw express::HttpError(404, "Image not found");
+            if (now->version != expectVersion)
+                throw express::HttpError(409, "The image changed since you opened it (now version " + std::to_string(now->version) +
+                                                  ", you edited version " + std::to_string(expectVersion) + ")");
+        }
+        probe(*v);
+        clean(*v);
+        auto r = svc->replace(id, *v);
+        // new bytes in a moderated folder: someone has to look again
+        if (mod && mod->needs(r.folder, "") && r.moderation != "pending") {
+            mod->markPending(id);
+            r.moderation = "pending";
+            r.moderatedBy.clear();
+            r.moderationReason.clear();
+        }
+        return r;
+    });
+    audit(S, req, "image.replace", id, "{\"version\":" + std::to_string(rec.version) + "}");
+    if (rec.moderation == "pending" && S.webhooks && S.moderation && S.moderation->needs(rec.folder, ""))
+        S.webhooks->emit("moderation.pending", rec, baseUrl(req));
+    co_return rec;
+}
+
+int versionField(const std::string &v) {
+    if (v.empty()) return 0;
+    std::size_t used = 0;
+    int n = 0;
+    try {
+        n = std::stoi(v, &used);
+    } catch (const std::exception &) {
+        used = 0;
+    }
+    if (used != v.size() || n < 1) throw express::HttpError(400, "version must be a whole number, 1 or more");
+    return n;
+}
+
 express::Router api(const Services &services) {
     auto store = services.storage;
     auto meta = services.metadata;
@@ -329,11 +375,33 @@ express::Router api(const Services &services) {
             } else {
                 auto now = nowSeconds();
                 auto who = co_await express::offload([auth, fields, now, ttl] { return auth->verifyUpload(fields, now, ttl); });
-                req.set("principal", security::Principal{"signed-upload:" + who.actor, who.name, security::Upload});
+                // a signed "replace" also needs write: kept on the principal so the check below sees it
+                unsigned perms = security::Upload | (who.can(security::Write) ? security::Write : 0u);
+                req.set("principal", security::Principal{"signed-upload:" + who.actor, who.name, perms});
                 how = "signed";
             }
         } else if (!p->can(security::Upload)) {
             throw express::HttpError(403, "This key may not upload (needs the 'upload' permission)");
+        }
+
+        // ---- a new version of an image that is already there (the editor's "save"), not a new image
+        if (field("replace") == "true") {
+            if (how == "unsigned") throw express::HttpError(400, "Unsigned uploads can't replace images");
+            if (!middlewares::principal(req)->can(Write))
+                throw express::HttpError(403, "Replacing an image needs the 'write' permission");
+            for (const auto &[k, v] : fields)
+                if (k != "id" && k != "replace" && k != "version" && k != "key" && k != "timestamp" && k != "signature")
+                    throw express::HttpError(400, "A replace upload takes only 'file' (and id, version); field '" + k + "' given");
+            std::string id = field("id");
+            if (id.empty() || !isImageId(id)) throw express::HttpError(400, "A replace upload needs the image 'id'");
+            if (!express::file(req, "file")) throw express::HttpError(400, "Send the new image in the 'file' field");
+            auto v = std::make_shared<images::NewVersion>(readUpload(req, maxDim));
+            v->originalName = cleanName(express::file(req, "file")->originalname);
+            int expect = versionField(field("version"));
+            auto rec = co_await replaceImage(S, req, id, v, expect);
+            if (S.usage) S.usage->upload(actorOf(req), static_cast<std::int64_t>(rec.bytes));
+            res.json(imageJson(rec, req));
+            co_return;
         }
 
         // ---- settings: preset, then the request's own fields
@@ -595,23 +663,8 @@ express::Router api(const Services &services) {
         std::string id = checkedId(req);
         auto v = std::make_shared<images::NewVersion>(readUpload(req, maxDim));
         v->originalName = cleanName(express::file(req, "file")->originalname);
-        auto mod = S.moderation;
-        auto rec = co_await express::offload([svc, id, v, mod] {
-            probe(*v);
-            clean(*v);
-            auto r = svc->replace(id, *v);
-            // new bytes in a moderated folder: someone has to look again
-            if (mod && mod->needs(r.folder, "") && r.moderation != "pending") {
-                mod->markPending(id);
-                r.moderation = "pending";
-                r.moderatedBy.clear();
-                r.moderationReason.clear();
-            }
-            return r;
-        });
-        audit(S, req, "image.replace", id, "{\"version\":" + std::to_string(rec.version) + "}");
-        if (rec.moderation == "pending" && S.webhooks && S.moderation && S.moderation->needs(rec.folder, ""))
-            S.webhooks->emit("moderation.pending", rec, baseUrl(req));
+        int expect = versionField(req.query("ifVersion"));
+        auto rec = co_await replaceImage(S, req, id, v, expect);
         res.json(imageJson(rec, req));
     });
 

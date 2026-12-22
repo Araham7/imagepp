@@ -17,6 +17,7 @@ from playwright.async_api import async_playwright, expect
 BASE = sys.argv[1].rstrip('/')
 KEY = sys.argv[2]
 CHROME = sys.argv[3] if len(sys.argv) > 3 else ('/usr/bin/google-chrome' if os.path.exists('/usr/bin/google-chrome') else None)
+SHOTS = os.environ.get('SHOTS')  # folder for screenshots (optional)
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures')
 passed = 0
 
@@ -29,6 +30,17 @@ def ok(msg):
 
 async def toast(page, text):
     await expect(page.locator('.toast').filter(has_text=text).first).to_be_visible(timeout=8000)
+
+
+async def editor_ready(page):
+    """the Edit image preview has drawn the picture (it starts as a 300x150 blank canvas)"""
+    c = page.locator('[data-testid=editor-canvas]')
+    await expect(c).to_be_visible(timeout=10000)
+    for _ in range(100):
+        if await c.evaluate('el => el.width !== 300 || el.height !== 150'):
+            return
+        await page.wait_for_timeout(100)
+    raise AssertionError('the editor did not draw the image')
 
 
 async def run(p, view):
@@ -97,7 +109,7 @@ async def run(p, view):
     await page.locator('.tile', has_text='png').first.click()
     await expect(page.locator('.preview img')).to_be_visible()
     ok('detail: preview')
-    await page.get_by_role('button', name='Edit').click()
+    await page.get_by_role('button', name='Edit details').click()
     await page.locator('.modal .tag-input input').fill('hero, home ')
     await page.locator('.modal input[list="edit-folders"]').fill('site/home')
     await page.locator('.modal').get_by_role('button', name='Save').click()
@@ -111,6 +123,45 @@ async def run(p, view):
     ok('detail: make private, preview still shows (signed)')
     await page.get_by_role('button', name='Make public').click()
     await toast(page, 'Now public')
+
+    # ---- edit the image itself: a new version (0.17)
+    img_id = page.url.rstrip('/').split('/')[-1]
+    before = await page.evaluate(f"fetch('/api/v1/images/{img_id}').then(r => r.json())")
+    await page.get_by_role('button', name='Edit image').click()
+    await editor_ready(page)
+    save = page.locator('.modal').get_by_role('button', name='Save as new version')
+    await expect(save).to_be_disabled()
+    ok('edit image: opens the picture, Save off until something changes')
+    await page.locator('.modal').get_by_role('button', name='Right').click()
+    await page.locator('.modal').get_by_role('radio', name='Square').click()
+    await page.locator('.modal input[type=range]').last.evaluate("(el) => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, '40'); el.dispatchEvent(new Event('input', { bubbles: true })); }")
+    if SHOTS:
+        await page.screenshot(path=os.path.join(SHOTS, f'edit-image-{w}.png'))
+    await save.click()
+    await toast(page, f"Saved as version {before['version'] + 1}")
+    after = await page.evaluate(f"fetch('/api/v1/images/{img_id}').then(r => r.json())")
+    side = min(before['width'], before['height'])
+    assert after['version'] == before['version'] + 1 and after['width'] == side and after['height'] == side, (before, after)
+    assert after['folder'] == before['folder'] and after['tags'] == before['tags']
+    ok(f"edit image: saved as version {after['version']}, square {side}x{side}, folder and tags kept")
+    # a stale editor: another version saved meanwhile -> refused, nothing lost
+    await page.get_by_role('button', name='Edit image').click()
+    await editor_ready(page)
+    status = await page.evaluate(f"""(async () => {{
+        const png = await (await fetch('/img/{img_id}')).blob();
+        const f = new FormData(); f.append('file', png, 'other.png');
+        const csrf = (await (await fetch('/api/v1/session')).json()).csrfToken;
+        return (await fetch('/api/v1/images/{img_id}', {{ method: 'PUT', body: f, headers: {{ 'X-CSRF-Token': csrf }} }})).status;
+    }})()""")
+    assert status == 200, status
+    await page.locator('.modal').get_by_role('button', name='Left').click()
+    # the page hears about the other save (live events) and says so; Save is off
+    await expect(page.locator('.modal [role=alert]')).to_contain_text('while you were editing', timeout=10000)
+    await expect(page.locator('.modal').get_by_role('button', name='Save as new version')).to_be_disabled()
+    now = await page.evaluate(f"fetch('/api/v1/images/{img_id}').then(r => r.json())")
+    assert now['version'] == after['version'] + 1, now
+    ok('edit image: another version saved meanwhile -> warned, Save off, the newer one stays')
+    await page.locator('.modal').get_by_role('button', name='Cancel').click()
 
     # ---- bulk: select two, add a tag
     await go('Library')

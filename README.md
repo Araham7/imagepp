@@ -442,6 +442,24 @@ curl -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/images/<id>/versi
 curl -X POST -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/images/<id>/versions/1/restore # v1 back, as v3
 ```
 
+**Editing an image that is already uploaded (0.17).** An editor opens version N, the user changes it,
+and the result is saved as version N+1: same id, same URLs, folder, tags and access; version N stays
+in the history. Two things make this safe:
+
+- `PUT /api/v1/images/:id?ifVersion=N` saves only if N is still the current version. If someone saved
+  another version meanwhile, the answer is **409** and nothing is overwritten.
+- From a browser, without a key: your server signs a *replace* for one image
+  (`POST /api/v1/sign/upload {"id": "<id>", "replace": true, "version": N}`, the app needs `upload` and
+  `write`), and the browser posts the fields with `file` to `/api/v1/upload`. The signature covers
+  `id`, `replace` and `version`; nothing else may be sent (no folder, tags, access). If the app loses
+  `write` before the upload, it is refused (403).
+
+The dashboard has this as **Edit image** (turn, flip, crop to a shape, brightness / contrast /
+saturation) and `@imagepp/react` 0.9 as `<ImageEditor>` (crop, turn, marks, blur, pixelate, erase).
+An edit in a moderated folder goes back to the queue.
+
+![Edit image in the dashboard, on a laptop and a phone](docs/screenshots/dashboard-edit-image.jpg)
+
 **Rename.** `POST /api/v1/images/:id/rename` with `{"id": "user-42-avatar"}` gives an image a chosen
 id (1–64 letters, digits, `-`, `_`; not `v` + digits). Versions and history follow; the old URLs stop
 working. Files are stored under random keys, so a rename moves no bytes. (Moving into folders comes
@@ -503,7 +521,8 @@ Your server asks imagepp to sign (`POST /api/v1/sign/url` with `{"id", "transfor
 
 The signature covers every field, so the browser cannot change the id or the access. Within its
 lifetime a signature can be used more than once (like Cloudinary's); sign with an `id` to allow
-exactly one upload.
+exactly one upload. To let a browser save an edit as a new version of an existing image, sign a
+*replace* (`"replace": true`, see "Editing an image that is already uploaded").
 `signature` = hex HMAC-SHA256(secret, `"upload:" + fields except file/key/signature, sorted, "a=1&b=2"`).
 
 ### Private data in photos
@@ -641,7 +660,7 @@ tablets in landscape, laptops and desktops, light and dark mode.
 |------|-----------------|
 | Home | numbers (images, storage, waiting for approval, trash), uploads per day, formats, latest images, live activity |
 | Library | grid with thumbnails, search, filters (folder, tag, format, access, moderation), sort; select up to 100 or change every image that matches (up to 1000): tags, folder, access, trash |
-| Image | preview (pages / frames), details, copyable URLs, edit folder / tags / context, public ↔ private, rename, versions (replace, restore, delete), duplicates, clear cache, delete |
+| Image | preview (pages / frames), details, copyable URLs, edit folder / tags / context, **edit the image** (turn, flip, crop, brightness / contrast / saturation → new version), public ↔ private, rename, versions (replace, restore, delete), duplicates, clear cache, delete |
 | Upload | several files at once with progress, folder / tags / access / preset / duplicates, upload from a URL |
 | Moderation | waiting and rejected images, approve / reject (with a reason), many at once |
 | Folders & tags | folder tree with counts, rename / move a folder; rename (merge) or remove a tag everywhere |
@@ -717,7 +736,7 @@ A Postman collection with every route is in [`docs/postman/`](docs/postman/).
 | `POST /api/v1/images/:id/restore` 🔑 | take it out of the trash               | 200 · 401 · 404                   |
 | `GET /api/v1/trash` 🔑        | trashed images with `deletedAt`, `purgeAt`     | 200 · 401                         |
 | `DELETE /api/v1/trash` 🔑     | empty the trash now                            | 200 `{removed}` · 401             |
-| `PUT /api/v1/images/:id` 🔑   | replace with a new version (multipart `file`)  | 200 · 400 · 401 · 404 · 413 · 415 · 422 |
+| `PUT /api/v1/images/:id` 🔑   | replace with a new version (multipart `file`; `?ifVersion=N`: only if N is current) | 200 · 400 · 401 · 404 · 409 · 413 · 415 · 422 |
 | `GET /api/v1/images/:id/versions` 🔑 | current + older versions with URLs       | 200 · 401 · 404                   |
 | `POST /api/v1/images/:id/versions/:v/restore` 🔑 | make version `v` current again (as a new version) | 200 · 401 · 404 |
 | `DELETE /api/v1/images/:id/versions/:v` 🔑 | delete one older version           | 204 · 401 · 404 · 409             |
@@ -739,7 +758,7 @@ A Postman collection with every route is in [`docs/postman/`](docs/postman/).
 | `POST /api/v1/apps/:id/rotate` 🔑 | new secret                                 | 200 · 401 · 403 · 404 · 409       |
 | `DELETE /api/v1/apps/:id` 🔑  | revoke                                         | 200 · 401 · 403 · 404             |
 | `POST /api/v1/sign/url` 🔑    | signed (optionally expiring) image URL (app key) | 200 · 400 · 401 · 403 · 404     |
-| `POST /api/v1/sign/upload` 🔑 | fields for a browser upload (app key)          | 200 · 400 · 401 · 403 · 422       |
+| `POST /api/v1/sign/upload` 🔑 | fields for a browser upload (app key); `{"id", "replace": true, "version"?}`: a new version of that image | 200 · 400 · 401 · 403 · 404 · 422 |
 | `GET/POST /api/v1/webhooks` 🔑 | list / create webhook endpoints (admin; the secret is shown once) | 200 · 201 · 400 · 401 · 403 · 503 |
 | `GET/PATCH/DELETE /api/v1/webhooks/:id` 🔑 | one endpoint: url, events, enabled, description | 200 · 400 · 401 · 403 · 404 |
 | `POST /api/v1/webhooks/:id/rotate` · `/test` 🔑 | new secret · send a `webhook.ping` | 200 · 202 · 401 · 403 · 404 |
@@ -931,6 +950,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 6. **Avatars** ✅ g_face (OpenCV), c_thumb zoom, r_ / bo_ / b_ / c_pad / c_crop / gravity, e_blur / e_grayscale, dpr + client hints, d_ fallbacks, initials avatars, placeholders
 7. **SDKs** ✅ [imagepp-sdk](https://github.com/Araham7/imagepp-sdk): `@imagepp/js`, `node`, `react`, `cli`, C++ client (upload widget: 7b)
 8. Deploy: **Docker image (amd64 + arm64), one-line installer, Caddy HTTPS, R2 backups + restore** ✅ (8a); S3 / MinIO storage, own-DB driver, CDN + invalidation
+   - **3.6 Edit an uploaded image** ✅ `?ifVersion` (409 instead of overwriting), signed replace uploads, dashboard **Edit image**, `<ImageEditor>` (0.17)
 9. Dashboard ✅ backend (cookie logins + CSRF, stats, usage, live events, thumbnails, tag + bulk tools) and the app at `/admin`: 9a home, library, image page, upload · 9b folders, tags, bulk, trash, versions, playground · 9c moderation, watermarks, webhooks, keys, presets, usage, audit, settings
 10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a), **animated GIF / WebP, PDF pages** ✅ (10b), **webhooks + manual moderation** ✅ (10c); automatic moderation, background removal, auto-tagging, OCR
 11. Video + audio: streaming/resumable uploads, ffmpeg transcoding, thumbnails, HLS

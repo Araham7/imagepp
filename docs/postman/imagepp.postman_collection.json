@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "44d3b9d3-8514-527a-bd6a-b1a8607fc4d8",
     "name": "imagepp API",
-    "description": "Every imagepp route (v0.15.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\nKey requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).",
+    "description": "Every imagepp route (v0.17.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\nKey requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -790,7 +790,69 @@
                 }
               ]
             }
-          }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json();",
+                  "if (d.version) pm.environment.set('imageVersion', String(d.version));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Replace only if still version N (0.17)",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images/{{imageId}}?ifVersion={{imageVersion}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images",
+                "{{imageId}}"
+              ],
+              "query": [
+                {
+                  "key": "ifVersion",
+                  "value": "{{imageVersion}}"
+                }
+              ]
+            },
+            "description": "Saves only if {{imageVersion}} is still the current version, else 409 (someone saved another one). Send it twice: the second time is 409.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": [],
+                  "description": "Pick an image file (JPEG, PNG, WebP, GIF)"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 or 409', () => pm.expect(pm.response.code).to.be.oneOf([200, 409]));",
+                  "const d = pm.response.json();",
+                  "if (d.version) pm.environment.set('imageVersion', String(d.version));"
+                ]
+              }
+            }
+          ]
         },
         {
           "name": "Duplicates (same bytes)",
@@ -2209,6 +2271,50 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"access\": \"public\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{appKey}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Signed replace fields: edit an image from a browser (0.17)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/sign/upload",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "sign",
+                "upload"
+              ]
+            },
+            "description": "Needs an app key with upload + write. POST the returned fields plus 'file' to uploadUrl: it becomes the next version of {{imageId}} (409 if 'version' is no longer current).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": \"{{imageId}}\",\n  \"replace\": true,\n  \"version\": 1\n}",
               "options": {
                 "raw": {
                   "language": "json"

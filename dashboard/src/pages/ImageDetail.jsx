@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Download, Globe, History, Lock, Pencil, RefreshCw, Save, ShieldCheck, ShieldX, Trash2, Upload, Wand2 } from 'lucide-react';
+import { ArrowLeft, Crop, Download, Globe, History, Lock, Pencil, RefreshCw, Save, ShieldCheck, ShieldX, Trash2, Upload, Wand2 } from 'lucide-react';
 import { del, get, patch, post, upload } from '../api.js';
 import { useLiveRefresh, useSession } from '../session.jsx';
 import { Badge, Button, Card, CopyButton, ErrorBox, Field, Modal, PageHead, Spinner, TagInput, useConfirm, useLoad, useToast } from '../ui.jsx';
 import { ImageTile, ModerationBadge, THUMB } from '../components.jsx';
 import { bytes, contextToText, dateTime, textToContext } from '../util.js';
 import { useSuggestions } from './Library.jsx';
+import ImageEditorDialog from './ImageEditor.jsx';
 
 // a URL the browser may show: public + approved -> plain; otherwise signed for 10 minutes
 function usePreview(image, transformation) {
@@ -289,7 +290,12 @@ export default function ImageDetail() {
           <div className="row">
             {can('write') && (
               <Button icon={Pencil} onClick={() => setDialog('edit')}>
-                Edit
+                Edit details
+              </Button>
+            )}
+            {can('write') && !pages && image.format !== 'svg' && original && (
+              <Button icon={Crop} onClick={() => setDialog('image')}>
+                Edit image
               </Button>
             )}
             {can('write') && (
@@ -438,6 +444,18 @@ export default function ImageDetail() {
           )}
         </div>
       </div>
+      {dialog === 'image' && (
+        <ImageEditorDialog
+          image={image}
+          source={original}
+          onClose={() => setDialog(null)}
+          onSaved={(r) => {
+            setDialog(null);
+            img.setData(r);
+            toast.ok(`Saved as version ${r.version}`);
+          }}
+        />
+      )}
       {dialog === 'edit' && (
         <EditDialog
           image={image}

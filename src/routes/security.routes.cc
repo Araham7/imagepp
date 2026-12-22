@@ -15,6 +15,9 @@
             -> {url, expiresAt}   signed with the calling app's secret
      POST   /api/v1/sign/upload  {"id"?, "access"?}           upload
             -> {uploadUrl, fields: {key, timestamp, signature, ...}}  for a browser to post with "file"
+     POST   /api/v1/sign/upload  {"id", "replace": true, "version"?}   upload + write (0.17)
+            the browser's upload becomes a new version of that image (the editor's "save");
+            with "version" it is refused (409) if someone saved another version in between
 
      GET    /api/v1/audit        ?limit=50&offset=0&action=&actor=     admin                          */
 #include <express/express.hpp>
@@ -238,6 +241,20 @@ void securityRoutes(express::Router &r, const Services &services) {
                 std::string a = b["access"].isString() ? b["access"].asString() : "";
                 if (a != "public" && a != "private") throw express::HttpError(400, "access must be 'public' or 'private'");
                 fields["access"] = a;
+            }
+            if (b.isMember("replace") && !b["replace"].isBool()) throw express::HttpError(400, "replace must be true or false");
+            if (b.get("replace", false).asBool()) {
+                if (!caller.can(security::Write)) throw express::HttpError(403, "Signing a replace needs the 'write' permission");
+                if (!fields.count("id")) throw express::HttpError(400, "replace needs the image 'id'");
+                if (fields.count("access")) throw express::HttpError(400, "replace keeps the image's access: leave 'access' out");
+                auto id = fields["id"];
+                auto found = co_await express::offload([meta, id] { return meta->find(id); });
+                if (!found) throw express::HttpError(404, "Image not found");
+                fields["replace"] = "true";
+                if (b.isMember("version")) {
+                    if (!b["version"].isInt() || b["version"].asInt() < 1) throw express::HttpError(400, "version must be 1 or more");
+                    fields["version"] = std::to_string(b["version"].asInt());
+                }
             }
         }
         fields["timestamp"] = std::to_string(nowSeconds());
