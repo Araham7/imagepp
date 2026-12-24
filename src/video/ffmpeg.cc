@@ -58,8 +58,11 @@ struct Result {
 
 // fork + exec with limits; stdout / stderr collected (each capped), killed after timeoutMs. With
 // onLine, stdout is not kept but handed over line by line (ffmpeg -progress pipe:1)
+// hardware: a GPU / hardware encoder runs in it. Its driver reserves a large address range up front
+// (CUDA: often more than the whole RAM), so the memory limit counts only memory really written
+// (RLIMIT_DATA) instead of the address space (RLIMIT_AS)
 Result spawn(const std::string &program, const std::vector<std::string> &args, int timeoutMs, std::size_t maxOut,
-             const std::function<void(std::string_view)> &onLine = {}) {
+             const std::function<void(std::string_view)> &onLine = {}, bool hardware = false) {
     Result r;
     std::vector<std::string> all;
     all.push_back(program);
@@ -88,7 +91,7 @@ Result spawn(const std::string &program, const std::vector<std::string> &args, i
         if (devnull >= 0) dup2(devnull, 0);
         if (mem > 0) {
             struct rlimit rl{mem, mem};
-            setrlimit(RLIMIT_AS, &rl);
+            setrlimit(hardware ? RLIMIT_DATA : RLIMIT_AS, &rl);
         }
         struct rlimit core{0, 0};
         setrlimit(RLIMIT_CORE, &core);
@@ -405,7 +408,7 @@ Probe probe(const std::string &path, const Sniff &s) {
     return p;
 }
 
-void run(const std::vector<std::string> &args, int timeoutMs) { runOutput(args, timeoutMs); }
+void run(const std::vector<std::string> &args, int timeoutMs, bool hardware) { runOutput(args, timeoutMs, hardware); }
 
 std::optional<std::int64_t> progressTimeUs(std::string_view line) {
     // "out_time_us=1234567" (newer ffmpeg) or "out_time_ms=1234567" (also microseconds, the old name)
@@ -424,7 +427,7 @@ std::optional<std::int64_t> progressTimeUs(std::string_view line) {
 }
 
 void runWithProgress(const std::vector<std::string> &args, std::int64_t lengthMs, const std::function<void(double)> &onFraction,
-                     int timeoutMs) {
+                     int timeoutMs, bool hardware) {
     if (!available()) throw MediaError(501, "Video and audio need ffmpeg on the server (not found)");
     auto all = baseArgs();
     all.insert(all.end(), {"-progress", "pipe:1", "-nostats"});
@@ -439,16 +442,35 @@ void runWithProgress(const std::vector<std::string> &args, std::int64_t lengthMs
         last = f;
         onFraction(f);
     };
-    auto r = spawn(gFfmpegPath, all, timeoutMs > 0 ? timeoutMs : gOpt.timeoutMs, 64 << 20, onLine);
+    auto r = spawn(gFfmpegPath, all, timeoutMs > 0 ? timeoutMs : gOpt.timeoutMs, 64 << 20, onLine, hardware);
     if (r.timedOut) throw MediaError(503, "The video took too long to process (MEDIA_TIMEOUT)");
     if (r.status != 0) throw MediaError(422, "ffmpeg could not process the file" + (r.err.empty() ? "" : ": " + lastLines(r.err)));
 }
 
-std::string runOutput(const std::vector<std::string> &args, int timeoutMs) {
+std::string tryRun(const std::vector<std::string> &args, int timeoutMs, bool hardware) {
+    if (!available()) return "ffmpeg not found";
+    auto all = baseArgs();
+    all.insert(all.end(), args.begin(), args.end());
+    auto r = spawn(gFfmpegPath, all, timeoutMs > 0 ? timeoutMs : gOpt.timeoutMs, 1 << 20, {}, hardware);
+    if (r.timedOut) return "timed out";
+    if (r.status == 0) return "";
+    // the first lines say why (a missing driver / device), the last ones only that nothing was written
+    std::vector<std::string> lines;
+    std::stringstream ss(r.err);
+    std::string l;
+    while (std::getline(ss, l) && lines.size() < 2)
+        if (!l.empty()) lines.push_back(l);
+    std::string out;
+    for (const auto &x : lines) out += (out.empty() ? "" : " | ") + x;
+    if (out.size() > 300) out = out.substr(0, 300);
+    return out.empty() ? "ffmpeg exited with " + std::to_string(r.status) : out;
+}
+
+std::string runOutput(const std::vector<std::string> &args, int timeoutMs, bool hardware) {
     if (!available()) throw MediaError(501, "Video and audio need ffmpeg on the server (not found)");
     auto all = baseArgs();
     all.insert(all.end(), args.begin(), args.end());
-    auto r = spawn(gFfmpegPath, all, timeoutMs > 0 ? timeoutMs : gOpt.timeoutMs, 64 << 20);
+    auto r = spawn(gFfmpegPath, all, timeoutMs > 0 ? timeoutMs : gOpt.timeoutMs, 64 << 20, {}, hardware);
     if (r.timedOut) throw MediaError(503, "The video took too long to process (MEDIA_TIMEOUT)");
     if (r.status != 0) throw MediaError(422, "ffmpeg could not process the file" + (r.err.empty() ? "" : ": " + lastLines(r.err)));
     return r.out;

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -146,6 +147,11 @@ const Config &load(const std::string &envFile) {
     c.ffmpegMemory = env::get("FFMPEG_MEMORY", "2gb");
     c.ffmpegThreads = static_cast<int>(env::getInt("FFMPEG_THREADS", 0));
     c.mediaWorkers = static_cast<int>(env::getInt("MEDIA_WORKERS", 1));
+    c.videoEncoder = env::get("VIDEO_ENCODER", "auto");
+    c.vaapiDevice = env::get("VAAPI_DEVICE", "/dev/dri/renderD128");
+    c.videoEncoderCheck = env::getBool("VIDEO_ENCODER_CHECK", true);
+    c.videoEncoderFails = static_cast<int>(env::getInt("VIDEO_ENCODER_FAILS", 3));
+    c.videoEncoderPause = static_cast<int>(env::getInt("VIDEO_ENCODER_PAUSE", 600));
     c.mediaWait = static_cast<int>(env::getInt("MEDIA_WAIT", 20));
     c.redisUrl = env::get("REDIS_URL");
     c.adminEnabled = env::getBool("ADMIN_ENABLED", true);
@@ -221,6 +227,13 @@ const Config &load(const std::string &envFile) {
     if (c.ffmpegThreads < 0 || c.ffmpegThreads > 64) throw std::runtime_error("FFMPEG_THREADS must be 0..64");
     if (c.mediaWorkers < 1 || c.mediaWorkers > 32) throw std::runtime_error("MEDIA_WORKERS must be 1..32");
     if (c.mediaWait < 0 || c.mediaWait > 120) throw std::runtime_error("MEDIA_WAIT must be 0..120 (seconds)");
+    {
+        static const std::set<std::string> encoders = {"auto", "cpu", "nvenc", "vaapi", "qsv", "v4l2m2m"};
+        if (!encoders.count(c.videoEncoder)) throw std::runtime_error("VIDEO_ENCODER must be auto, cpu, nvenc, vaapi, qsv or v4l2m2m");
+    }
+    if (c.vaapiDevice.empty() || c.vaapiDevice[0] != '/') throw std::runtime_error("VAAPI_DEVICE must be a device path like /dev/dri/renderD128");
+    if (c.videoEncoderFails < 1 || c.videoEncoderFails > 100) throw std::runtime_error("VIDEO_ENCODER_FAILS must be 1..100");
+    if (c.videoEncoderPause < 0 || c.videoEncoderPause > 7 * 24 * 3600) throw std::runtime_error("VIDEO_ENCODER_PAUSE must be 0..604800 (seconds)");
     if (!c.redisUrl.empty() && c.redisUrl.rfind("redis://", 0) != 0) throw std::runtime_error("REDIS_URL must look like redis://[:password@]host:6379[/db]");
     if (c.aiThreads < 0 || c.aiThreads > 64) throw std::runtime_error("AI_THREADS must be 0..64 (0 = OpenCV's default)");
     for (char ch : c.ocrLanguages)

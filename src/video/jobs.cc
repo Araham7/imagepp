@@ -105,7 +105,7 @@ std::int64_t resultLengthMs(const VideoTransform &t, const Probe &p) {
 }
 
 void package(const JobSpec &s, const Probe &p, const VideoTransform &t, const std::string &in, cache::TransformCache &cache,
-             const std::string &overlay, const std::function<void(double)> &onFraction) {
+             const std::string &overlay, const std::function<void(double)> &onFraction, Encoder enc) {
     const std::string &mode = t.streaming;
     TempDir dir;
     auto rungs = ladder(p);
@@ -120,8 +120,9 @@ void package(const JobSpec &s, const Probe &p, const VideoTransform &t, const st
         split += ";[s" + std::to_string(i) + "]scale=-2:" + std::to_string(rungs[i].height) +
                  (mode == "dash" && p.width > 0 && p.height > 0 ? ",setdar=" + std::to_string(p.width) + "/" + std::to_string(p.height)
                                                                   : ",setsar=1") +
-                 ",format=yuv420p[o" + std::to_string(i) + "]";
-    std::vector<std::string> a = {"-protocol_whitelist", "file"};
+                 ",format=yuv420p" + encoderUploadFilter(enc) + "[o" + std::to_string(i) + "]";
+    std::vector<std::string> a = encoderDeviceArgs(enc);
+    a.insert(a.end(), {"-protocol_whitelist", "file"});
     auto secs = [](std::int64_t ms) {
         char b[32];
         std::snprintf(b, sizeof b, "%.3f", ms / 1000.0);
@@ -135,14 +136,15 @@ void package(const JobSpec &s, const Probe &p, const VideoTransform &t, const st
     a.insert(a.end(), {"-filter_complex", split});
     for (std::size_t i = 0; i < rungs.size(); i++) {
         auto n = std::to_string(i);
-        int k = rungs[i].kbps;
-        a.insert(a.end(), {"-map", "[o" + n + "]", "-c:v:" + n, "libx264", "-b:v:" + n, std::to_string(k) + "k", "-maxrate:v:" + n,
-                           std::to_string(k * 107 / 100) + "k", "-bufsize:v:" + n, std::to_string(k * 3 / 2) + "k"});
+        a.insert(a.end(), {"-map", "[o" + n + "]"});
+        auto st = encoderLadderStream(enc, i, rungs[i].kbps);
+        a.insert(a.end(), st.begin(), st.end());
         if (mode == "hls" && p.hasAudio) a.insert(a.end(), {"-map", "0:a:0"});
     }
     if (mode == "dash" && p.hasAudio) a.insert(a.end(), {"-map", "0:a:0"});
-    a.insert(a.end(), {"-preset", "veryfast", "-profile:v", "high", "-sc_threshold", "0", "-force_key_frames", "expr:gte(t,n_forced*4)",
-                       "-map_metadata", "-1", "-sn", "-dn"});
+    auto common = encoderLadderCommon(enc, p.fps);
+    a.insert(a.end(), common.begin(), common.end());
+    a.insert(a.end(), {"-force_key_frames", "expr:gte(t,n_forced*4)", "-map_metadata", "-1", "-sn", "-dn"});
     if (p.hasAudio) a.insert(a.end(), {"-c:a", "aac", "-b:a", "128k", "-ac", "2"});
     if (mode == "hls") {
         std::string map;
@@ -157,7 +159,7 @@ void package(const JobSpec &s, const Probe &p, const VideoTransform &t, const st
                            "init-$RepresentationID$.m4s", "-media_seg_name", "chunk-$RepresentationID$-$Number%05d$.m4s",
                            dir.path() + "/manifest.mpd"});
     }
-    runWithProgress(a, resultLengthMs(t, p), onFraction);
+    runWithProgress(a, resultLengthMs(t, p), onFraction, 0, enc != Encoder::Cpu);
 
     // the main file points at the package's own URL path (it is served from another address)
     std::string mainName = mode == "hls" ? "master.m3u8" : "manifest.mpd";
@@ -328,8 +330,10 @@ void MediaJobs::process(const JobSpec &s, const std::function<void(int)> &progre
         cache_->store(s.key, s.imageId, bytes);
         return;
     }
+    // 0.23.0: H.264 goes to the GPU / hardware encoder when one works; a failure there is made again
+    // with the next one, the CPU last (the progress then waits until the new run passes it)
     if (t.isStreaming()) {
-        package(s, probe, t, src.path, *cache_, overlay ? overlay->path() : "", onFraction);
+        encodeWith(s.key, [&](Encoder e) { package(s, probe, t, src.path, *cache_, overlay ? overlay->path() : "", onFraction, e); });
         if (progress) progress(99);
         return;
     }
@@ -342,11 +346,28 @@ void MediaJobs::process(const JobSpec &s, const std::function<void(int)> &progre
     }
     auto out = outputOf(t, probe);
     TempFile result(out.ext);
-    runWithProgress(ffmpegArgs(t, probe, src.path, overlay ? overlay->path() : "", result.path()), resultLengthMs(t, probe), onFraction);
+    if (hardwareEncodable(t, probe)) {
+        encodeWith(s.key, [&](Encoder e) {
+            runWithProgress(ffmpegArgs(t, probe, src.path, overlay ? overlay->path() : "", result.path(), e), resultLengthMs(t, probe),
+                            onFraction, 0, e != Encoder::Cpu);
+        });
+    } else {
+        runWithProgress(ffmpegArgs(t, probe, src.path, overlay ? overlay->path() : "", result.path()), resultLengthMs(t, probe), onFraction);
+    }
     if (progress) progress(95);
     std::error_code ec;
     if (fs::file_size(result.path(), ec) == 0) throw MediaError(422, "ffmpeg made an empty file");
     cache_->storeFile(s.key, s.imageId, result.path());
+}
+
+void MediaJobs::encodeWith(const std::string &key, const std::function<void(Encoder)> &work) {
+    std::string failedOn;
+    auto used = withEncoder(work, [&](Encoder f, const MediaError &) { failedOn += (failedOn.empty() ? "" : ",") + std::string(encoderName(f)); });
+    std::lock_guard<std::mutex> lk(m_);
+    if (auto it = running_.find(key); it != running_.end()) {
+        it->second.encoder = encoderName(used);
+        it->second.fallbackFrom = failedOn;
+    }
 }
 
 MediaJobs::Status MediaJobs::status(const std::string &key) {

@@ -18,6 +18,7 @@
 
 #include "cache/transform_cache.hpp"
 #include "storage/storage.hpp"
+#include "video/hwenc.hpp"
 
 namespace imagepp::video {
 
@@ -65,6 +66,8 @@ class MediaJobs {
         int progress = 0;
         std::int64_t queuedAt = 0, startedAt = 0, finishedAt = 0;  // unix ms
         express::Json spec;  // to try again
+        std::string encoder;       // 0.23.0: who made the H.264 (cpu | nvenc | ...); "" = no H.264 in this job
+        std::string fallbackFrom;  // the hardware encoder(s) that failed first, "nvenc" or "nvenc,vaapi"
     };
     std::vector<Entry> list(std::size_t recent = 50);
     bool retry(const std::string &key);   // a failed job: run it again
@@ -93,6 +96,8 @@ class MediaJobs {
     std::deque<Entry> history_;           // finished jobs, newest first (at most 100)
     std::map<std::string, Entry> running_;  // started on this server
     void finished(Entry e);
+    // a job's H.264 through withEncoder(): the encoders tried, kept with the job for the jobs page
+    void encodeWith(const std::string &key, const std::function<void(Encoder)> &work);
 };
 
 bullmq::Connection connectionFromUrl(const std::string &redisUrl);
