@@ -25,6 +25,15 @@ services:
       DB_PATH: /data/imagepp.db
     volumes:
       - imagepp-data:/data
+    # 0.23.0, video on the GPU (docs/deploy/gpu.md); without these lines the CPU makes the videos.
+    # NVIDIA (NVIDIA Container Toolkit on the host):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices: [{ driver: nvidia, count: all, capabilities: [gpu, video] }]
+    # Intel / AMD (VAAPI): the GPU device and the host's render group id (getent group render)
+    # devices: ["/dev/dri:/dev/dri"]
+    # group_add: ["993"]
     ports:
       # only this computer by default; LOCAL_BIND=0.0.0.0 opens it to your network (local mode)
       - "${LOCAL_BIND:-127.0.0.1}:${LOCAL_PORT:-4000}:4000"

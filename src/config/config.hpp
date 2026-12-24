@@ -121,6 +121,12 @@ struct Config {
     std::string ffmpegMemory = "2gb";    // address space of one ffmpeg process
     int ffmpegThreads = 0;               // 0 = ffmpeg decides
     int mediaWorkers = 1;                // video jobs at once (per server)
+    // 0.23.0: who makes H.264 video. auto = the first that works of nvenc, vaapi, qsv, v4l2m2m, then cpu
+    std::string videoEncoder = "auto";   // VIDEO_ENCODER: auto | cpu | nvenc | vaapi | qsv | v4l2m2m
+    std::string vaapiDevice = "/dev/dri/renderD128";  // VAAPI_DEVICE (vaapi, qsv)
+    bool videoEncoderCheck = true;       // VIDEO_ENCODER_CHECK=false: a named encoder is used without the test encode
+    int videoEncoderFails = 3;           // VIDEO_ENCODER_FAILS: failed jobs in a row before an encoder is left out
+    int videoEncoderPause = 600;         // VIDEO_ENCODER_PAUSE: seconds it is left out, then tried again
     int mediaWait = 20;                  // seconds a request waits for a video job before 202 Processing
     int aiModerationFrames = 8;          // AI_MODERATION_FRAMES: video frames the AI looks at (1..32)
     std::string aiModerationAudio = "pending";  // AI_MODERATION_AUDIO: pending (a person listens) | approve

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "video/ffmpeg.hpp"
+#include "video/hwenc.hpp"
 
 namespace imagepp::video {
 
@@ -89,9 +90,12 @@ std::string spriteVtt(const SpriteLayout &l, std::int64_t durationMs, const std:
 std::int64_t posterTimeMs(const VideoTransform &t, const Probe &source);
 
 // ffmpeg arguments: input `in` -> `out`; `overlayPng` (if not empty) is a picture of the final frame
-// size with the layers / watermarks on a transparent background
+// size with the layers / watermarks on a transparent background. encoder: who makes the H.264
+// (0.23.0; other codecs and sound always use the CPU, whatever is asked)
 std::vector<std::string> ffmpegArgs(const VideoTransform &t, const Probe &source, const std::string &in, const std::string &overlayPng,
-                                    const std::string &out);
+                                    const std::string &out, Encoder encoder = Encoder::Cpu);
+// is this transform an H.264 video that a GPU / hardware encoder may make? (MP4 transcodes)
+bool hardwareEncodable(const VideoTransform &t, const Probe &source);
 
 // is this encoder in this ffmpeg? (vc_h265 / vc_av1 need it)
 bool hasEncoder(const std::string &name);

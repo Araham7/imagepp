@@ -194,7 +194,28 @@ async def run(p, view):
     await page.goto(f'{BASE}/admin/video-jobs')
     await expect(page.locator('[data-testid=jobs-list]')).to_contain_text('sp_hls')
     await expect(page.locator('.job[data-state=done]').first).to_be_visible()
-    ok(f'{w}px: Video jobs page lists the HLS job as done')
+    await expect(page.locator('[data-testid=jobs-stats]')).to_contain_text('Encoder')
+    await expect(page.locator('[data-testid=jobs-stats]')).to_contain_text('CPU')
+    await expect(page.locator('[data-testid=jobs-list]')).to_contain_text('made on CPU')
+    ok(f'{w}px: Video jobs page lists the HLS job as done, made on the CPU (0.23.0 encoder)')
+
+    # 0.23.0: a GPU encoder that failed, the CPU made it (the server's words: encoder + fallbackFrom)
+    async def gpu_jobs(route):
+        now = int(__import__('time').time() * 1000)
+        await route.fulfill(status=200, content_type='application/json', body=json.dumps({
+            'available': True, 'backend': 'memory', 'waiting': 0, 'active': 0, 'failed': 0, 'encoder': 'nvenc',
+            'jobs': [{'key': 'derived/x/a.mp4', 'imageId': vid, 'transformation': 'w_320,f_mp4', 'state': 'done', 'error': '',
+                      'progress': 100, 'queuedAt': now - 5000, 'startedAt': now - 4000, 'finishedAt': now - 3000, 'encoder': 'nvenc'},
+                     {'key': 'derived/x/b.mp4', 'imageId': vid, 'transformation': 'w_480,f_mp4', 'state': 'done', 'error': '',
+                      'progress': 100, 'queuedAt': now - 5000, 'startedAt': now - 4000, 'finishedAt': now - 2000, 'encoder': 'cpu',
+                      'fallbackFrom': 'nvenc'}]}))
+    await page.route('**/api/v1/media/jobs?list=true', gpu_jobs)
+    await page.goto(f'{BASE}/admin/video-jobs')
+    await expect(page.locator('[data-testid=jobs-stats]')).to_contain_text('NVIDIA GPU')
+    await expect(page.locator('[data-testid=jobs-list]')).to_contain_text('made on NVIDIA GPU')
+    await expect(page.locator('[data-testid=jobs-list]')).to_contain_text('made on the CPU (nvenc failed)')
+    await page.unroute('**/api/v1/media/jobs?list=true')
+    ok(f'{w}px: Video jobs page: encoder stat, made on the GPU, CPU after a GPU failure')
 
     # a running job, in the server's own words (MediaJobs::list says "active"): badge + progress bar
     async def running_job(route):

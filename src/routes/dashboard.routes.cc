@@ -324,6 +324,7 @@ void dashboardRoutes(express::Router &r, const Services &services) {
             "chunkBytes", static_cast<uint64_t>(express::parseBytes(c.uploadChunkSize)), "maxDuration", c.maxMediaDuration,
             "maxDimension", c.maxVideoDimension, "queue", S.media ? S.media->backend() : std::string("off"), "workers",
             c.mediaWorkers);
+        if (tools) mediaJson["encoder"] = video::encoderStatusJson();  // 0.23.0: GPU / hardware or CPU
         express::Json origins(::Json::arrayValue);
         for (const auto &o : c.embedOrigins) origins.append(o);
         express::Json embedJson = express::obj("enabled", !c.embedOrigins.empty(), "origins", origins);

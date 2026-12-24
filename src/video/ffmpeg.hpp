@@ -94,13 +94,16 @@ std::string frame(const std::string &path, const Probe &p, std::int64_t atMs);
 std::string waveform(const std::string &path, const Probe &p, int width, int height, const std::string &color, const std::string &background);
 
 // run ffmpeg with these arguments (after the fixed safety ones); throws MediaError(422) with the
-// last lines of ffmpeg's messages when it fails
-void run(const std::vector<std::string> &args, int timeoutMs = 0);
-std::string runOutput(const std::vector<std::string> &args, int timeoutMs = 0);  // stdout
+// last lines of ffmpeg's messages when it fails. hardware: a GPU / hardware encoder is used (the
+// memory limit then counts written memory, not the address space its driver reserves)
+void run(const std::vector<std::string> &args, int timeoutMs = 0, bool hardware = false);
+std::string runOutput(const std::vector<std::string> &args, int timeoutMs = 0, bool hardware = false);  // stdout
+// runs ffmpeg and says why it failed ("" = it worked): its first error lines (0.23.0, the encoder test)
+std::string tryRun(const std::vector<std::string> &args, int timeoutMs = 0, bool hardware = false);
 // the same with ffmpeg's -progress: onFraction(0..1) as the output time grows towards lengthMs (the
 // length of the result), at most once per whole percent. The output must not be stdout.
 void runWithProgress(const std::vector<std::string> &args, std::int64_t lengthMs, const std::function<void(double)> &onFraction,
-                     int timeoutMs = 0);
+                     int timeoutMs = 0, bool hardware = false);
 // one line of -progress output: the output time in microseconds (out_time_us= / out_time_ms=)
 std::optional<std::int64_t> progressTimeUs(std::string_view line);
 

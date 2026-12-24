@@ -2,6 +2,7 @@
 #
 #   docker build -t imagepp .
 #   docker run -p 4000:4000 -v imagepp-data:/data -e API_KEY=... -e MASTER_SECRET=... imagepp
+#   video on the GPU: add --gpus all (NVIDIA) or --device /dev/dri (Intel / AMD); see docs/deploy/gpu.md
 #
 # Ready-made image: ghcr.io/araham7/imagepp (see docs/deploy/). Everything imagepp writes lives in
 # /data: storage/ (originals + cache), imagepp.db (SQLite), tmp/.
@@ -74,7 +75,8 @@ LABEL org.opencontainers.image.title="imagepp" \
       org.opencontainers.image.version="${VERSION}"
 
 # runtime libraries only; sqlite3 + rclone are for the backup service (deploy/docker-compose.yml);
-# ffmpeg (+ ffprobe) runs the video / sound work (Stage 11), hiredis the shared job queue (REDIS_URL)
+# ffmpeg (+ ffprobe) runs the video / sound work (Stage 11), hiredis the shared job queue (REDIS_URL);
+# amd64: Intel's VAAPI drivers so VIDEO_ENCODER=auto can use an Intel GPU (--device /dev/dri), 0.23.0
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl tzdata \
       libdrogon1t64 libtrantor1 libjsoncpp25 libvips42t64 libheif-plugin-aomenc \
@@ -84,6 +86,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ffmpeg libhiredis1.1.0 libpq5 \
       fonts-dejavu-core fontconfig \
       sqlite3 rclone \
+    && if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+         apt-get install -y --no-install-recommends intel-media-va-driver i965-va-driver; fi \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin imagepp \
     && mkdir -p /data /usr/share/doc/imagepp \
@@ -106,7 +110,8 @@ ENV NODE_ENV=production \
     DB_PATH=/data/imagepp.db \
     ADMIN_DIR=/opt/imagepp/admin \
     AI_MODELS_DIR=/opt/imagepp/models \
-    FACE_CASCADE=/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml
+    FACE_CASCADE=/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml \
+    NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
 
 USER imagepp
 WORKDIR /data

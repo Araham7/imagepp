@@ -426,6 +426,11 @@ curl -fs -H "$H" "$B/api/v1/system" > "$O"
 [ "$(J "d['media']['video'],d['media']['resumable'],d['media']['chunkBytes'],d['media']['queue']" < "$O")" = "True True 65536 memory" ] || { cat "$O"; fail "system media"; }
 [ "$(curl -fs "$B/health" | J "d['media']['video'],d['media']['audio']")" = "True True" ] || fail "health media"
 ok "/system and /health tell the dashboard about video, audio and resumable uploads"
+# 0.23.0: the encoder. VIDEO_ENCODER from the caller's environment, else auto (no GPU here: the CPU)
+WANT_ENC=${VIDEO_ENCODER:-auto}
+[ "$(J "d['media']['encoder']['mode'],d['media']['encoder']['chain'][-1]" < "$O")" = "$WANT_ENC cpu" ] || { cat "$O"; fail "system encoder"; }
+[ "$(curl -fs "$B/health" | J "d['media']['encoder']")" = "$(J "d['media']['encoder']['active']" < "$O")" ] || fail "health encoder"
+ok "/system and /health name the video encoder ($(J "d['media']['encoder']['active']" < "$O"), the CPU last)"
 [ "$(code -X POST -H "$H" -H "$JS" -d '{"steps":[{"improve":60}]}' "$B/api/v1/images/portrait/ai-edit")" = 415 ] || fail "ai-edit on video"
 [ "$(code -X POST -H "$H" -H "$JS" -d '{"boxes":[[0.1,0.1,0.2,0.2]]}' "$B/api/v1/images/portrait/remove-object")" = 415 ] || fail "remove-object on video"
 ok "AI edit / object removal refuse a video (415)"
@@ -484,8 +489,42 @@ ok "delete for good: its made videos are gone too"
 [ "$(code -X POST -H "$H" -H "$JS" -d '{"origin":"https://shop.example"}' "$B/api/v1/embed/token")" = 403 ] || fail "embed token without EMBED_ORIGINS"
 ok "embed token: refused for an origin not in EMBED_ORIGINS"
 
-# ---- switched off
+# ---- 0.23.0: GPU / hardware encoders. This machine has none, so a forced one fails and the CPU makes the video
 kill $PID; wait $PID 2>/dev/null || true
+start VIDEO_ENCODER=vaapi VAAPI_DEVICE=/dev/no-such-gpu
+grep -q "Video encoder: cpu (libx264) (VIDEO_ENCODER=vaapi does not work here" "$WORK/log" || fail "vaapi without a device: $(grep encoder "$WORK/log")"
+curl -fs -H "$H" "$B/api/v1/system" > "$O"
+[ "$(J "d['media']['encoder']['active'],d['media']['encoder']['tried'][0]['name'],d['media']['encoder']['tried'][0]['ok']" < "$O")" = "cpu vaapi False" ] ||
+    { cat "$O"; fail "system after a failed vaapi test"; }
+[ "$(code "$B/img/w_120,f_mp4/shopclip")" = 200 ] && [ "$(probe stream=codec_name,width "$O")" = "h264|120 aac" ] || fail "vaapi -> cpu transcode"
+ok "VIDEO_ENCODER=vaapi without the device: the test encode fails at startup, the CPU makes the videos"
+kill $PID; wait $PID 2>/dev/null || true
+# without the test (VIDEO_ENCODER_CHECK=false) the jobs themselves fail on NVENC and are made again on the CPU
+start VIDEO_ENCODER=nvenc VIDEO_ENCODER_CHECK=false VIDEO_ENCODER_FAILS=2 VIDEO_ENCODER_PAUSE=600
+[ "$(curl -fs "$B/health" | J "d['media']['encoder']")" = nvenc ] || fail "nvenc trusted without the test"
+[ "$(code "$B/img/w_140,q_80,f_mp4/shopclip")" = 200 ] || { cat "$O"; fail "nvenc job did not fall back"; }
+[ "$(probe stream=codec_name,width "$O")" = "h264|140 aac" ] || fail "fallback result: $(probe stream=codec_name,width "$O")"
+grep -q "Video encoder nvenc failed" "$WORK/log" || fail "no fallback line in the log"
+curl -fs -H "$H" "$B/api/v1/media/jobs?list=true" > "$O"
+[ "$(J "[(j['encoder'],j['fallbackFrom']) for j in d['jobs'] if j['transformation']=='w_140,q_80,f_mp4']" < "$O")" = "[('cpu', 'nvenc')]" ] ||
+    { cat "$O"; fail "jobs list encoder"; }
+ok "a job that fails on NVENC is made again on the CPU (right H.264 file); the jobs page says cpu, fallback from nvenc"
+[ "$(code "$B/img/so_1,du_1.5,sp_hls/shopclip")" = 200 ] || { cat "$O"; fail "hls after nvenc"; }
+[ "$(probe format=duration "$B/img/so_1,du_1.5,sp_hls/shopclip" | cut -c1-3)" = "1.5" ] || fail "fallback hls duration"
+ok "an HLS package that fails on NVENC is made on the CPU and plays"
+curl -fs -H "$H" "$B/api/v1/system" > "$O"
+[ "$(J "d['media']['encoder']['active'],d['media']['encoder']['paused'][0]['name'],d['media']['encoder']['fallbacks'],d['media']['encoder']['failures']['nvenc']['count']" < "$O")" = "cpu nvenc 2 2" ] ||
+    { cat "$O"; fail "nvenc not left out after 2 failures"; }
+grep -q "Video encoder nvenc failed 2 jobs in a row: left out for 600 s" "$WORK/log" || fail "pause line"
+[ "$(code "$B/img/w_100,f_mp4/shopclip")" = 200 ] && [ "$(probe stream=codec_name,width "$O")" = "h264|100 aac" ] || fail "cpu while paused"
+[ "$(grep -c "Video encoder nvenc failed (" "$WORK/log")" = 2 ] || fail "nvenc was tried while left out"
+ok "after VIDEO_ENCODER_FAILS failures in a row NVENC is left out: the next jobs go straight to the CPU"
+kill $PID; wait $PID 2>/dev/null || true
+(cd "$WORK" && env API_KEY="$KEY" MASTER_SECRET="$SECRET" PORT=$PORT VIDEO_ENCODER=cuda "$BIN" > "$WORK/bad.log" 2>&1) && fail "VIDEO_ENCODER=cuda started"
+grep -q "VIDEO_ENCODER must be auto, cpu, nvenc, vaapi, qsv or v4l2m2m" "$WORK/bad.log" || fail "bad VIDEO_ENCODER message: $(cat "$WORK/bad.log")"
+ok "an unknown VIDEO_ENCODER stops the server with a clear message"
+
+# ---- switched off
 start ALLOW_VIDEO=false
 [ "$(code -H "$H" -F file=@$FIX/clip.mp4 -F onDuplicate=allow "$B/api/v1/upload")" = 415 ] || fail "ALLOW_VIDEO=false"
 [ "$(code -H "$H" -F file=@$FIX/tone.wav -F onDuplicate=allow "$B/api/v1/upload")" = 201 ] || fail "audio still on"

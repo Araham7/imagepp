@@ -6,6 +6,38 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-24 — Video on the GPU, the CPU always behind it
+
+### Added
+- **GPU / hardware H.264 encoding** for MP4 transcodes (`f_mp4`) and the HLS / DASH ladders
+  (`sp_hls`, `sp_dash`): NVIDIA **NVENC** (`h264_nvenc`), Intel / AMD **VAAPI** (`h264_vaapi`),
+  Intel **Quick Sync** (`h264_qsv`) and board encoders through **V4L2 M2M** (`h264_v4l2m2m`,
+  Raspberry Pi 4). Decoding and every filter (sizes, crops, `g_face`, watermarks) stay on the CPU;
+  the finished frames go to the encoder. H.265, VP9, AV1, sound, posters and sprites stay on the CPU.
+- `VIDEO_ENCODER` (default `auto`): at startup imagepp tests NVENC, VAAPI, QSV and V4L2 in this
+  order with a small encode (only where the device exists: `/dev/nvidiactl`, `VAAPI_DEVICE`,
+  `/dev/video*`) and keeps every one that works; the CPU (libx264) is always last. `cpu` switches the
+  hardware off; `nvenc` / `vaapi` / `qsv` / `v4l2m2m` name one (tested too: if it fails, the log says
+  ffmpeg's reason and the CPU is used). `VAAPI_DEVICE` (`/dev/dri/renderD128`), `VIDEO_ENCODER_CHECK`
+  (`false`: a named encoder without the test).
+- **Fallback per job**: a job that fails on the hardware is made again with the next encoder, the
+  CPU last, so it still finishes (the jobs list keeps `encoder` and `fallbackFrom`). An encoder that
+  failed `VIDEO_ENCODER_FAILS` (3) jobs in a row, where a later encoder then worked, is left out for
+  `VIDEO_ENCODER_PAUSE` (600) seconds. A file that fails on every encoder is not blamed on the GPU.
+- `/health` `media.encoder`; `/api/v1/system` `media.encoder` (`mode`, `active`, `chain`, `tried`
+  with each error, `jobs` per encoder, `failures`, `fallbacks`, `paused`); `/api/v1/media/jobs`
+  `encoder`. The dashboard's **Video jobs** page shows the encoder and which one made each job.
+- Docker image: Intel VAAPI drivers on amd64 (`intel-media-va-driver`, `i965-va-driver`) and
+  `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` for the NVIDIA Container Toolkit
+  (`--gpus all`); compose has the GPU lines, commented. New guide: `docs/deploy/gpu.md`.
+
+### Changed
+- An ffmpeg run that uses a hardware encoder is limited by `FFMPEG_MEMORY` through `RLIMIT_DATA`
+  (memory really written) instead of the address space: GPU drivers reserve huge address ranges
+  (CUDA more than the RAM) and would not start under `RLIMIT_AS`. CPU runs are limited as before.
+- Without GPU / hardware encoders (and with `VIDEO_ENCODER=cpu`) the ffmpeg commands are exactly
+  the ones of 0.22.0.
+
 ## [0.22.0] - 2026-12-24 — The limits left in 0.21.1, now done
 
 ### Added

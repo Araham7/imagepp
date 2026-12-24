@@ -5,6 +5,7 @@
 
 #include "config/config.hpp"
 #include "video/ffmpeg.hpp"
+#include "video/hwenc.hpp"
 #include "routes/routes.hpp"
 
 namespace imagepp::routes {
@@ -54,7 +55,8 @@ express::Router health(const Services &services) {
                                             vipspp::supports(vipspp::Format::Avif)),
                                "cache", cacheJson(cacheStats), "media",
                                express::obj("video", video::available() && config::get().allowVideo, "audio",
-                                            video::available() && config::get().allowAudio),
+                                            video::available() && config::get().allowAudio, "encoder",
+                                            video::available() ? std::string(video::encoderName(video::activeEncoder())) : std::string("off")),
                                "security",
                                express::obj("signedDelivery", config::get().signedDelivery, "apps",
                                             !config::get().masterSecret.empty(), "stripMetadata",

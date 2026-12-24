@@ -7,6 +7,7 @@
 #include "check.hpp"
 #include "video/ffmpeg.hpp"
 #include "video/focus.hpp"
+#include "video/hwenc.hpp"
 #include "video/vtransform.hpp"
 #include "image/faces.hpp"
 #include <vips/vips.h>
@@ -172,6 +173,99 @@ int main() {
                 threw = e.status() == 422;
             }
             check(threw, "runWithProgress: a failing ffmpeg is a 422");
+        }
+
+        // ---- 0.23: GPU / hardware encoders with the CPU behind them (this machine has none of them)
+        {
+            Encoder e = Encoder::Cpu;
+            check(parseEncoder("nvenc", e) && e == Encoder::Nvenc && parseEncoder("v4l2m2m", e) && e == Encoder::V4l2m2m &&
+                      !parseEncoder("auto", e) && !parseEncoder("cuda", e),
+                  "encoder names");
+            check(std::string(ffmpegEncoder(Encoder::Vaapi)) == "h264_vaapi" && std::string(ffmpegEncoder(Encoder::Cpu)) == "libx264",
+                  "ffmpeg encoder names");
+            // the CPU arguments are the ones from before 0.23.0
+            auto cpu = encoderTranscodeArgs(Encoder::Cpu, 25, 70, 640, 360, 30, 0);
+            check(cpu == std::vector<std::string>{"-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-profile:v", "high", "-pix_fmt", "yuv420p"},
+                  "cpu transcode arguments unchanged");
+            check(encoderLadderCommon(Encoder::Cpu, 30) == std::vector<std::string>{"-preset", "veryfast", "-profile:v", "high", "-sc_threshold", "0"},
+                  "cpu ladder arguments unchanged");
+            check(encoderDeviceArgs(Encoder::Cpu).empty() && encoderUploadFilter(Encoder::Cpu).empty() && encoderUploadFilter(Encoder::Nvenc).empty(),
+                  "cpu / nvenc need no device or upload");
+            setEncoderOptions({.mode = "vaapi", .vaapiDevice = "/dev/dri/renderD129"});
+            auto dev = encoderDeviceArgs(Encoder::Vaapi);
+            check(dev.size() == 4 && dev[1] == "vaapi=va:/dev/dri/renderD129" && encoderUploadFilter(Encoder::Vaapi) == ",format=nv12,hwupload",
+                  "vaapi device + upload");
+            auto v4 = encoderTranscodeArgs(Encoder::V4l2m2m, 25, 70, 1280, 720, 30, 0);
+            check(v4.size() == 6 && v4[1] == "h264_v4l2m2m" && v4[3] == "3151k", "v4l2m2m: a bitrate from size, fps, quality (" + v4[3] + ")");
+            check(encoderTranscodeArgs(Encoder::Nvenc, 25, 70, 640, 360, 30, 2000000)[1] == "h264_nvenc", "nvenc transcode");
+            check(encoderLadderStream(Encoder::Qsv, 2, 1400) ==
+                      std::vector<std::string>{"-c:v:2", "h264_qsv", "-b:v:2", "1400k", "-maxrate:v:2", "1498k", "-bufsize:v:2", "2100k"},
+                  "ladder stream with another encoder");
+
+            // auto on a machine without hardware: only the CPU, as before (nothing is even tried)
+            setEncoderOptions({.mode = "auto", .vaapiDevice = "/dev/no-such-gpu"});
+            auto line = detectEncoders();
+            check(encoderChain() == std::vector<Encoder>{Encoder::Cpu} && activeEncoder() == Encoder::Cpu, "auto without hardware: cpu (" + line + ")");
+            // a named encoder that does not work: told why, the CPU is used
+            setEncoderOptions({.mode = "vaapi", .vaapiDevice = "/dev/no-such-gpu"});
+            line = detectEncoders();
+            auto st = encoderStatusJson();
+            check(encoderChain() == std::vector<Encoder>{Encoder::Cpu} && st["tried"].size() == 1 && !st["tried"][0]["ok"].asBool() &&
+                      !st["tried"][0]["error"].asString().empty() && line.find("does not work here") != std::string::npos,
+                  "VIDEO_ENCODER=vaapi without the device: cpu, with the reason (" + line + ")");
+            // without the test it is trusted
+            setEncoderOptions({.mode = "nvenc", .check = false, .failLimit = 2, .pauseSeconds = 600});
+            detectEncoders();
+            check((encoderChain() == std::vector<Encoder>{Encoder::Nvenc, Encoder::Cpu}), "VIDEO_ENCODER_CHECK=false: nvenc trusted");
+
+            // a real transcode: NVENC / VAAPI / V4L2 fail here, the CPU makes the same file
+            auto t = parseVideoTransform("w_160,f_mp4", p, 4096);
+            check(hardwareEncodable(t, p) && !hardwareEncodable(parseVideoTransform("f_webm", p, 4096), p) &&
+                      !hardwareEncodable(parseVideoTransform("vc_h265,f_mp4", p, 4096), p) &&
+                      !hardwareEncodable(parseVideoTransform("sp_hls", p, 4096), p),
+                  "only H.264 MP4 transcodes go to the hardware encoder here");
+            for (auto hw : {Encoder::Nvenc, Encoder::Vaapi, Encoder::V4l2m2m}) {
+                setEncoderChainForTest({hw});
+                auto out3 = (tmp / "hw.mp4").string();
+                std::filesystem::remove(out3);
+                std::vector<std::string> tries, failedOn;
+                auto used = withEncoder(
+                    [&](Encoder e) {
+                        tries.push_back(encoderName(e));
+                        runWithProgress(ffmpegArgs(t, p, path, "", out3, e), 3000, {}, 0, e != Encoder::Cpu);
+                    },
+                    [&](Encoder f, const MediaError &) { failedOn.push_back(encoderName(f)); });
+                Sniff sn{"mov", false};
+                auto op = probe(out3, sn);
+                check(used == Encoder::Cpu && tries.size() == 2 && failedOn == std::vector<std::string>{encoderName(hw)} &&
+                          op.videoCodec == "h264" && op.width == 160 && op.hasAudio,
+                      std::string("fallback ") + encoderName(hw) + " -> cpu: an H.264 file");
+                auto js = encoderStatusJson();
+                check(js["fallbacks"].asInt() == 1 && js["failures"][encoderName(hw)]["count"].asInt() == 1 && js["jobs"]["cpu"].asInt() == 1,
+                      std::string("status counts after the ") + encoderName(hw) + " fallback");
+            }
+            // two failures in a row (VIDEO_ENCODER_FAILS=2): left out, the next job goes straight to the CPU
+            setEncoderChainForTest({Encoder::Nvenc});
+            for (int i = 0; i < 2; i++)
+                withEncoder([&](Encoder e) {
+                    if (e != Encoder::Cpu) throw MediaError(422, "no GPU");
+                });
+            check(encoderChain() == std::vector<Encoder>{Encoder::Cpu} && encoderStatusJson()["paused"].size() == 1, "left out after 2 failures");
+            int calls = 0;
+            withEncoder([&](Encoder e) { calls += e == Encoder::Cpu ? 1 : 100; });
+            check(calls == 1, "while left out, only the CPU runs");
+            // a broken file fails on every encoder: thrown, and the hardware is not blamed
+            setEncoderChainForTest({Encoder::Nvenc});
+            bool thrown = false;
+            try {
+                withEncoder([&](Encoder) { throw MediaError(422, "broken file"); });
+            } catch (const MediaError &e) {
+                thrown = std::string(e.what()) == "broken file";
+            }
+            check(thrown && encoderStatusJson()["failures"].size() == 0 && encoderChain().size() == 2,
+                  "all encoders fail: the error is thrown, the hardware keeps its place");
+            setEncoderOptions({});
+            setEncoderChainForTest({});
         }
 
         // ---- 0.22: g_face / g_faces / g_auto on a video crop follow the frames (were center)

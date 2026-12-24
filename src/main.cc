@@ -13,6 +13,7 @@
 
 #include "app.hpp"
 #include "video/ffmpeg.hpp"
+#include "video/hwenc.hpp"
 #include "video/jobs.hpp"
 #include "routes/routes.hpp"
 #include "image/media.hpp"
@@ -65,6 +66,13 @@ int main() {
         if (c.allowVideo || c.allowAudio) {
             std::string why = imagepp::video::checkTools();
             if (why.empty()) {
+                // 0.23.0: a GPU / hardware encoder if one works, the CPU always behind it
+                imagepp::video::setEncoderOptions({.mode = c.videoEncoder,
+                                                   .vaapiDevice = c.vaapiDevice,
+                                                   .check = c.videoEncoderCheck,
+                                                   .failLimit = c.videoEncoderFails,
+                                                   .pauseSeconds = c.videoEncoderPause});
+                std::printf("🎬 Video encoder: %s\n", imagepp::video::detectEncoders().c_str());
                 services.media = std::make_shared<imagepp::video::MediaJobs>(services.storage, services.cache, c.redisUrl, c.mediaWorkers,
                                                                              c.maxVideoDimension);
                 std::printf("🎬 Video: %s, audio: %s (up to %s, %d s; %d job(s) at once, queue in %s)\n", c.allowVideo ? "on" : "off",

@@ -20,6 +20,15 @@ function when(ms) {
   return new Date(ms).toLocaleString();
 }
 
+// 0.23.0: who made a job's H.264 (cpu | nvenc | vaapi | qsv | v4l2m2m)
+const ENCODER = { cpu: 'CPU', nvenc: 'NVIDIA GPU', vaapi: 'GPU (VAAPI)', qsv: 'Intel Quick Sync', v4l2m2m: 'board encoder (V4L2)' };
+const encoderName = (e) => ENCODER[e] || e;
+
+function madeOn(j) {
+  if (!j.encoder) return '';
+  return j.fallbackFrom ? ` · made on the CPU (${j.fallbackFrom} failed)` : ` · made on ${encoderName(j.encoder)}`;
+}
+
 function took(j) {
   if (!j.startedAt) return '';
   const ms = (j.finishedAt || Date.now()) - j.startedAt;
@@ -76,6 +85,7 @@ export default function VideoJobs() {
             <Stat label="Running" value={number(d.active)} tone={d.active ? 'accent' : undefined} />
             <Stat label="Failed" value={number(d.failed)} tone={d.failed ? 'danger' : undefined} />
             <Stat label="Queue" value={d.backend === 'redis' ? 'Redis (bullmq)' : 'in memory'} />
+            {d.encoder && <Stat label="Encoder" value={encoderName(d.encoder)} />}
           </div>
           <Card title={`Jobs (${jobs.length})`} className="mt">
             {!jobs.length ? (
@@ -98,7 +108,7 @@ export default function VideoJobs() {
                     )}
                     {j.error && <div className="job-error">{j.error}</div>}
                     <div className="job-meta muted">
-                      {j.state === 'active' ? `started ${when(j.startedAt)}, ${j.progress || 0}%` : j.finishedAt ? `${when(j.finishedAt)} · took ${took(j)}` : `queued ${when(j.queuedAt)}`}
+                      {j.state === 'active' ? `started ${when(j.startedAt)}, ${j.progress || 0}%` : j.finishedAt ? `${when(j.finishedAt)} · took ${took(j)}${madeOn(j)}` : `queued ${when(j.queuedAt)}`}
                     </div>
                     {can('write') && (j.state === 'failed' || j.state === 'waiting') && (
                       <div className="job-actions">

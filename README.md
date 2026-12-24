@@ -809,6 +809,27 @@ POST /api/v1/media/jobs/retry  {"key": "..."}             # a failed job again (
 POST /api/v1/media/jobs/cancel {"key": "..."}             # a waiting job out of the queue (write)
 ```
 
+**On the GPU** (0.23.0): H.264 (`f_mp4`, `sp_hls`, `sp_dash`) is made by a GPU or another hardware
+encoder when one works, the CPU (libx264) otherwise. `VIDEO_ENCODER=auto` (the default) tests them
+at startup in this order and keeps every one that works, with the CPU always last; a job that fails
+on the hardware is made again with the next one, so it always finishes. A server without such
+hardware does exactly what it did before. Decoding and the filters (sizes, crops, watermarks) stay
+on the CPU; H.265, VP9, AV1 and sound too. Setup, Docker (`--gpus all`, `--device /dev/dri`) and a
+test on your own machine: [docs/deploy/gpu.md](docs/deploy/gpu.md).
+
+```mermaid
+flowchart LR
+  nv[NVENC: NVIDIA] -->|not there / fails| va[VAAPI: Intel, AMD]
+  va -->|not there / fails| qs[QSV: Intel Quick Sync]
+  qs -->|not there / fails| v4[V4L2: Raspberry Pi 4]
+  v4 -->|not there / fails| cpu[CPU: libx264]
+  job[video job] --> first[first encoder that passed the startup test]
+  first -->|the job fails there| again[same job, next encoder] --> cpu2[the CPU last]
+```
+
+`/health` and `/api/v1/system` (`media.encoder`) say which one is used, the jobs list says which one
+made each job (`encoder`, `fallbackFrom`), and the dashboard's Video jobs page shows both.
+
 **Big files: resumable uploads** ([tus 1.0](https://tus.io), core + creation + termination). The file
 goes up in pieces of at most `UPLOAD_CHUNK_SIZE`; after a dropped connection `HEAD` says how much
 arrived and only the rest is sent. Up to `MAX_MEDIA_SIZE` (pictures may use it too; a normal upload
@@ -1255,7 +1276,11 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `MEDIA_TIMEOUT`   | `600`                | seconds one ffmpeg run may take                   |
 | `FFMPEG_MEMORY`   | `2gb`                | memory one ffmpeg run may use                     |
 | `FFMPEG_THREADS`  | `0`                  | ffmpeg threads per job (`0` = ffmpeg decides)     |
-| `MEDIA_WORKERS`   | `1`                  | video jobs at once on this server                 |
+| `MEDIA_WORKERS`   | `1`                  | video jobs at once on this server (NVENC: keep it at 1–2, cards allow few sessions) |
+| `VIDEO_ENCODER`   | `auto`               | H.264 on `auto` (first that works: `nvenc`, `vaapi`, `qsv`, `v4l2m2m`, then the CPU) · `cpu` · one of them ([GPU](docs/deploy/gpu.md)) |
+| `VAAPI_DEVICE`    | `/dev/dri/renderD128` | the GPU for `vaapi` / `qsv`                      |
+| `VIDEO_ENCODER_CHECK` | `true`           | `false`: a named encoder is used without the startup test |
+| `VIDEO_ENCODER_FAILS` · `VIDEO_ENCODER_PAUSE` | `3` · `600` | jobs in a row that failed on an encoder, then seconds it is left out |
 | `MEDIA_WAIT`      | `20`                 | seconds a request waits for a job, then 202 Processing |
 | `REDIS_URL`       | *(empty)*            | `redis://host:6379/0`: the job queue in Redis (shared by several servers); empty = in memory |
 | `CLUSTER_BUS`     | `postgres`           | several servers: leader lock + messages through `postgres` or `redis` (needs `REDIS_URL`) |
@@ -1371,7 +1396,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
    - **3.6 Edit an uploaded image** ✅ `?ifVersion` (409 instead of overwriting), signed replace uploads, dashboard **Edit image**, `<ImageEditor>` (0.17)
 9. Dashboard ✅ backend (cookie logins + CSRF, stats, usage, live events, thumbnails, tag + bulk tools) and the app at `/admin`: 9a home, library, image page, upload · 9b folders, tags, bulk, trash, versions, playground · 9c moderation, watermarks, webhooks, keys, presets, usage, audit, settings
 10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a), **animated GIF / WebP, PDF pages** ✅ (10b), **webhooks + manual moderation** ✅ (10c), **AI on the CPU: auto-tagging, OCR, auto moderation, background removal, auto-enhance, object removal** ✅ (10d, 0.18)
-11. **Video + audio** ✅ resumable uploads (tus), ffmpeg transcodes, trims, posters, waveforms, HLS / DASH, Range requests, watermarks on video, job queue (bullmqpp, Redis optional); **Media Library widget** ✅ (0.19)
+11. **Video + audio** ✅ resumable uploads (tus), ffmpeg transcodes, trims, posters, waveforms, HLS / DASH, Range requests, watermarks on video, job queue (bullmqpp, Redis optional); **Media Library widget** ✅ (0.19); **GPU / hardware H.264 encoding** (NVENC, VAAPI, QSV, V4L2) with the CPU as fallback ✅ (0.23)
 
 ## Contributing
 

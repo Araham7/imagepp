@@ -1161,14 +1161,20 @@ express::Router api(const Services &services) {
         auto media = S.media;
         auto c = co_await express::offload([media] { return media->counts(); });
         auto j = express::obj("available", true, "backend", c.backend, "waiting", static_cast<::Json::Int64>(c.waiting), "active",
-                              static_cast<::Json::Int64>(c.active), "failed", static_cast<::Json::Int64>(c.failed));
+                              static_cast<::Json::Int64>(c.active), "failed", static_cast<::Json::Int64>(c.failed), "encoder",
+                              std::string(video::encoderName(video::activeEncoder())));  // 0.23.0: who makes H.264 now
         if (req.query("list") == "true" || req.query("list") == "1") {  // the dashboard's Video jobs page
             auto list = co_await express::offload([media] { return media->list(50); });
             express::Json arr(::Json::arrayValue);
-            for (const auto &e : list)
-                arr.append(express::obj("key", e.key, "imageId", e.imageId, "transformation", e.transformation, "state", e.state, "error",
-                                        e.error, "progress", e.progress, "queuedAt", static_cast<::Json::Int64>(e.queuedAt), "startedAt",
-                                        static_cast<::Json::Int64>(e.startedAt), "finishedAt", static_cast<::Json::Int64>(e.finishedAt)));
+            for (const auto &e : list) {
+                auto item = express::obj("key", e.key, "imageId", e.imageId, "transformation", e.transformation, "state", e.state, "error",
+                                         e.error, "progress", e.progress, "queuedAt", static_cast<::Json::Int64>(e.queuedAt), "startedAt",
+                                         static_cast<::Json::Int64>(e.startedAt), "finishedAt", static_cast<::Json::Int64>(e.finishedAt));
+                // 0.23.0: who made it (cpu | nvenc | vaapi | qsv | v4l2m2m) and what failed first
+                if (!e.encoder.empty()) item["encoder"] = e.encoder;
+                if (!e.fallbackFrom.empty()) item["fallbackFrom"] = e.fallbackFrom;
+                arr.append(item);
+            }
             j["jobs"] = arr;
         }
         res.json(j);

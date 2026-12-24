@@ -442,10 +442,17 @@ Output outputOf(const VideoTransform &t, const Probe &src) {
 
 bool hasEncoder(const std::string &name) { return encoderList().find(" " + name + " ") != std::string::npos; }
 
+bool hardwareEncodable(const VideoTransform &t, const Probe &src) {
+    if (src.kind != "video" || t.isAudioOut() || t.isStreaming() || t.isSprite() || t.format != "mp4") return false;
+    return t.videoCodec.empty() || t.videoCodec == "h264";
+}
+
 std::vector<std::string> ffmpegArgs(const VideoTransform &t, const Probe &src, const std::string &in, const std::string &overlayPng,
-                                    const std::string &out) {
+                                    const std::string &out, Encoder enc) {
     auto o = outputOf(t, src);
-    std::vector<std::string> a = {"-protocol_whitelist", "file"};
+    if (!hardwareEncodable(t, src)) enc = Encoder::Cpu;
+    std::vector<std::string> a = encoderDeviceArgs(enc);
+    a.insert(a.end(), {"-protocol_whitelist", "file"});
     if (t.startMs > 0) {
         char s[32];
         std::snprintf(s, sizeof s, "%.3f", t.startMs / 1000.0);
@@ -528,10 +535,11 @@ std::vector<std::string> ffmpegArgs(const VideoTransform &t, const Probe &src, c
     if (t.grayscale) f.push_back("hue=s=0");
     std::string chain;
     for (const auto &x : f) chain += (chain.empty() ? "" : ",") + x;
+    const std::string up = encoderUploadFilter(enc);  // "" on the CPU
     if (overlay) {
-        a.insert(a.end(), {"-filter_complex", "[0:V:0]" + chain + "[v];[v][1:v]overlay=0:0:format=auto,format=yuv420p[o]", "-map", "[o]"});
+        a.insert(a.end(), {"-filter_complex", "[0:V:0]" + chain + "[v];[v][1:v]overlay=0:0:format=auto,format=yuv420p" + up + "[o]", "-map", "[o]"});
     } else {
-        a.insert(a.end(), {"-filter_complex", "[0:V:0]" + chain + ",format=yuv420p[o]", "-map", "[o]"});
+        a.insert(a.end(), {"-filter_complex", "[0:V:0]" + chain + ",format=yuv420p" + up + "[o]", "-map", "[o]"});
     }
     if (!t.mute && src.hasAudio) a.insert(a.end(), {"-map", "0:a:0"});
     a.insert(a.end(), {"-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"});
@@ -540,7 +548,8 @@ std::vector<std::string> ffmpegArgs(const VideoTransform &t, const Probe &src, c
     std::string maxrate = t.bitrate ? std::to_string(t.bitrate / 1000) + "k" : "";
     if (codec == "h264") {
         int crf = static_cast<int>(std::lround(40 - (q - 1) * 22.0 / 99));  // q 100 -> 18, q 70 -> 25, q 1 -> 40
-        a.insert(a.end(), {"-c:v", "libx264", "-preset", "veryfast", "-crf", std::to_string(crf), "-profile:v", "high", "-pix_fmt", "yuv420p"});
+        auto e = encoderTranscodeArgs(enc, crf, q, W, H, t.fps ? t.fps : src.fps, t.bitrate);
+        a.insert(a.end(), e.begin(), e.end());
     } else if (codec == "h265") {
         if (!hasEncoder("libx265")) throw MediaError(501, "This server's ffmpeg cannot make H.265 (no libx265)");
         int crf = static_cast<int>(std::lround(42 - (q - 1) * 22.0 / 99));
