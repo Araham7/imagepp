@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(imagepp VERSION 0.17.0 LANGUAGES CXX)
+project(imagepp VERSION 0.18.0 LANGUAGES CXX)
 include(${CMAKE_SOURCE_DIR}/.expresspp/deps.cmake OPTIONAL)  # packages from `expresspp install` (if you use the CLI)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -45,13 +45,37 @@ if(IMAGEPP_WITH_OPENCV)
   endif()
 endif()
 
+# AI features (Stage 10d): tagging, background removal and moderation with OpenCV's dnn module (ONNX /
+# Caffe models from tools/fetch-models.sh), object removal with OpenCV photo, OCR with Tesseract.
+# apt: libopencv-dnn-dev libopencv-photo-dev libtesseract-dev tesseract-ocr-eng (pictures in / out: libvips)
+option(IMAGEPP_WITH_AI "Build the AI features (needs OpenCV dnn/photo and Tesseract)" ON)
+if(IMAGEPP_WITH_AI)
+  find_path(OPENCV_DNN_INCLUDE_DIR opencv2/dnn.hpp PATH_SUFFIXES opencv4)
+  find_path(OPENCV_PHOTO_INCLUDE_DIR opencv2/photo.hpp PATH_SUFFIXES opencv4)
+  find_library(OPENCV_DNN opencv_dnn)
+  find_library(OPENCV_PHOTO opencv_photo)
+  find_library(OPENCV_CORE_AI opencv_core)
+  find_library(OPENCV_IMGPROC_AI opencv_imgproc)
+  pkg_check_modules(TESSERACT IMPORTED_TARGET tesseract)
+  if(OPENCV_DNN_INCLUDE_DIR AND OPENCV_PHOTO_INCLUDE_DIR AND OPENCV_DNN AND OPENCV_PHOTO AND OPENCV_CORE_AI
+     AND OPENCV_IMGPROC_AI AND TESSERACT_FOUND)
+    target_include_directories(imagepp_core SYSTEM PRIVATE ${OPENCV_DNN_INCLUDE_DIR})
+    target_link_libraries(imagepp_core PUBLIC ${OPENCV_DNN} ${OPENCV_PHOTO} ${OPENCV_IMGPROC_AI} ${OPENCV_CORE_AI}
+                          PkgConfig::TESSERACT)
+    target_compile_definitions(imagepp_core PUBLIC IMAGEPP_HAVE_AI=1)
+    message(STATUS "imagepp: AI features with OpenCV dnn/photo + Tesseract ${TESSERACT_VERSION}")
+  else()
+    message(STATUS "imagepp: AI features off (OpenCV dnn/photo or Tesseract not found)")
+  endif()
+endif()
+
 add_executable(imagepp src/main.cc)
 target_link_libraries(imagepp PRIVATE imagepp_core)
 
 option(IMAGEPP_BUILD_TESTS "Build the imagepp tests" ON)
 if(IMAGEPP_BUILD_TESTS)
   enable_testing()
-  foreach(t storage image_info metadata auth transform cache lifecycle strip render organize watermark media webhooks moderation dashboard)
+  foreach(t storage image_info metadata auth transform cache lifecycle strip render organize watermark media webhooks moderation dashboard ai)
     add_executable(${t}_test tests/${t}.test.cc)
     target_link_libraries(${t}_test PRIVATE imagepp_core)
     target_compile_definitions(${t}_test PRIVATE IMAGEPP_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")

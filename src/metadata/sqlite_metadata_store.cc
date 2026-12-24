@@ -52,7 +52,7 @@ class Stmt {
 const char *COLUMNS =
     "id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, updated_at, deleted_at, "
     "access, folder, context, content_hash, placeholder, pages, duration_ms, loop_count, "
-    "moderation, moderated_by, moderated_at, moderation_reason, "
+    "moderation, moderated_by, moderated_at, moderation_reason, analysis, ocr_text, "
     "(SELECT group_concat(tag, ',') FROM image_tags WHERE image_tags.image_id = images.id)";
 const char *PCOLUMNS = "name, settings, created_at, updated_at";
 const char *NCOLUMNS = "name, transformation, allow_unsigned, created_at, updated_at";
@@ -100,7 +100,9 @@ ImageRecord readRow(const Stmt &s) {
     r.moderatedBy = s.text(21);
     r.moderatedAt = s.int64(22);
     r.moderationReason = s.text(23);
-    r.tags = splitTags(s.text(24));
+    r.analysis = s.text(24);
+    r.ocrText = s.text(25);
+    r.tags = splitTags(s.text(26));
     return r;
 }
 
@@ -271,6 +273,9 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) {
     if (!hasColumn("images", "moderation_reason"))
         exec("ALTER TABLE images ADD COLUMN moderation_reason TEXT NOT NULL DEFAULT ''");
     exec("CREATE INDEX IF NOT EXISTS images_moderation ON images(moderation, moderated_at)");
+    // Stage 10d: what the AI found (JSON) + the text in the picture (searchable)
+    if (!hasColumn("images", "analysis")) exec("ALTER TABLE images ADD COLUMN analysis TEXT NOT NULL DEFAULT ''");
+    if (!hasColumn("images", "ocr_text")) exec("ALTER TABLE images ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''");
     exec("CREATE TABLE IF NOT EXISTS webhooks ("
          "  id TEXT PRIMARY KEY, url TEXT NOT NULL, events TEXT NOT NULL DEFAULT '*', enabled INTEGER NOT NULL DEFAULT 1,"
          "  description TEXT NOT NULL DEFAULT '', salt TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
@@ -326,8 +331,8 @@ void SqliteMetadataStore::insert(const ImageRecord &r) {
     Stmt s(db_,
            "INSERT INTO images (id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, "
            "updated_at, deleted_at, access, folder, context, content_hash, placeholder, pages, duration_ms, loop_count, "
-           "moderation, moderated_by, moderated_at, moderation_reason) "
-           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+           "moderation, moderated_by, moderated_at, moderation_reason, analysis, ocr_text) "
+           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     s.bind(1, r.id).bind(2, r.format).bind(3, r.mime).bind(4, std::int64_t{r.width}).bind(5, std::int64_t{r.height});
     s.bind(6, static_cast<std::int64_t>(r.bytes)).bind(7, r.storageKey).bind(8, r.originalName).bind(9, r.createdAt);
     s.bind(10, std::int64_t{r.version}).bind(11, r.updatedAt ? r.updatedAt : r.createdAt).bind(12, r.deletedAt);
@@ -335,7 +340,7 @@ void SqliteMetadataStore::insert(const ImageRecord &r) {
     s.bind(14, r.folder).bind(15, r.context).bind(16, r.contentHash).bind(17, r.placeholder);
     s.bind(18, std::int64_t{std::max(1, r.pages)}).bind(19, r.durationMs).bind(20, std::int64_t{r.loop});
     s.bind(21, r.moderation.empty() ? std::string("approved") : r.moderation).bind(22, r.moderatedBy);
-    s.bind(23, r.moderatedAt).bind(24, r.moderationReason);
+    s.bind(23, r.moderatedAt).bind(24, r.moderationReason).bind(25, r.analysis).bind(26, r.ocrText);
     transaction(db_, [&] {
         s.step();
         for (const auto &t : r.tags) {
@@ -432,11 +437,12 @@ void SqliteMetadataStore::replaceCurrent(const ImageRecord &c, const VersionReco
         Stmt u(db_,
                "UPDATE images SET format = ?, mime = ?, width = ?, height = ?, bytes = ?, storage_key = ?, "
                "original_name = ?, version = ?, updated_at = ?, content_hash = ?, placeholder = ?, pages = ?, duration_ms = ?, "
-               "loop_count = ? WHERE id = ?");
+               "loop_count = ?, analysis = ?, ocr_text = ? WHERE id = ?");
         u.bind(1, c.format).bind(2, c.mime).bind(3, std::int64_t{c.width}).bind(4, std::int64_t{c.height});
         u.bind(5, static_cast<std::int64_t>(c.bytes)).bind(6, c.storageKey).bind(7, c.originalName);
         u.bind(8, std::int64_t{c.version}).bind(9, c.updatedAt).bind(10, c.contentHash).bind(11, c.placeholder);
-        u.bind(12, std::int64_t{std::max(1, c.pages)}).bind(13, c.durationMs).bind(14, std::int64_t{c.loop}).bind(15, c.id);
+        u.bind(12, std::int64_t{std::max(1, c.pages)}).bind(13, c.durationMs).bind(14, std::int64_t{c.loop});
+        u.bind(15, c.analysis).bind(16, c.ocrText).bind(17, c.id);
         u.step();
         if (sqlite3_changes(db_) == 0) throw MetadataError("replace: image " + c.id + " does not exist");
     });
@@ -763,6 +769,7 @@ Where searchWhere(const SearchQuery &q) {
         w.text(" AND (id LIKE ? ESCAPE '\\'", pat);
         w.text(" OR original_name LIKE ? ESCAPE '\\')", pat);
     }
+    if (!q.ocr.empty()) w.text(" AND ocr_text LIKE ? ESCAPE '\\'", "%" + likeEscape(q.ocr) + "%");
     if (q.minWidth) w.num(" AND width >= ?", q.minWidth);
     if (q.maxWidth) w.num(" AND width <= ?", q.maxWidth);
     if (q.minHeight) w.num(" AND height >= ?", q.minHeight);
@@ -1001,6 +1008,16 @@ bool SqliteMetadataStore::removeWatermark(const std::string &name) {
     std::lock_guard<std::mutex> lk(m_);
     Stmt s(db_, "DELETE FROM watermarks WHERE name = ?");
     s.bind(1, name);
+    s.step();
+    return sqlite3_changes(db_) > 0;
+}
+
+// ---------------------------------------------------------------- AI analysis (Stage 10d)
+
+bool SqliteMetadataStore::setAnalysis(const std::string &id, int version, const std::string &analysis, const std::string &ocrText) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "UPDATE images SET analysis = ?, ocr_text = ? WHERE id = ? AND version = ?");
+    s.bind(1, analysis).bind(2, ocrText).bind(3, id).bind(4, std::int64_t{version});
     s.step();
     return sqlite3_changes(db_) > 0;
 }

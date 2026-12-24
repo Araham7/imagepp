@@ -72,7 +72,9 @@ export default function Moderation() {
         subtitle={
           mode === 'manual'
             ? `New uploads${system.moderation.folders.length ? ' in ' + system.moderation.folders.join(', ') : ''} wait here before anyone can see them.`
-            : 'Moderation is off (MODERATION=off): only images set to pending by the API show here.'
+            : mode === 'auto'
+              ? `The AI scores new uploads${system.moderation.folders.length ? ' in ' + system.moderation.folders.join(', ') : ''}: clear ones are approved or rejected at once, unsure ones wait here.`
+              : 'Moderation is off (MODERATION=off): only images set to pending by the API show here.'
         }
       />
       <div className="tabs" role="tablist">
@@ -105,6 +107,12 @@ export default function Moderation() {
                   {img.folder || 'top level'} · {bytes(img.bytes)} · {ago(img.createdAt)}
                 </span>
                 {img.moderation.reason && <span className="muted">“{img.moderation.reason}”</span>}
+                {img.analysis && img.analysis.moderation && (
+                  <span className="muted" data-testid="ai-score">
+                    AI score {img.analysis.moderation.score.toFixed(2)}
+                    {img.moderation.by === 'ai' ? ' · decided by AI' : ''}
+                  </span>
+                )}
                 <div className="row" style={{ marginTop: '0.35rem' }}>
                   <Button small kind="primary" icon={ShieldCheck} onClick={() => decide([img.id], 'approve')}>
                     Approve

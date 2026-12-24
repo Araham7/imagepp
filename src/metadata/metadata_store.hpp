@@ -58,6 +58,10 @@ struct ImageRecord {
     std::string moderatedBy;              // actor who approved / rejected ("" = nobody yet)
     std::int64_t moderatedAt = 0;         // unix seconds of that decision
     std::string moderationReason;         // why it was rejected (optional)
+    // Stage 10d: what the AI found for the current version (JSON object, "" = nothing yet) and the
+    // text read from the picture (searchable with ocr=). A replace clears both.
+    std::string analysis;
+    std::string ocrText;
     bool deliverable() const { return moderation.empty() || moderation == "approved"; }
     bool animated() const { return pages > 1 && (format == "gif" || format == "webp"); }
 
@@ -74,6 +78,7 @@ struct SearchQuery {
     std::string moderation;             // "approved" | "pending" | "rejected" ("" = any)
     std::string contextKey, contextValue;  // context[key] == value (value "" = key exists)
     std::string text;                      // id or original file name contains
+    std::string ocr;                       // the text read from the picture contains (Stage 10d)
     std::string contentHash;
     int minWidth = 0, maxWidth = 0, minHeight = 0, maxHeight = 0;
     std::int64_t minBytes = 0, maxBytes = 0, createdAfter = 0, createdBefore = 0;
@@ -296,6 +301,9 @@ class MetadataStore {
     virtual void upsertWatermark(const WatermarkRecord &w) = 0;
     virtual std::vector<WatermarkRecord> listWatermarks() const = 0;
     virtual bool removeWatermark(const std::string &name) = 0;
+
+    // ---- AI analysis (Stage 10d): only if the image still has this version; false otherwise
+    virtual bool setAnalysis(const std::string &id, int version, const std::string &analysis, const std::string &ocrText) = 0;
 
     // ---- moderation (Stage 10c); false if the id does not exist
     virtual bool setModeration(const std::string &id, const std::string &status, const std::string &by, std::int64_t at,

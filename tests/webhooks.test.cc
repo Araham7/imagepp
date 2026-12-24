@@ -171,7 +171,7 @@ int main() {
         check(webhooks::wants("*", "moderation.pending") && webhooks::wants("image.uploaded,image.purged", "image.purged") &&
                   !webhooks::wants("image.uploaded", "image.deleted"),
               "event filter");
-        check(webhooks::eventTypes().size() == 9, "9 event types");
+        check(webhooks::eventTypes().size() == 10 && webhooks::knownEvent("image.analyzed"), "10 event types (image.analyzed: 10d)");
     }
 
     // ---- retry schedule

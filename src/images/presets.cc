@@ -69,8 +69,7 @@ Preset Preset::fromJson(const std::string &name, const express::Json &j,
     }
     if (j.isMember("moderation") && !j["moderation"].isNull()) {
         std::string m = j["moderation"].isString() ? j["moderation"].asString() : "";
-        if (m == "auto") throw std::invalid_argument("moderation: \"auto\" comes with a later version; use manual or none");
-        if (m != "manual" && m != "none") throw std::invalid_argument("moderation: manual or none");
+        if (m != "manual" && m != "none" && m != "auto") throw std::invalid_argument("moderation: manual, auto or none");
         p.moderation = m;
     }
     if (j.isMember("onDuplicate")) {

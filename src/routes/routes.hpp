@@ -39,6 +39,12 @@ void addThumbnails(express::Json &images, const std::vector<metadata::ImageRecor
                    const Services &services);
 // percent-encode a delivery path for the wire ('/' stays)
 std::string encodePath(const std::string &path);
+// Stage 10d (ai.routes.cc): GET /ai, POST /images/:id/analyze, POST /images/:id/remove-object; inside api()
+void aiRoutes(express::Router &r, const Services &services);
+// a new version of an existing image, with its moderation and analysis (api.routes.cc).
+// expectVersion > 0: only if that is still the current version (409 otherwise)
+express::Task<metadata::ImageRecord> replaceImage(const Services &S, express::Req req, const std::string &id,
+                                                  std::shared_ptr<images::NewVersion> v, int expectVersion);
 // cache statistics for /api/v1/cache/stats and /health
 express::Json cacheJson(const cache::CacheStats &s);
 

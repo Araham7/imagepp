@@ -61,6 +61,14 @@ int main() {
         check(images::needsModeration(some, "ugc", "") && images::needsModeration(some, "ugc/2026", ""), "folder and below");
         check(!images::needsModeration(some, "ugcx", "") && !images::needsModeration(some, "", ""), "not other folders");
         check(images::needsModeration(some, "users/avatars", "") && !images::needsModeration(some, "users", ""), "nested folder");
+        // Stage 10d: auto
+        images::ModerationOptions autoSome{.mode = "auto", .folders = {"ugc"}};
+        check(images::moderationMode(autoSome, "ugc/x", "") == "auto" && images::moderationMode(autoSome, "other", "").empty(),
+              "auto in its folders only");
+        check(images::moderationMode(off, "", "auto") == "auto" && images::moderationMode(autoSome, "ugc", "manual") == "manual" &&
+                  images::moderationMode(autoSome, "ugc", "none").empty(),
+              "preset auto / manual / none win");
+        check(images::moderationMode(all, "", "") == "manual" && images::needsModeration(autoSome, "ugc", ""), "manual mode, needs()");
     }
 
     // ---- who sees unapproved images
@@ -83,18 +91,16 @@ int main() {
         auto nocheck = [](const std::string &) {};
         auto p = images::Preset::fromJson("ugc", express::parseJson(R"({"moderation":"manual"})"), nocheck);
         check(p.moderation == "manual" && p.toJson()["moderation"].asString() == "manual", "preset moderation manual");
-        bool bad = false, autoBad = false;
+        bool bad = false;
         try {
             images::Preset::fromJson("x", express::parseJson(R"({"moderation":"maybe"})"), nocheck);
         } catch (const std::invalid_argument &) {
             bad = true;
         }
-        try {
-            images::Preset::fromJson("x", express::parseJson(R"({"moderation":"auto"})"), nocheck);
-        } catch (const std::invalid_argument &e) {
-            autoBad = std::string(e.what()).find("later") != std::string::npos;
-        }
-        check(bad && autoBad, "preset moderation validated (auto comes later)");
+        check(bad, "preset moderation validated");
+        // Stage 10d: "auto" = the AI score decides
+        auto a = images::Preset::fromJson("x", express::parseJson(R"({"moderation":"auto"})"), nocheck);
+        check(a.moderation == "auto" && a.toJson()["moderation"].asString() == "auto", "preset moderation auto");
     }
 
     fs::path dir = fs::temp_directory_path() / ("imagepp-mod-" + std::to_string(::getpid()));

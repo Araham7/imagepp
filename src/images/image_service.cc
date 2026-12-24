@@ -189,6 +189,8 @@ metadata::ImageRecord ImageService::replaceLocked(const metadata::ImageRecord &c
     next.pages = media.pages;
     next.durationMs = media.durationMs;
     next.loop = media.loop;
+    next.analysis.clear();  // Stage 10d: what the AI found was about the old picture
+    next.ocrText.clear();
 
     storage_->put(next.storageKey, v.bytes);  // bytes first, then the rows
     try {

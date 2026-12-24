@@ -2,9 +2,13 @@
 // image's next version (PUT /images/:id?ifVersion=<the version you opened>). The id, URLs, folder,
 // tags and access stay; the old version stays in Versions. If someone saved another version while
 // you were editing, the server says 409 and nothing is overwritten.
+//
+// AI (Stage 10d, on the server's CPU): auto enhance, remove the background, paint over an object to
+// remove it. They run first, on the uncut picture, in the order chosen (POST /images/:id/ai-edit);
+// turning / cropping / sliders apply on top. Previews are made smaller; Save fetches the full size.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { FlipHorizontal2, FlipVertical2, RotateCcw, RotateCw, Undo2 } from 'lucide-react';
-import { upload } from '../api.js';
+import { Brush, Eraser, FlipHorizontal2, FlipVertical2, RotateCcw, RotateCw, Sparkles, Undo2, X } from 'lucide-react';
+import { postForBlob, upload } from '../api.js';
 import { Button, Modal, Spinner } from '../ui.jsx';
 
 const ASPECTS = [
@@ -85,8 +89,39 @@ function render(bmp, e, scale) {
 }
 
 const OUT = { jpeg: ['image/jpeg', 'jpg'], jpg: ['image/jpeg', 'jpg'], png: ['image/png', 'png'], webp: ['image/webp', 'webp'] };
+const PREVIEW_SIDE = 1600;
 
-export default function ImageEditorDialog({ image: live, source: liveSource, onClose, onSaved }) {
+// what an AI step is called in the list
+export function stepLabel(s) {
+  if (s.improve) return 'Auto enhance';
+  if (s.backgroundRemoval) return 'Background removed';
+  if (s.removeObject) return 'Object removed';
+  return '?';
+}
+
+// the painted strokes as a black / white PNG (white = remove), at most 800 px
+function maskDataUrl(strokes, w, h) {
+  const s = Math.min(1, 800 / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * s));
+  c.height = Math.max(1, Math.round(h * s));
+  const g = c.getContext('2d');
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = '#fff';
+  for (const p of strokes) {
+    g.beginPath();
+    g.arc(p.x * c.width, p.y * c.height, p.r * c.width, 0, Math.PI * 2);
+    g.fill();
+  }
+  return c.toDataURL('image/png');
+}
+
+async function bitmapOf(blob) {
+  return createImageBitmap(blob, { imageOrientation: 'from-image' });
+}
+
+export default function ImageEditorDialog({ image: live, source: liveSource, ai = {}, onClose, onSaved }) {
   // what was opened stays what is edited and saved over, even when the page refreshes underneath
   // (live events): a newer version then makes the save fail with 409 instead of overwriting it
   const [image] = useState(live);
@@ -99,7 +134,14 @@ export default function ImageEditorDialog({ image: live, source: liveSource, onC
   const [conflict, setConflict] = useState(false);
   const canvasRef = useRef(null);
   const set = (k, v) => setE((x) => ({ ...x, [k]: v }));
-  const changed = JSON.stringify(e) !== JSON.stringify(START);
+  // AI: the opened picture, the steps, the picture after them (a preview size), the brush
+  const [orig, setOrig] = useState(null);
+  const [steps, setSteps] = useState([]);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [brush, setBrush] = useState(null); // null, or {size, strokes: [{x, y, r}]} (fractions)
+  const changed = JSON.stringify(e) !== JSON.stringify(START) || steps.length > 0;
+  const transparent = steps.some((x) => x.backgroundRemoval);
+  const hasStep = (k) => steps.some((x) => x[k]);
 
   useEffect(() => {
     let off = false;
@@ -109,11 +151,14 @@ export default function ImageEditorDialog({ image: live, source: liveSource, onC
         if (!r.ok) throw new Error(`Could not open the image (${r.status})`);
         return r.blob();
       })
-      .then((b) => createImageBitmap(b, { imageOrientation: 'from-image' }))
+      .then((b) => bitmapOf(b))
       .then((b) => {
         got = b;
         if (off) b.close();
-        else setBmp(b);
+        else {
+          setOrig(b);
+          setBmp(b);
+        }
       })
       .catch((err) => !off && setError(err.message));
     return () => {
@@ -122,40 +167,110 @@ export default function ImageEditorDialog({ image: live, source: liveSource, onC
     };
   }, [source]);
 
+  // AI steps changed: the picture after them, from the server (smaller, for the preview)
+  const aiBmp = useRef(null); // the last AI result shown (closed when the next one replaces it)
+  const showAi = (b) => {
+    const old = aiBmp.current;
+    aiBmp.current = b;
+    setBmp(b || orig);
+    if (old && old !== b) setTimeout(() => old.close(), 0);
+  };
+  useEffect(() => () => aiBmp.current && aiBmp.current.close(), []);
+  useEffect(() => {
+    if (!orig) return;
+    if (!steps.length) {
+      showAi(null);
+      return;
+    }
+    const ctl = new AbortController();
+    setAiBusy(true);
+    setError('');
+    postForBlob(`/images/${encodeURIComponent(image.id)}/ai-edit`, { steps, maxSide: PREVIEW_SIDE }, ctl.signal)
+      .then(({ blob }) => bitmapOf(blob))
+      .then((b) => {
+        if (ctl.signal.aborted) b.close();
+        else showAi(b);
+      })
+      .catch((err) => {
+        if (err.name === 'AbortError') return;
+        setError(err.message);
+        setSteps((x) => x.slice(0, -1)); // the step that failed goes away again
+      })
+      .finally(() => !ctl.signal.aborted && setAiBusy(false));
+    return () => ctl.abort();
+  }, [orig, steps, image.id]);
+
+  const toggleStep = (k, value) => setSteps((x) => (x.some((s) => s[k]) ? x.filter((s) => !s[k]) : [...x, { [k]: value }]));
+
   // the preview: the same drawing, smaller
   useEffect(() => {
     if (!bmp || !canvasRef.current) return;
     const id = requestAnimationFrame(() => {
       const longest = Math.max(bmp.width, bmp.height);
-      const small = render(bmp, e, Math.min(1, 900 / longest));
+      // painting: the picture as the AI sees it (not turned or cut), with the strokes in red
+      const small = render(bmp, brush ? START : e, Math.min(1, 900 / longest));
       const c = canvasRef.current;
       if (!c) return;
       c.width = small.width;
       c.height = small.height;
-      c.getContext('2d').drawImage(small, 0, 0);
+      const g = c.getContext('2d');
+      g.drawImage(small, 0, 0);
+      if (brush) {
+        g.fillStyle = 'rgba(239, 68, 68, 0.55)';
+        for (const p of brush.strokes) {
+          g.beginPath();
+          g.arc(p.x * c.width, p.y * c.height, p.r * c.width, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
     });
     return () => cancelAnimationFrame(id);
-  }, [bmp, e]);
+  }, [bmp, e, brush]);
 
-  const turned = bmp && e.rot % 180 !== 0;
+  const paint = (ev) => {
+    if (!brush || !canvasRef.current) return;
+    if (ev.type === 'pointermove' && !ev.buttons && ev.pointerType === 'mouse') return;
+    const r = canvasRef.current.getBoundingClientRect();
+    const x = (ev.clientX - r.left) / r.width;
+    const y = (ev.clientY - r.top) / r.height;
+    if (x < 0 || y < 0 || x > 1 || y > 1) return;
+    ev.preventDefault();
+    setBrush((b) => b && { ...b, strokes: [...b.strokes, { x, y, r: b.size / 200 }] });
+  };
+  const removePainted = () => {
+    const w = (orig || bmp).width,
+      h = (orig || bmp).height;
+    setSteps((x) => [...x, { removeObject: { mask: maskDataUrl(brush.strokes, w, h) } }]);
+    setBrush(null);
+  };
+
+  // sizes are the full picture's (the AI preview may be smaller)
+  const full = orig || bmp;
+  const turned = full && e.rot % 180 !== 0;
   const size = useMemo(() => {
-    if (!bmp) return null;
-    const b = cropBox(turned ? bmp.height : bmp.width, turned ? bmp.width : bmp.height, e.aspect, e.posX, e.posY);
+    if (!full) return null;
+    const b = cropBox(turned ? full.height : full.width, turned ? full.width : full.height, e.aspect, e.posX, e.posY);
     return `${b.w} × ${b.h}`;
-  }, [bmp, turned, e.aspect, e.posX, e.posY]);
-  const canMoveX = bmp && e.aspect !== 'free' && size && Number(size.split(' × ')[0]) < (turned ? bmp.height : bmp.width);
-  const canMoveY = bmp && e.aspect !== 'free' && size && Number(size.split(' × ')[1]) < (turned ? bmp.width : bmp.height);
+  }, [full, turned, e.aspect, e.posX, e.posY]);
+  const canMoveX = full && e.aspect !== 'free' && size && Number(size.split(' × ')[0]) < (turned ? full.height : full.width);
+  const canMoveY = full && e.aspect !== 'free' && size && Number(size.split(' × ')[1]) < (turned ? full.width : full.height);
 
   const save = async () => {
     setError('');
     setProgress(0);
     try {
-      const [type, ext] = OUT[image.format] || OUT.png;
-      const full = render(bmp, e, 1);
+      const [type, ext] = transparent ? OUT.png : OUT[image.format] || OUT.png;
+      let base = orig;
+      if (steps.length) {
+        const r = await postForBlob(`/images/${encodeURIComponent(image.id)}/ai-edit`, { steps });
+        base = await bitmapOf(r.blob);
+      }
+      const full = render(base, e, 1);
+      if (base !== orig) base.close();
       const blob = await new Promise((res, rej) => full.toBlob((b) => (b ? res(b) : rej(new Error('Could not encode the image'))), type, 0.92));
       const f = new FormData();
-      const base = (image.originalName || image.id).replace(/\.[a-z0-9]+$/i, '');
-      f.append('file', blob, `${base}.${ext}`);
+      const name = (image.originalName || image.id).replace(/\.[a-z0-9]+$/i, '');
+      f.append('file', blob, `${name}.${ext}`);
       const r = await upload(`/images/${encodeURIComponent(image.id)}?ifVersion=${image.version}`, f, setProgress, 'PUT');
       onSaved(r);
     } catch (err) {
@@ -166,6 +281,7 @@ export default function ImageEditorDialog({ image: live, source: liveSource, onC
   };
 
   const busy = progress !== null;
+  const anyAi = ai.enhance || ai.backgroundRemoval || ai.objectRemoval;
   return (
     <Modal
       wide
@@ -176,16 +292,29 @@ export default function ImageEditorDialog({ image: live, source: liveSource, onC
           <Button onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button kind="primary" busy={busy} disabled={!bmp || !changed || conflict || newer} onClick={save}>
+          <Button kind="primary" busy={busy} disabled={!bmp || !changed || conflict || newer || aiBusy || !!brush} onClick={save}>
             {busy ? `Saving ${Math.round(progress * 100)}%` : 'Save as new version'}
           </Button>
         </>
       }
     >
       <div className="editor">
-        <div className="editor-stage checker">
+        <div className={'editor-stage checker' + (brush ? ' painting' : '')}>
           {!bmp && !error && <Spinner />}
-          {bmp && <canvas ref={canvasRef} aria-label="Preview of the edit" data-testid="editor-canvas" />}
+          {bmp && (
+            <canvas
+              ref={canvasRef}
+              aria-label={brush ? 'Paint over what to remove' : 'Preview of the edit'}
+              data-testid="editor-canvas"
+              onPointerDown={paint}
+              onPointerMove={paint}
+            />
+          )}
+          {aiBusy && (
+            <div className="editor-busy" role="status">
+              <Spinner label="AI is working…" />
+            </div>
+          )}
         </div>
         {newer && !error && (
           <p className="field-error" role="alert">
@@ -198,8 +327,71 @@ export default function ImageEditorDialog({ image: live, source: liveSource, onC
             {conflict ? 'Someone saved a newer version while you were editing. Close this and open the image again; nothing was overwritten.' : error}
           </p>
         )}
-        {bmp && (
+        {bmp && brush && (
+          <div className="editor-tools" data-testid="editor-brush">
+            <p>
+              <strong>Paint over what should go</strong> <span className="muted small">(finger or mouse)</span>
+            </p>
+            <Slider label="Brush size" value={brush.size} min={1} max={15} onChange={(v) => setBrush((b) => ({ ...b, size: v }))} />
+            <div className="row">
+              <Button small icon={Undo2} disabled={!brush.strokes.length} onClick={() => setBrush((b) => ({ ...b, strokes: [] }))}>
+                Clear
+              </Button>
+              <Button small icon={X} onClick={() => setBrush(null)}>
+                Cancel
+              </Button>
+              <Button small kind="primary" icon={Eraser} disabled={!brush.strokes.length} onClick={removePainted}>
+                Remove painted area
+              </Button>
+            </div>
+            <p className="muted small">The server fills the painted area from the picture around it. Small objects work best.</p>
+          </div>
+        )}
+        {bmp && !brush && (
           <div className="editor-tools">
+            {anyAi && (
+              <div className="field" data-testid="editor-ai">
+                <span className="field-label">AI</span>
+                <div className="row">
+                  {ai.enhance && (
+                    <Button small icon={Sparkles} aria-pressed={hasStep('improve')} disabled={aiBusy} onClick={() => toggleStep('improve', 70)}>
+                      Auto enhance
+                    </Button>
+                  )}
+                  {ai.backgroundRemoval && (
+                    <Button
+                      small
+                      icon={Eraser}
+                      aria-pressed={hasStep('backgroundRemoval')}
+                      disabled={aiBusy}
+                      onClick={() => toggleStep('backgroundRemoval', true)}
+                    >
+                      Remove background
+                    </Button>
+                  )}
+                  {ai.objectRemoval && (
+                    <Button small icon={Brush} disabled={aiBusy} onClick={() => setBrush({ size: 5, strokes: [] })}>
+                      Remove object
+                    </Button>
+                  )}
+                </div>
+                {steps.length > 0 && (
+                  <div className="row">
+                    <span className="chips">
+                      {steps.map((x, i) => (
+                        <span key={i} className="chip">
+                          {i + 1}. {stepLabel(x)}
+                        </span>
+                      ))}
+                    </span>
+                    <Button small icon={Undo2} disabled={aiBusy} onClick={() => setSteps((x) => x.slice(0, -1))}>
+                      Undo AI
+                    </Button>
+                  </div>
+                )}
+                {transparent && <p className="muted small">Saved as PNG, to keep the transparent background.</p>}
+              </div>
+            )}
             <div className="row">
               <Button small icon={RotateCcw} onClick={() => set('rot', (e.rot + 270) % 360)}>
                 Left
@@ -213,7 +405,15 @@ export default function ImageEditorDialog({ image: live, source: liveSource, onC
               <Button small icon={FlipVertical2} aria-pressed={e.flipV} onClick={() => set('flipV', !e.flipV)}>
                 Flip up
               </Button>
-              <Button small icon={Undo2} disabled={!changed} onClick={() => setE(START)}>
+              <Button
+                small
+                icon={Undo2}
+                disabled={!changed}
+                onClick={() => {
+                  setE(START);
+                  setSteps([]);
+                }}
+              >
                 Reset
               </Button>
             </div>

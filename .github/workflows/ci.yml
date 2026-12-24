@@ -19,7 +19,16 @@ jobs:
             libdrogon-dev libtrantor-dev libjsoncpp-dev uuid-dev zlib1g-dev libbrotli-dev libc-ares-dev \
             libssl-dev libsodium-dev libcrypt-dev libhiredis-dev libsqlite3-dev libpq-dev libmariadb-dev \
             libyaml-cpp-dev libvips-dev libvips-tools libheif-plugin-aomenc libcurl4-openssl-dev libqpdf-dev \
-            libopencv-objdetect-dev libopencv-imgproc-dev opencv-data fonts-dejavu-core
+            libopencv-objdetect-dev libopencv-imgproc-dev opencv-data fonts-dejavu-core \
+            libopencv-dnn-dev libopencv-photo-dev libtesseract-dev tesseract-ocr-eng
+
+      # Stage 10d: the AI models (~43 MB, checked by SHA-256), kept between runs
+      - uses: actions/cache@v4
+        with:
+          path: models
+          key: ai-models-${{ hashFiles('tools/fetch-models.sh') }}
+      - name: AI models
+        run: tools/fetch-models.sh models
 
       - name: Install Express++
         run: |
@@ -43,7 +52,10 @@ jobs:
           cmake --build build -j"$(nproc)"
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: IMAGEPP_MODELS=$PWD/models ctest --test-dir build --output-on-failure
+
+      - name: AI (tags, OCR, auto moderation, background removal, enhance, object removal, no models)
+        run: tests/ai_api.sh build/imagepp models
 
       - name: Dashboard API test (login, CSRF, stats, thumbnails, tags, bulk, events, usage, /admin)
         run: tests/dashboard_api.sh build/imagepp
@@ -69,6 +81,16 @@ jobs:
               ADMIN_DIR=$GITHUB_WORKSPACE/admin MODERATION=manual MODERATION_FOLDERS=queue $GITHUB_WORKSPACE/build/imagepp > "$D/log" 2>&1) &
           for _ in $(seq 40); do curl -fs localhost:4700/health >/dev/null && break; sleep 0.25; done
           python3 tests/dashboard_e2e.py http://localhost:4700 "$K" || { tail -40 "$D/log"; exit 1; }
+
+      - name: Dashboard AI in a browser (phone + laptop)
+        run: |
+          D=$(mktemp -d); K=$(openssl rand -hex 24)
+          (cd "$D" && exec env API_KEY=$K MASTER_SECRET=$(openssl rand -hex 32) PORT=4710 HOST=127.0.0.1 \
+              ADMIN_DIR=$GITHUB_WORKSPACE/admin AI_MODELS_DIR=$GITHUB_WORKSPACE/models AI_TAGGING=true AI_OCR=true \
+              MODERATION=auto MODERATION_FOLDERS=ugc AI_MODERATION_REVIEW=0.002 AI_MODERATION_REJECT=0.0105 \
+              $GITHUB_WORKSPACE/build/imagepp > "$D/log" 2>&1) &
+          for _ in $(seq 40); do curl -fs localhost:4710/health >/dev/null && break; sleep 0.25; done
+          python3 tests/dashboard_ai_e2e.py http://localhost:4710 "$K" || { tail -40 "$D/log"; exit 1; }
 
       - name: Smoke test (start server, upload, fetch)
         run: |

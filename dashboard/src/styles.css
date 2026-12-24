@@ -329,6 +329,9 @@ tr:last-child td { border-bottom: 0; }
   background-image: conic-gradient(var(--surface-2) 25%, var(--surface) 0 50%, var(--surface-2) 0 75%, var(--surface) 0); background-size: 16px 16px; }
 .editor-stage canvas { max-width: 100%; max-height: calc(52vh - 1rem); width: auto; height: auto; display: block; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.25); }
 .editor-tools { display: flex; flex-direction: column; gap: 0.8rem; }
+.editor-stage { position: relative; }
+.editor-stage.painting canvas { cursor: crosshair; touch-action: none; }
+.editor-busy { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.35); color: #fff; }
 .seg { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .seg button { border: 1px solid var(--line); background: var(--surface); color: var(--text); border-radius: 999px; padding: 0.35rem 0.8rem; font: inherit; font-size: 0.85rem; cursor: pointer; min-height: 34px; }
 .seg button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
@@ -340,3 +343,12 @@ tr:last-child td { border-bottom: 0; }
   .editor-stage canvas { max-height: calc(64vh - 1rem); }
   .editor > .field-error { grid-column: 1 / -1; }
 }
+
+/* Stage 10d: AI card */
+.chip.on { border-color: var(--accent); color: var(--accent); }
+pre.ocr { white-space: pre-wrap; word-break: break-word; margin: 0; font: inherit; font-size: 0.9rem; background: var(--surface-2); border-radius: 8px; padding: 0.5rem 0.65rem; max-height: 12rem; overflow: auto; }
+.meter { display: inline-block; vertical-align: middle; width: 7rem; height: 0.55rem; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.meter > span { display: block; height: 100%; border-radius: 999px; }
+.meter > .ok { background: var(--ok, #16a34a); }
+.meter > .warn { background: var(--warn, #d97706); }
+.meter > .bad { background: var(--danger, #dc2626); }

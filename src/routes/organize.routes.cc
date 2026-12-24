@@ -38,7 +38,7 @@ std::string accessValue(const express::Json &v) {
     return a;
 }
 
-// {"folder", "recursive", "tag", "anyTag", "format", "access", "moderation", "q"} -> filters (400 on bad input)
+// {"folder", "recursive", "tag", "anyTag", "format", "access", "moderation", "q", "ocr"} -> filters (400 on bad input)
 metadata::SearchQuery bulkQuery(const express::Json &j) {
     if (!j.isObject()) throw express::HttpError(400, "query: an object like {\"folder\": \"avatars\", \"tag\": [\"old\"]}");
     metadata::SearchQuery q;
@@ -52,9 +52,9 @@ metadata::SearchQuery bulkQuery(const express::Json &j) {
         if (!j[k].isString()) throw std::invalid_argument(std::string("query.") + k + ": text");
         return j[k].asString();
     };
-    static const std::set<std::string> known = {"folder", "recursive", "tag", "anyTag", "format", "access", "moderation", "q"};
+    static const std::set<std::string> known = {"folder", "recursive", "tag", "anyTag", "format", "access", "moderation", "q", "ocr"};
     for (const auto &k : j.getMemberNames())
-        if (!known.count(k)) throw express::HttpError(400, "query." + k + ": unknown filter (use folder, recursive, tag, anyTag, format, access, moderation, q)");
+        if (!known.count(k)) throw express::HttpError(400, "query." + k + ": unknown filter (use folder, recursive, tag, anyTag, format, access, moderation, q, ocr)");
     try {
         if (j.isMember("folder")) q.folder = images::normalizeFolder(text("folder"));
         q.recursive = j["recursive"].isBool() && j["recursive"].asBool();
@@ -68,6 +68,8 @@ metadata::SearchQuery bulkQuery(const express::Json &j) {
             throw std::invalid_argument("query.moderation: approved, pending or rejected");
         q.text = text("q");
         if (q.text.size() > 200) throw std::invalid_argument("query.q: at most 200 characters");
+        q.ocr = text("ocr");
+        if (q.ocr.size() > 200) throw std::invalid_argument("query.ocr: at most 200 characters");
     } catch (const std::invalid_argument &e) {
         throw express::HttpError(400, e.what());
     }

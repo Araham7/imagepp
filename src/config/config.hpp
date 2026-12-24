@@ -80,9 +80,21 @@ struct Config {
     int webhookLogDays = 30;                   // delivered / failed deliveries kept this long (0 = forever)
 
     // Stage 10c: moderation
-    std::string moderation = "off";            // off | manual: every new upload waits for approval
+    std::string moderation = "off";            // off | manual: every new upload waits for approval | auto: the AI decides (10d)
     std::vector<std::string> moderationFolders;  // manual moderation only for uploads into these folders (and below)
     int moderationRejectedTrashDays = 0;       // rejected images go to the trash after this many days (0 = stay hidden)
+
+    // Stage 10d: AI on the CPU (models from tools/fetch-models.sh)
+    std::string aiModelsDir = "./models";
+    bool aiTagging = false;              // add tags like "cat", "animal" after an upload
+    double aiTagMinScore = 0.3;
+    int aiTagLimit = 5;
+    bool aiOcr = false;                  // read the text in pictures after an upload (searchable: ?ocr=)
+    std::string ocrLanguages = "eng";    // Tesseract languages, "eng+hin"
+    double aiModerationReview = 0.4;     // MODERATION=auto: a person looks from this score
+    double aiModerationReject = 0.85;    // ... rejected from this score
+    int aiWorkers = 1;                   // background analysis threads
+    int aiThreads = 0;                   // OpenCV threads per AI call (0 = its default)
 
     // Stage 9: dashboard (/admin) + its API helpers
     bool adminEnabled = true;                  // serve the dashboard at /admin

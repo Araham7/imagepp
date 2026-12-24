@@ -21,6 +21,7 @@
 #include <chrono>
 #include <map>
 
+#include "ai/ai.hpp"
 #include "config/config.hpp"
 #include "image/transform.hpp"
 #include "images/organize.hpp"
@@ -265,6 +266,10 @@ void dashboardRoutes(express::Router &r, const Services &services) {
         const auto &c = config::get();
         express::Json folders(::Json::arrayValue);
         for (const auto &f : c.moderationFolders) folders.append(f);
+        auto a = ai::availability();  // Stage 10d (Tesseract is checked once, then remembered)
+        express::Json aiJson = express::obj("tagging", a.tagging, "ocr", a.ocr, "moderation", a.moderation, "backgroundRemoval",
+                                            a.backgroundRemoval, "enhance", a.enhance, "objectRemoval", a.objectRemoval,
+                                            "taggingOnUpload", c.aiTagging, "ocrOnUpload", c.aiOcr);
         res.json(express::obj(
             "name", "imagepp", "version", IMAGEPP_VERSION, "libvips", vipspp::libvipsVersion(), "publicUrl", c.publicUrl,
             "features",
@@ -277,7 +282,7 @@ void dashboardRoutes(express::Router &r, const Services &services) {
                          "maxDimension", c.maxDimension, "maxTransformDimension", c.maxTransformDimension, "maxFrames",
                          c.maxFrames, "maxPdfPages", c.maxPdfPages, "maxVersions", c.maxVersions, "trashRetentionDays",
                          c.trashRetentionDays),
-            "moderation", express::obj("mode", c.moderation, "folders", folders), "delivery",
+            "ai", aiJson, "moderation", express::obj("mode", c.moderation, "folders", folders), "delivery",
             express::obj("signedDelivery", c.signedDelivery, "maxAge", c.deliveryMaxAge), "session",
             express::obj("idleMinutes", c.sessionIdleMinutes, "maxHours", c.sessionMaxHours)));
     });

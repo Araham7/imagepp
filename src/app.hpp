@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "cache/transform_cache.hpp"
+#include "images/analysis.hpp"
 #include "images/eager.hpp"
 #include "images/image_service.hpp"
 #include "images/moderation.hpp"
@@ -37,6 +38,7 @@ struct Services {
     std::shared_ptr<security::Sessions> sessions;       // dashboard logins (Stage 9)
     std::shared_ptr<events::EventBus> events;           // live events for the dashboard (Stage 9)
     std::shared_ptr<stats::Usage> usage;                // daily usage counters (Stage 9)
+    std::shared_ptr<images::Analyzer> analyzer;         // AI tags / text / moderation score (Stage 10d)
 };
 
 void buildApp(express::App &app, const Services &services);  // config::load() must have run

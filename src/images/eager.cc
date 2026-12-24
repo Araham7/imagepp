@@ -61,9 +61,9 @@ std::vector<std::pair<std::string, std::string>> EagerRenderer::keysFor(const me
     if (t.format == "auto") {
         if (vipspp::supports(vipspp::Format::Avif)) formats.push_back("avif");
         formats.push_back("webp");
-        formats.push_back(image::defaultFormatOf(img.format));
+        formats.push_back(image::defaultFormatOf(image::formatBasis(img.format, t)));
     } else {
-        formats.push_back(t.format.empty() ? image::defaultFormatOf(img.format) : t.format);
+        formats.push_back(t.format.empty() ? image::defaultFormatOf(image::formatBasis(img.format, t)) : t.format);
     }
     std::vector<std::pair<std::string, std::string>> out;
     for (const auto &f : formats) {

@@ -218,12 +218,12 @@ const EffectSpec EFFECTS[] = {
     {"saturation", -100, 100, REQUIRED, true}, {"hue", 0, 360, REQUIRED, false}, {"gamma", -50, 150, REQUIRED, true},
     {"tint", 0, 100, REQUIRED, false},      {"vignette", 1, 100, 50, false},      {"pixelate", 2, 200, 20, false},
     {"median", 3, 15, 3, false},            {"trim", 0, 255, 10, false},          {"pixelate_faces", 2, 200, 20, false},
-    {"blur_faces", 1, 2000, 500, false},
+    {"blur_faces", 1, 2000, 500, false},    {"improve", 1, 100, 70, false},       {"background_removal", 0, 0, NONE, false},
 };
 
 const char *EFFECT_LIST =
     "blur, grayscale, sepia, negate, auto_contrast, sharpen, brightness, contrast, saturation, hue, gamma, tint, vignette, "
-    "pixelate, median, trim, pixelate_faces or blur_faces";
+    "pixelate, median, trim, pixelate_faces, blur_faces, improve or background_removal";
 
 Effect parseEffect(std::string_view value) {
     std::string_view nm = value, num;
@@ -572,6 +572,12 @@ std::string Transform::canonical() const {
     if (page) add("pg_" + std::to_string(page));
     for (const auto &l : layers) out += "/" + l.canonical();
     return out;
+}
+
+bool Transform::removesBackground() const {
+    for (const auto &e : effects)
+        if (e.name == "background_removal") return true;
+    return false;
 }
 
 bool Transform::hasFaceEffects() const {

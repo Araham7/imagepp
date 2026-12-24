@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "ai/ai.hpp"
 #include "image/faces.hpp"
 #include "image/media.hpp"
 
@@ -188,6 +189,16 @@ void applyEffects(vipspp::Image &img, const std::vector<Effect> &effects, Render
         else if (n == "pixelate") img.pixelate(std::clamp(e.value, 2, 512));
         else if (n == "median") img.median(e.value);
         else if (n == "trim") settle(img), img.trim(e.value);
+        else if (e.isAi()) {
+            if (img.pages() > 1)
+                throw RenderLimitError("e_" + n + " doesn't work on animations (add pg_1 for a still frame)");
+            std::string now = settle(img);
+            try {
+                img = vipspp::Image::load(n == "improve" ? ai::improve(now, e.value) : ai::removeBackground(now));
+            } catch (const ai::Unavailable &u) {
+                throw FeatureUnavailable(std::string("e_") + n + ": " + u.what());
+            }
+        }
         else if (e.isFace()) {
             auto &detector = FaceDetector::instance();
             if (!detector.available()) throw FaceDetectionUnavailable();
@@ -435,6 +446,11 @@ std::string pickAutoFormat(const std::string &accept, const std::string &origina
     if (accept.find("image/webp") != std::string::npos) return "webp";
     if (original == "gif" || original == "pdf") return "png";
     return original == "png" || original == "webp" || original == "jpeg" ? original : "jpeg";
+}
+
+std::string formatBasis(const std::string &original, const Transform &t) {
+    if (t.removesBackground() && original != "png" && original != "webp" && original != "gif") return "png";
+    return original;
 }
 
 std::string defaultFormatOf(const std::string &original) {

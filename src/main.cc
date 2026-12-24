@@ -4,6 +4,7 @@
 #include <express/body.hpp>
 #include <vipspp/vipspp.hpp>
 
+#include "ai/ai.hpp"
 #include "image/faces.hpp"
 
 #include <cstdio>
@@ -123,12 +124,55 @@ int main() {
             services.moderation->startSweeper(3600, [weak2, base](const imagepp::metadata::ImageRecord &r) {
                 if (auto w = weak2.lock()) w->emit("image.deleted", r, base);
             });
-            std::string scope = c.moderation != "manual" ? "off (presets may still ask for it)"
-                                : c.moderationFolders.empty() ? "manual: every new upload waits for approval"
-                                                               : "manual, in " + std::to_string(c.moderationFolders.size()) + " folder(s)";
+            std::string scope = c.moderation == "off" ? "off (presets may still ask for it)"
+                                : c.moderationFolders.empty()
+                                    ? (c.moderation == "auto" ? "auto: the AI score decides for every new upload"
+                                                              : "manual: every new upload waits for approval")
+                                    : c.moderation + ", in " + std::to_string(c.moderationFolders.size()) + " folder(s)";
             std::printf("🛡️  Moderation: %s\n", scope.c_str());
-            if (c.moderation != "manual" && !c.moderationFolders.empty())
-                std::printf("⚠️  MODERATION_FOLDERS is set but MODERATION is not manual: the folders are ignored\n");
+            if (c.moderation == "off" && !c.moderationFolders.empty())
+                std::printf("⚠️  MODERATION_FOLDERS is set but MODERATION is off: the folders are ignored\n");
+        }
+
+        // Stage 10d: AI on the CPU (tags, text, moderation score, background removal, enhance, object removal)
+        {
+            imagepp::ai::configure({.modelsDir = c.aiModelsDir, .ocrLanguages = c.ocrLanguages, .threads = c.aiThreads});
+            auto a = imagepp::ai::availability();
+            // switched on but impossible: refuse to start rather than skip it quietly
+            auto need = [&](bool on, bool have, const char *what, const char *setting) {
+                if (!on || have) return;
+                std::string why;
+                for (const auto &m : a.missing) why += "\n   " + m;
+                throw std::runtime_error(std::string(setting) + " needs " + what + ", which this server doesn't have:" + why);
+            };
+            need(c.moderation == "auto", a.moderation, "the moderation model", "MODERATION=auto");
+            need(c.aiTagging, a.tagging, "the tagging model", "AI_TAGGING=true");
+            need(c.aiOcr, a.ocr, "Tesseract with its language data", "AI_OCR=true");
+            services.analyzer = std::make_shared<imagepp::images::Analyzer>(
+                services.metadata, services.storage,
+                imagepp::images::AnalysisOptions{.tagging = c.aiTagging,
+                                                 .tagMinScore = c.aiTagMinScore,
+                                                 .tagLimit = c.aiTagLimit,
+                                                 .ocr = c.aiOcr,
+                                                 .reviewScore = c.aiModerationReview,
+                                                 .rejectScore = c.aiModerationReject,
+                                                 .workers = c.aiWorkers});
+            std::string base = c.publicUrl.empty() ? "http://localhost:" + std::to_string(c.port) : c.publicUrl;
+            std::weak_ptr<imagepp::webhooks::Webhooks> weak = services.webhooks;
+            services.analyzer->start([weak, base](const imagepp::metadata::ImageRecord &r, const imagepp::images::AnalysisResult &) {
+                if (auto w = weak.lock()) w->emit("image.analyzed", r, base);
+            });
+            if (!a.built) {
+                std::printf("🤖 AI: not built in (needs OpenCV dnn/photo + Tesseract)\n");
+            } else {
+                auto yn = [](bool b) { return b ? "yes" : "no"; };
+                std::printf("🤖 AI (%s): tags %s%s, text %s%s, moderation %s%s, background removal %s, enhance + object removal yes\n",
+                            a.modelsDir.c_str(), yn(a.tagging), c.aiTagging ? " (on upload)" : "", yn(a.ocr),
+                            c.aiOcr ? " (on upload)" : "", yn(a.moderation), c.moderation == "auto" ? " (MODERATION=auto)" : "",
+                            yn(a.backgroundRemoval));
+                if (!a.tagging || !a.moderation || !a.backgroundRemoval)
+                    std::printf("   models missing: run tools/fetch-models.sh %s\n", a.modelsDir.c_str());
+            }
         }
 
         // Stage 9: dashboard logins, live events, usage counters

@@ -52,6 +52,12 @@ curl -fs -o /tmp/p.png "$B/img/pg_2,w_100,f_png/$P"
 test "$(magic /tmp/p.png 4 3)" = PNG && ok "PDF page 2 rendered"
 G=$(curl -fs -H "$H" -F file=@anim.gif "$B/api/v1/upload" | J "d['id'] if d['animated'] else ''")
 curl -fs -o /tmp/a.gif "$B/img/w_24,f_gif/$G" && test "$(magic /tmp/a.gif 3 3)" = GIF && ok "animated GIF"
+# Stage 10d: the models and Tesseract are in the image
+curl -fs -H "$H" "$B/api/v1/ai" | J "all(d['features'][k]['available'] for k in ['tagging','ocr','moderation','backgroundRemoval','enhance','objectRemoval'])" | grep -q True \
+    && ok "AI: every model in /opt/imagepp/models, Tesseract with English"
+C=$(curl -fs -H "$H" -F file=@cat.jpg "$B/api/v1/upload" | J "d['id']")
+curl -fs -H "$H" -X POST "$B/api/v1/images/$C/analyze" | J "'cat' in [t['tag'] for t in d['analysis']['tags']]" | grep -q True && ok "AI tags (cat)"
+curl -fs -o /tmp/bg.png "$B/img/w_120,e_background_removal/$C" && test "$(magic /tmp/bg.png 4 3)" = PNG && ok "AI background removal"
 
 for _ in $(seq 1 45); do
     s=$(docker inspect -f '{{.State.Health.Status}}' "$NAME"); [[ "$s" == healthy ]] && break; sleep 1

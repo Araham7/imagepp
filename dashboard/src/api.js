@@ -97,3 +97,27 @@ export function upload(path, formData, onProgress, method = 'POST') {
     xhr.send(formData);
   });
 }
+
+// POST JSON, get a picture back (the editor's AI steps): {blob, headers}
+export async function postForBlob(path, body, signal) {
+  const headers = { Accept: 'image/*, application/json', 'Content-Type': 'application/json' };
+  if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+  let res;
+  try {
+    res = await fetch('/api/v1' + path, { method: 'POST', headers, body: JSON.stringify(body), credentials: 'same-origin', signal });
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    throw new ApiError(0, 'The server can not be reached. Check your connection.');
+  }
+  if (!res.ok) {
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    if (res.status === 401) onLoggedOut((data && data.error) || 'Logged out');
+    throw new ApiError(res.status, (data && data.error) || res.statusText || 'Request failed', data);
+  }
+  return { blob: await res.blob(), headers: res.headers };
+}

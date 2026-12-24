@@ -2,8 +2,11 @@
 /* Manual moderation (Stage 10c): new uploads wait for a person to approve them.
 
    Which uploads:  MODERATION=manual                 -> every new upload
+                   MODERATION=auto                   -> every new upload gets an AI score (Stage 10d,
+                                                        images/analysis.hpp): approved / pending / rejected
                    MODERATION=manual + MODERATION_FOLDERS=ugc,users  -> only uploads into those folders (and below)
                    preset {"moderation": "manual"}  -> uploads with that preset (even when MODERATION=off)
+                   preset {"moderation": "auto"}    -> the AI decides for that preset's uploads
                    preset {"moderation": "none"}    -> never (trusted presets)
    Images that existed before 0.13.0 count as approved.
 
@@ -28,13 +31,15 @@
 namespace imagepp::images {
 
 struct ModerationOptions {
-    std::string mode = "off";          // off | manual
+    std::string mode = "off";          // off | manual | auto
     std::vector<std::string> folders;  // empty = every folder (with manual)
     int rejectedTrashDays = 0;         // 0 = rejected images stay hidden (not trashed)
 };
 
 // should a new upload into `folder` (with the preset's "moderation" setting, "" if none) wait for approval?
 bool needsModeration(const ModerationOptions &o, const std::string &folder, const std::string &presetSetting);
+// how: "" (not moderated), "manual" (a person) or "auto" (the AI score decides)
+std::string moderationMode(const ModerationOptions &o, const std::string &folder, const std::string &presetSetting);
 // may this caller see pending / rejected images? (a signed URL of an app with moderate or admin)
 bool mayViewUnapproved(bool isSigned, unsigned perms);
 bool validStatus(const std::string &s);  // approved | pending | rejected
@@ -50,6 +55,9 @@ class Moderation {
     const ModerationOptions &options() const { return opt_; }
     bool needs(const std::string &folder, const std::string &presetSetting) const {
         return needsModeration(opt_, folder, presetSetting);
+    }
+    std::string mode(const std::string &folder, const std::string &presetSetting) const {
+        return moderationMode(opt_, folder, presetSetting);
     }
 
     // approve / reject one image. 404 unknown or trashed. Returns the updated record and whether the

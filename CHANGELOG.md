@@ -6,6 +6,48 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-24 — AI on the CPU (Stage 10d)
+
+No outside service, no paid API, no GPU. Models (~43 MB) come from `tools/fetch-models.sh` (SHA-256
+checked) into `AI_MODELS_DIR`; the Docker image has them in `/opt/imagepp/models`.
+
+### Added
+- **Auto-tagging** (`AI_TAGGING=true`): MobileNetV2 (ImageNet) tags each new upload in the
+  background, the class name plus broader groups from WordNet (`egyptian-cat`, `cat`, `mammal`,
+  `animal`); `AI_TAG_MIN_SCORE` (0.3), `AI_TAG_LIMIT` (5), never over the 30-tag limit.
+- **OCR** (`AI_OCR=true`, `OCR_LANGUAGES=eng`): Tesseract reads the text in each new picture; only
+  words it is sure about are kept, lines kept. Search: `GET /api/v1/images?ocr=sale` (and `"ocr"` in
+  bulk `query`).
+- **Automatic moderation** (`MODERATION=auto`, presets `"moderation": "auto"`): the open_nsfw score is
+  worked out during the upload (and again on a replace): below `AI_MODERATION_REVIEW` (0.4) approved
+  by `ai`, from `AI_MODERATION_REJECT` (0.85) rejected by `ai` with the score as reason, between them
+  pending for a person. Without a score (model missing, error) the image stays pending.
+- **`e_background_removal`** (U²-Net-p + an edge-following guided filter) and **`e_improve[:1..100]`**
+  (white balance, levels, CLAHE, a little colour) as URL effects; a background-removed JPEG without
+  `f_` is delivered as PNG.
+- **Object removal**: `POST /api/v1/images/:id/remove-object` with boxes or a mask image, preview or
+  `save=true` (+ `ifVersion`) as a new version. Multi-scale PatchMatch fills from the picture around
+  the hole; at most 40% at once.
+- `POST /api/v1/images/:id/analyze` (tags / ocr / moderation now, `apply`), `POST /images/:id/ai-edit`
+  (the editor's steps in order, nothing kept), `GET /api/v1/ai` (what is available, what is missing),
+  `"ai"` in `/api/v1/system`, `"analysis"` in the image JSON, webhook / live event `image.analyzed`.
+- Dashboard: an **AI** card on the image page (tags with scores, the text with Copy, the safety
+  score, Analyse now); the editor gets **Auto enhance**, **Remove background** and **Remove object**
+  (paint with a finger or the mouse), applied in order and saved at full size (PNG when the
+  background is gone); Library filter "Text in the picture"; Moderation shows AI scores and the auto
+  mode; Playground and Settings list the AI parts.
+- Tests: `tests/ai.test.cc` (ctest; the model parts with `IMAGEPP_MODELS`), `tests/ai_api.sh`
+  (63 checks against the real models, plus a server without them), `tests/dashboard_ai_e2e.py`
+  (20 checks, phone + laptop); CI downloads and caches the models. CC0 test pictures from
+  scikit-image (`tests/fixtures/make_ai_fixtures.py`).
+
+### Changed
+- `MODERATION` accepts `auto`; `MODERATION_FOLDERS` applies to it too. A switched-on AI part whose
+  model is missing stops the server from starting (instead of skipping it).
+- A replace clears the previous version's analysis.
+- Build: OpenCV `dnn` + `photo` and Tesseract are used when found (`-DIMAGEPP_WITH_AI=OFF` to leave
+  them out); pictures go in and out through libvips (no OpenCV codecs).
+
 ## [0.17.0] - 2026-12-22 — edit an image that is already uploaded
 
 ### Added

@@ -96,6 +96,29 @@ export default function SettingsPage() {
               <dd>{yes(s.features.stripMetadata)}</dd>
               <dt>Audit log</dt>
               <dd>{yes(s.features.auditLog)}</dd>
+              {s.ai && (
+                <>
+                  <dt>AI tags</dt>
+                  <dd>
+                    {yes(s.ai.tagging)}
+                    {s.ai.taggingOnUpload ? ' · on upload' : ''}
+                  </dd>
+                  <dt>AI text (OCR)</dt>
+                  <dd>
+                    {yes(s.ai.ocr)}
+                    {s.ai.ocrOnUpload ? ' · on upload' : ''}
+                  </dd>
+                  <dt>AI moderation</dt>
+                  <dd>
+                    {yes(s.ai.moderation)}
+                    {s.moderation.mode === 'auto' ? ' · MODERATION=auto' : ''}
+                  </dd>
+                  <dt>Background removal</dt>
+                  <dd>{yes(s.ai.backgroundRemoval)}</dd>
+                  <dt>Enhance + object removal</dt>
+                  <dd>{yes(s.ai.enhance && s.ai.objectRemoval)}</dd>
+                </>
+              )}
             </dl>
           </Card>
         ) : (

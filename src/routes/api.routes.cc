@@ -24,6 +24,7 @@
    Every route is rate limited per IP and needs a key with the right permission (security/auth.hpp):
    root API_KEY or an app "appId:secret". POST /upload also accepts a signed upload instead.          */
 #include <algorithm>
+#include <cstdio>
 #include <cctype>
 #include <map>
 #include <chrono>
@@ -39,6 +40,7 @@
 #include "net/remote_fetch.hpp"
 #include "middlewares/auth.middleware.hpp"
 #include "images/layers.hpp"
+#include "images/analysis.hpp"
 #include "routes/routes.hpp"
 
 namespace imagepp::routes {
@@ -139,6 +141,8 @@ metadata::SearchQuery searchQuery(const express::Req &req) {
         throw express::HttpError(400, "moderation: approved, pending or rejected");
     q.text = req.query("q");
     if (q.text.size() > 200) throw express::HttpError(400, "q: at most 200 characters");
+    q.ocr = req.query("ocr");  // Stage 10d: the text in the picture contains
+    if (q.ocr.size() > 200) throw express::HttpError(400, "ocr: at most 200 characters");
     q.contentHash = req.query("hash");
     for (const auto &[k, v] : req.queries()) {
         if (k.rfind("context.", 0) == 0) {
@@ -216,6 +220,13 @@ express::Json imageJsonAt(const metadata::ImageRecord &r, const std::string &bas
         if (!r.moderationReason.empty()) m["reason"] = r.moderationReason;
         j["moderation"] = m;
     }
+    if (!r.analysis.empty()) {  // Stage 10d: what the AI found for this version
+        try {
+            auto a = express::parseJson(r.analysis);
+            if (a.isObject()) j["analysis"] = a;
+        } catch (const std::exception &) {
+        }
+    }
     return j;
 }
 
@@ -257,6 +268,35 @@ void audit(const Services &s, const express::Req &req, const std::string &action
     }
 }
 
+namespace {
+// MODERATION=auto (Stage 10d): the AI score for these bytes. Without the model, or when it fails, the
+// decision is "pending": a person looks (never approved unchecked).
+images::AnalysisResult autoModerate(const images::Analyzer *analyzer, const std::string &bytes, int version) {
+    images::AnalysisResult r;
+    r.version = version;
+    r.at = nowSeconds();
+    r.decision = "pending";
+    if (!analyzer) {
+        r.errors.push_back("moderation: AI analysis is not set up on this server");
+        return r;
+    }
+    try {
+        auto got = analyzer->analyze(bytes, images::AnalysisTasks{.moderation = true});
+        got.version = version;
+        return got;
+    } catch (const std::exception &e) {
+        r.errors.push_back(std::string("moderation: ") + e.what());
+        return r;
+    }
+}
+
+std::string rejectReason(const images::AnalysisResult &r) {
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "AI moderation: score %.2f", r.score);
+    return buf;
+}
+}  // namespace
+
 // a new version of an existing image (PUT /images/:id and signed "replace" uploads)
 // expectVersion > 0: only if that is still the current version (409 otherwise: someone else saved first)
 express::Task<metadata::ImageRecord> replaceImage(const Services &S, express::Req req, const std::string &id,
@@ -264,7 +304,8 @@ express::Task<metadata::ImageRecord> replaceImage(const Services &S, express::Re
     auto svc = S.images;
     auto mod = S.moderation;
     auto meta = S.metadata;
-    auto rec = co_await express::offload([svc, meta, id, v, mod, expectVersion] {
+    auto analyzer = S.analyzer;
+    auto rec = co_await express::offload([svc, meta, id, v, mod, analyzer, expectVersion] {
         if (expectVersion > 0) {
             auto now = meta->find(id);
             if (!now) throw express::HttpError(404, "Image not found");
@@ -275,18 +316,31 @@ express::Task<metadata::ImageRecord> replaceImage(const Services &S, express::Re
         probe(*v);
         clean(*v);
         auto r = svc->replace(id, *v);
-        // new bytes in a moderated folder: someone has to look again
-        if (mod && mod->needs(r.folder, "") && r.moderation != "pending") {
+        // new bytes in a moderated folder: someone (or the AI, MODERATION=auto) has to look again
+        std::string how = mod ? mod->mode(r.folder, "") : "";
+        if (how == "auto") {
+            auto verdict = autoModerate(analyzer.get(), v->bytes, r.version);
+            mod->markPending(id);  // also drops cached copies of the old version
+            if (verdict.decision != "pending")
+                meta->setModeration(id, verdict.decision, "ai", nowSeconds(), verdict.decision == "rejected" ? rejectReason(verdict) : "");
+            if (analyzer) analyzer->save(id, verdict, false);
+            if (auto now = meta->find(id)) r = *now;
+        } else if (!how.empty() && r.moderation != "pending") {
             mod->markPending(id);
             r.moderation = "pending";
             r.moderatedBy.clear();
             r.moderationReason.clear();
         }
+        if (analyzer) analyzer->enqueue(id, r.version, analyzer->onUpload());
         return r;
     });
     audit(S, req, "image.replace", id, "{\"version\":" + std::to_string(rec.version) + "}");
-    if (rec.moderation == "pending" && S.webhooks && S.moderation && S.moderation->needs(rec.folder, ""))
-        S.webhooks->emit("moderation.pending", rec, baseUrl(req));
+    if (S.webhooks && S.moderation && S.moderation->needs(rec.folder, "")) {
+        if (rec.moderation == "pending") S.webhooks->emit("moderation.pending", rec, baseUrl(req));
+        else if (rec.moderatedBy == "ai")
+            S.webhooks->emit(rec.moderation == "approved" ? "moderation.approved" : "moderation.rejected", rec, baseUrl(req),
+                             express::obj("by", "ai"));
+    }
     co_return rec;
 }
 
@@ -492,15 +546,18 @@ express::Router api(const Services &services) {
             std::vector<std::string> duplicates;
             bool reused = false;
         };
-        const bool pending = S.moderation && S.moderation->needs(rec.folder, preset ? preset->moderation : "");
-        auto out = co_await express::offload([store, meta, rec, bytes, info = *info, incoming, onDuplicate, lookup, maxDim, pending]() mutable {
+        const std::string modMode = S.moderation ? S.moderation->mode(rec.folder, preset ? preset->moderation : "") : "";
+        const bool pending = !modMode.empty();
+        auto analyzer = S.analyzer;
+        auto out = co_await express::offload([store, meta, rec, bytes, info = *info, incoming, onDuplicate, lookup, maxDim, pending,
+                                              modMode, analyzer]() mutable {
             images::NewVersion v{std::move(*bytes), info, rec.originalName};
             probe(v);
             if (!incoming.empty()) {
                 // the preset's transformation replaces the original (e.g. limit it to 1024 px)
                 try {
                     auto t = image::parseTransform(incoming, maxDim, lookup).resolved({}, maxDim);
-                    std::string fmt = t.format.empty() || t.format == "auto" ? image::defaultFormatOf(info.name) : t.format;
+                    std::string fmt = t.format.empty() || t.format == "auto" ? image::defaultFormatOf(image::formatBasis(info.name, t)) : t.format;
                     // layers of the preset (e.g. a watermark baked into the stored original): chosen by an admin
                     image::LayerImages layerImages;
                     try {
@@ -517,7 +574,7 @@ express::Router api(const Services &services) {
                     throw express::HttpError(400, std::string("Preset transformation: ") + e.what());
                 } catch (const image::RenderLimitError &e) {
                     throw express::HttpError(400, e.what());
-                } catch (const image::FaceDetectionUnavailable &e) {
+                } catch (const image::FeatureUnavailable &e) {
                     throw express::HttpError(501, e.what());
                 } catch (const vipspp::Error &e) {
                     throw express::HttpError(422, std::string("Cannot transform this image: ") + e.what());
@@ -548,6 +605,16 @@ express::Router api(const Services &services) {
                 rec.loop = m.loop;
             }
             if (pending) rec.moderation = "pending";
+            if (modMode == "auto") {  // the AI decides now, so the answer already says approved / rejected
+                auto verdict = autoModerate(analyzer.get(), v.bytes, 1);
+                rec.moderation = verdict.decision;
+                if (verdict.decision != "pending") {
+                    rec.moderatedBy = "ai";
+                    rec.moderatedAt = nowSeconds();
+                    if (verdict.decision == "rejected") rec.moderationReason = rejectReason(verdict);
+                }
+                rec.analysis = images::mergeAnalysis("", verdict, {});
+            }
             // a random key, not the id: ids can be renamed, keys never move
             rec.storageKey = images::ImageService::newOriginalKey(v.info.ext);
             if (meta->findAny(rec.id)) throw express::HttpError(409, "An image with id '" + rec.id + "' already exists");
@@ -587,6 +654,11 @@ express::Router api(const Services &services) {
         audit(S, req, "image.upload", out.rec.id, "{\"how\":\"" + how + "\"}");
         if (S.usage) S.usage->upload(actorOf(req), static_cast<std::int64_t>(out.rec.bytes));
         if (out.rec.moderation == "pending" && S.webhooks) S.webhooks->emit("moderation.pending", out.rec, baseUrl(req));
+        else if (out.rec.moderatedBy == "ai" && S.webhooks)
+            S.webhooks->emit(out.rec.moderation == "approved" ? "moderation.approved" : "moderation.rejected", out.rec, baseUrl(req),
+                             express::obj("by", "ai"));
+        // Stage 10d: tags / text in the background ("image.analyzed" when done)
+        if (S.analyzer) S.analyzer->enqueue(out.rec.id, out.rec.version, S.analyzer->onUpload());
         res.status(201).json(j);
     });
 
@@ -763,6 +835,7 @@ express::Router api(const Services &services) {
     securityRoutes(r, services);
     webhookRoutes(r, services);
     moderationRoutes(r, services);
+    aiRoutes(r, services);
     dashboardRoutes(r, services);
     return r;
 }

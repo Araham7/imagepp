@@ -36,7 +36,7 @@ const std::vector<std::string> &eventTypes() {
     static const std::vector<std::string> types = {
         "image.uploaded",       "image.updated",       "image.deleted",        "image.restored",
         "image.purged",         "image.version_created", "moderation.pending", "moderation.approved",
-        "moderation.rejected",
+        "moderation.rejected",  "image.analyzed",
     };
     return types;
 }

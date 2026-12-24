@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Crop, Download, Globe, History, Lock, Pencil, RefreshCw, Save, ShieldCheck, ShieldX, Trash2, Upload, Wand2 } from 'lucide-react';
+import { ArrowLeft, Bot, Crop, Download, Globe, History, Lock, Pencil, RefreshCw, Save, ShieldCheck, ShieldX, Trash2, Upload, Wand2 } from 'lucide-react';
 import { del, get, patch, post, upload } from '../api.js';
 import { useLiveRefresh, useSession } from '../session.jsx';
 import { Badge, Button, Card, CopyButton, ErrorBox, Field, Modal, PageHead, Spinner, TagInput, useConfirm, useLoad, useToast } from '../ui.jsx';
@@ -114,6 +114,110 @@ function RenameDialog({ image, onClose, onDone }) {
         <input value={id} onChange={(e) => setId(e.target.value)} className="mono" autoCapitalize="off" />
       </Field>
     </Modal>
+  );
+}
+
+// Stage 10d: what the AI found (tags with scores, the text in the picture, the moderation score)
+export function AiCard({ image, ai, onChanged }) {
+  const toast = useToast();
+  const { can } = useSession();
+  const [busy, setBusy] = useState(false);
+  const a = image.analysis || null;
+  const can2 = ai && (ai.tagging || ai.ocr || ai.moderation);
+  if (!can2 && !a) return null;
+  const run = async () => {
+    setBusy(true);
+    try {
+      const r = await post(`/images/${encodeURIComponent(image.id)}/analyze`, {});
+      toast.ok('Analysed');
+      onChanged(r.image);
+    } catch (e) {
+      toast.error(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const added = new Set((a && a.addedTags) || []);
+  const mod = a && a.moderation;
+  return (
+    <Card
+      title="AI"
+      actions={
+        can('write') &&
+        can2 && (
+          <Button small icon={Bot} busy={busy} onClick={run}>
+            {a ? 'Analyse again' : 'Analyse now'}
+          </Button>
+        )
+      }
+    >
+      {!a && <p className="muted">Not analysed yet.</p>}
+      {a && (
+        <dl className="kv" data-testid="ai-card">
+          {a.tags && (
+            <>
+              <dt>Found</dt>
+              <dd>
+                {a.tags.length ? (
+                  <span className="chips">
+                    {a.tags.map((t) => (
+                      <span key={t.tag} className={'chip' + (added.has(t.tag) ? ' on' : '')} title={added.has(t.tag) ? 'Added as a tag' : 'Not added'}>
+                        {t.tag} <span className="muted small">{Math.round(t.score * 100)}%</span>
+                      </span>
+                    ))}
+                  </span>
+                ) : (
+                  <span className="muted">nothing sure enough</span>
+                )}
+              </dd>
+            </>
+          )}
+          {a.text && (
+            <>
+              <dt>Text</dt>
+              <dd>
+                {a.text.words ? (
+                  <div className="stack">
+                    <pre className="ocr">{a.text.text}</pre>
+                    <span className="row">
+                      <span className="muted small">
+                        {a.text.words} words · {Math.round(a.text.confidence)}% sure
+                      </span>
+                      <CopyButton text={a.text.text} />
+                    </span>
+                  </div>
+                ) : (
+                  <span className="muted">no text found</span>
+                )}
+              </dd>
+            </>
+          )}
+          {mod && (
+            <>
+              <dt>Safety</dt>
+              <dd>
+                <span className="meter" aria-label={`Not-safe score ${Math.round(mod.score * 100)} of 100`}>
+                  <span style={{ width: `${Math.max(2, Math.round(mod.score * 100))}%` }} className={mod.decision === 'approved' ? 'ok' : mod.decision === 'pending' ? 'warn' : 'bad'} />
+                </span>{' '}
+                <span className="small">
+                  score {mod.score.toFixed(mod.score < 0.01 ? 4 : 2)} → <strong>{mod.decision}</strong>
+                </span>
+              </dd>
+            </>
+          )}
+          {a.errors && a.errors.length > 0 && (
+            <>
+              <dt>Problems</dt>
+              <dd className="small">{a.errors.join('; ')}</dd>
+            </>
+          )}
+          <dt>When</dt>
+          <dd className="muted small">
+            {dateTime(a.at)} · version {a.version}
+          </dd>
+        </dl>
+      )}
+    </Card>
   );
 }
 
@@ -358,6 +462,9 @@ export default function ImageDetail() {
                 <span>
                   <ModerationBadge status={status} /> {status === 'pending' ? 'Waiting for approval: hidden from the public.' : 'Rejected: hidden from the public.'}
                   {image.moderation.reason && <span className="muted"> Reason: {image.moderation.reason}</span>}
+                  {image.analysis && image.analysis.moderation && status === 'pending' && (
+                    <span className="muted"> AI score {image.analysis.moderation.score.toFixed(2)}: a person decides.</span>
+                  )}
                 </span>
                 {can('moderate') && (
                   <span className="row">
@@ -432,6 +539,7 @@ export default function ImageDetail() {
               ))}
             </div>
           </Card>
+          <AiCard image={image} ai={system && system.ai} onChanged={(r) => (r && r.id ? img.setData(r) : img.reload(true))} />
           <Versions image={image} onChanged={(r) => (r && r.id ? img.setData(r) : img.reload(true))} />
           {dups.data && dups.data.duplicates && dups.data.duplicates.length > 0 && (
             <Card title={`Same picture (${dups.data.duplicates.length})`}>
@@ -448,6 +556,7 @@ export default function ImageDetail() {
         <ImageEditorDialog
           image={image}
           source={original}
+          ai={(system && system.ai) || {}}
           onClose={() => setDialog(null)}
           onSaved={(r) => {
             setDialog(null);

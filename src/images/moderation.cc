@@ -19,14 +19,18 @@ bool inFolder(const std::string &folder, const std::string &scope) {
 }
 }  // namespace
 
-bool needsModeration(const ModerationOptions &o, const std::string &folder, const std::string &presetSetting) {
-    if (presetSetting == "none") return false;
-    if (presetSetting == "manual") return true;
-    if (o.mode != "manual") return false;
-    if (o.folders.empty()) return true;
+std::string moderationMode(const ModerationOptions &o, const std::string &folder, const std::string &presetSetting) {
+    if (presetSetting == "none") return "";
+    if (presetSetting == "manual" || presetSetting == "auto") return presetSetting;
+    if (o.mode != "manual" && o.mode != "auto") return "";
+    if (o.folders.empty()) return o.mode;
     for (const auto &f : o.folders)
-        if (inFolder(folder, f)) return true;
-    return false;
+        if (inFolder(folder, f)) return o.mode;
+    return "";
+}
+
+bool needsModeration(const ModerationOptions &o, const std::string &folder, const std::string &presetSetting) {
+    return !moderationMode(o, folder, presetSetting).empty();
 }
 
 bool mayViewUnapproved(bool isSigned, unsigned perms) {

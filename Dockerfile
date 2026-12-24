@@ -28,7 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libdrogon-dev libtrantor-dev libjsoncpp-dev uuid-dev zlib1g-dev libbrotli-dev libc-ares-dev \
       libssl-dev libsodium-dev libcrypt-dev libhiredis-dev libsqlite3-dev libpq-dev libmariadb-dev \
       libyaml-cpp-dev libvips-dev libcurl4-openssl-dev libqpdf-dev \
-      libopencv-objdetect-dev libopencv-imgproc-dev \
+      libopencv-objdetect-dev libopencv-imgproc-dev libopencv-dnn-dev libopencv-photo-dev libtesseract-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # fetch one commit of a GitHub repo (no history)
@@ -51,6 +51,12 @@ RUN cmake -S /src/imagepp -B /src/imagepp/build -DCMAKE_BUILD_TYPE=Release -DIMA
  && cmake --build /src/imagepp/build -j"$(nproc)" --target imagepp \
  && strip /src/imagepp/build/imagepp
 
+# ---- the AI models (Stage 10d): downloaded once, SHA-256 checked (tools/fetch-models.sh)
+FROM --platform=$BUILDPLATFORM ${UBUNTU} AS models
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+COPY tools/fetch-models.sh /fetch-models.sh
+RUN sh /fetch-models.sh /models
+
 # ------------------------------------------------------------------ runtime
 FROM ${UBUNTU}
 ARG DEBIAN_FRONTEND=noninteractive
@@ -67,6 +73,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libdrogon1t64 libtrantor1 libjsoncpp25 libvips42t64 libheif-plugin-aomenc \
       libqpdf29t64 libcurl4t64 libsqlite3-0 libuuid1 zlib1g \
       libopencv-objdetect406t64 libopencv-imgproc406t64 libopencv-core406t64 opencv-data \
+      libopencv-dnn406t64 libopencv-photo406t64 libtesseract5 tesseract-ocr-eng \
       fonts-dejavu-core fontconfig \
       sqlite3 rclone \
     && rm -rf /var/lib/apt/lists/* \
@@ -79,6 +86,8 @@ COPY deploy/backup.sh /usr/local/bin/imagepp-backup
 COPY LICENSE THIRD-PARTY-NOTICES.md /usr/share/doc/imagepp/
 # the dashboard (/admin): static files, served by imagepp itself
 COPY --from=dashboard /src/admin /opt/imagepp/admin
+# AI models (tags, background removal, moderation); the features stay off until switched on
+COPY --from=models /models /opt/imagepp/models
 RUN chmod 755 /usr/local/bin/imagepp-backup
 
 ENV NODE_ENV=production \
@@ -88,6 +97,7 @@ ENV NODE_ENV=production \
     TMP_DIR=/data/tmp \
     DB_PATH=/data/imagepp.db \
     ADMIN_DIR=/opt/imagepp/admin \
+    AI_MODELS_DIR=/opt/imagepp/models \
     FACE_CASCADE=/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml
 
 USER imagepp

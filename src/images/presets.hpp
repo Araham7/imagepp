@@ -40,7 +40,7 @@ struct Preset {
     std::vector<std::string> allowedFormats;
     std::uint64_t maxBytes = 0;
     bool allowUnsigned = false;
-    std::string moderation;  // "" = server default, "manual", "none" (Stage 10c)
+    std::string moderation;  // "" = server default, "manual", "auto" (10d), "none" (Stage 10c)
 
     // throws std::invalid_argument; transformations are checked with `check`
     static Preset fromJson(const std::string &name, const express::Json &j,

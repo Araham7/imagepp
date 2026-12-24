@@ -25,6 +25,8 @@ const EFFECTS = [
   ['brightness:20', 'Brighter'],
   ['contrast:30', 'More contrast'],
   ['trim', 'Trim edges'],
+  ['improve', 'AI: auto enhance'],
+  ['background_removal', 'AI: remove background'],
 ];
 
 function build(o) {

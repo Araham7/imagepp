@@ -74,6 +74,7 @@ class SqliteMetadataStore : public MetadataStore {
     std::int64_t removeAllDerived() override;
     void healthCheck() const override;
 
+    bool setAnalysis(const std::string &id, int version, const std::string &analysis, const std::string &ocrText) override;
     bool setModeration(const std::string &id, const std::string &status, const std::string &by, std::int64_t at,
                        const std::string &reason) override;
     std::vector<ImageRecord> moderatedBefore(const std::string &status, std::int64_t before, int limit) const override;

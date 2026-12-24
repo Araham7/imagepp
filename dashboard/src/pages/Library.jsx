@@ -8,7 +8,7 @@ import { ImageTile, THUMB } from '../components.jsx';
 import { number } from '../util.js';
 
 const LIMIT = 40;
-const FILTER_KEYS = ['q', 'folder', 'recursive', 'tag', 'format', 'access', 'moderation'];
+const FILTER_KEYS = ['q', 'folder', 'recursive', 'tag', 'format', 'access', 'moderation', 'ocr'];
 
 export function useSuggestions() {
   const folders = useLoad(() => get('/folders').catch(() => ({ folders: [] })), []);
@@ -243,6 +243,9 @@ export default function Library() {
                 <option key={t} value={t} />
               ))}
             </datalist>
+          </Field>
+          <Field label="Text in the picture" hint="Read by OCR">
+            <input value={filters.ocr || ''} onChange={(e) => set({ ocr: e.target.value })} placeholder="any" data-testid="filter-ocr" />
           </Field>
           <Field label="Format">
             <select value={filters.format || ''} onChange={(e) => set({ format: e.target.value })}>

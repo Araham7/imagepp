@@ -105,7 +105,7 @@ std::string renderHttp(const std::string &original, const image::Transform &t, v
         return image::render(original, t, format, maxDim, nullptr, layers);
     } catch (const image::RenderLimitError &e) {
         throw express::HttpError(400, e.what());
-    } catch (const image::FaceDetectionUnavailable &e) {
+    } catch (const image::FeatureUnavailable &e) {
         throw express::HttpError(501, e.what());
     } catch (const vipspp::Error &e) {
         std::string m = e.what();
@@ -356,8 +356,9 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
     if ((t.page || t.density) && !(rec->format == "pdf" || rec->animated()) && !(t.page == 1 && !t.density))
         throw express::HttpError(400, std::string("Bad transformation: ") + (t.density ? "dn_ is for PDFs only" : "pg_ is for animations and PDFs"));
     bool animatedOut = rec->animated() && !t.page;
-    std::string format = t.format.empty() ? defaultFormatOf(rec->format)
-                         : t.format == "auto" ? pickAutoFormat(req.header("accept"), rec->format, animatedOut)
+    std::string basis = image::formatBasis(rec->format, t);
+    std::string format = t.format.empty() ? defaultFormatOf(basis)
+                         : t.format == "auto" ? pickAutoFormat(req.header("accept"), basis, animatedOut)
                                               : t.format;
     auto outFormat = vipspp::formatFromString(format);
     if (!outFormat || !vipspp::supports(*outFormat))

@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "44d3b9d3-8514-527a-bd6a-b1a8607fc4d8",
     "name": "imagepp API",
-    "description": "Every imagepp route (v0.17.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\nKey requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).\n\nOne file: set baseUrl and apiKey in the collection's Variables tab.",
+    "description": "Every imagepp route (v0.18.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\nKey requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).\n\nOne file: set baseUrl and apiKey in the collection's Variables tab.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -2782,7 +2782,272 @@
       }
     },
     {
-      "name": "12 \u00b7 Clean up",
+      "name": "12 \u00b7 AI (CPU, no outside service)",
+      "description": "Stage 10d: AI on the CPU. Needs the models (tools/fetch-models.sh); auto-tags / OCR / auto moderation are switched on with AI_TAGGING, AI_OCR, MODERATION=auto.",
+      "item": [
+        {
+          "name": "What this server can do",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/ai",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "ai"
+              ]
+            },
+            "description": "Which AI features have their model (tools/fetch-models.sh), what is switched on, what is missing."
+          }
+        },
+        {
+          "name": "Analyse now (tags, text, safety score)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images/{{imageId}}/analyze",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images",
+                "{{imageId}}",
+                "analyze"
+              ]
+            },
+            "description": "Runs now and keeps the result with the image (adds the tags). \"apply\": false only reports (read permission is enough). Moderation is only reported here.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tasks\": [\n    \"tags\",\n    \"ocr\",\n    \"moderation\"\n  ],\n  \"apply\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status [200]', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Search by the text in pictures",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images?ocr=sale",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images"
+              ],
+              "query": [
+                {
+                  "key": "ocr",
+                  "value": "sale"
+                }
+              ]
+            },
+            "description": "Images whose OCR text contains the words (AI_OCR=true, or after Analyse)."
+          }
+        },
+        {
+          "name": "Remove an object (preview)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images/{{imageId}}/remove-object",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images",
+                "{{imageId}}",
+                "remove-object"
+              ]
+            },
+            "description": "Boxes are [left, top, width, height] as fractions 0..1. Returns the picture; nothing is kept.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"boxes\": [\n    [\n      0.4,\n      0.4,\n      0.2,\n      0.2\n    ]\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Remove an object with a mask, save as new version",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images/{{imageId}}/remove-object",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images",
+                "{{imageId}}",
+                "remove-object"
+              ]
+            },
+            "description": "Saved as the next version (409 if ifVersion is no longer current).",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "mask",
+                  "type": "file",
+                  "src": [],
+                  "description": "A PNG: white = remove (any size, it is scaled)"
+                },
+                {
+                  "key": "save",
+                  "value": "true",
+                  "type": "text"
+                },
+                {
+                  "key": "ifVersion",
+                  "value": "{{imageVersion}}",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json();",
+                  "if (d.version) pm.collectionVariables.set('imageVersion', String(d.version));",
+                  "pm.test('status [200]', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Editor steps (preview)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images/{{imageId}}/ai-edit",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images",
+                "{{imageId}}",
+                "ai-edit"
+              ]
+            },
+            "description": "The dashboard editor's AI steps in order; returns the picture (PNG after backgroundRemoval). Nothing is kept.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"steps\": [\n    {\n      \"improve\": 70\n    },\n    {\n      \"backgroundRemoval\": true\n    }\n  ],\n  \"maxSide\": 1200\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Auto-enhance (URL effect)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/w_800,e_improve/{{imageId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "w_800,e_improve",
+                "{{imageId}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Background removal (URL effect)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/w_600,e_background_removal,f_png/{{imageId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "w_600,e_background_removal,f_png",
+                "{{imageId}}"
+              ]
+            },
+            "description": "501 when the server has no background model.",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "13 \u00b7 Clean up",
       "description": "Removes what the requests above made.",
       "item": [
         {

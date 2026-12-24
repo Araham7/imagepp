@@ -7,7 +7,9 @@
 Self-hosted image service in C++20 — Cloudinary-style uploads and URL transforms, built on
 [Express++](https://github.com/Araham7/expresspp) (Drogon underneath).
 
-> Status: **Stages 5 + 6 — organize and avatars**: folders, tags, searchable metadata, upload presets,
+> Status: **0.18 — AI on the CPU** (auto-tags, OCR search, auto moderation, background removal,
+> auto-enhance, object removal; [details](#ai-on-the-cpu)), on top of the dashboard at `/admin`,
+> webhooks, moderation, watermarks, animations and PDFs, and **Stages 5 + 6 — organize and avatars**: folders, tags, searchable metadata, upload presets,
 > named and eager transformations, upload from URL, duplicate detection; face-aware crops, round
 > avatars with borders, initials avatars, retina / client-hint sizes and blurred placeholders.
 > On top of: signed URLs and app keys, GPS stripping, an audit log, a 30-day trash, version history
@@ -20,7 +22,7 @@ Self-hosted image service in C++20 — Cloudinary-style uploads and URL transfor
 
 ```bash
 # needs Express++ and vipspp installed (see CONTRIBUTING.md), plus libsqlite3-dev, libcurl and libqpdf-dev
-# (optional: OpenCV for g_face)
+# (optional: OpenCV for g_face; OpenCV dnn/photo + Tesseract for the AI features, tools/fetch-models.sh)
 cp .env.example .env
 echo "API_KEY=$(openssl rand -hex 32)" >> .env
 cmake -S . -B build && cmake --build build -j
@@ -221,11 +223,14 @@ when the URL has its own.
 | `e_trim[:0..255]` | `/img/e_trim/<id>` | cut away a plain border (threshold, default 10); the result is smaller |
 | `e_pixelate_faces[:2..200]` | `/img/w_800,e_pixelate_faces/<id>` | pixelate every face (default 20 px blocks) |
 | `e_blur_faces[:1..2000]` | `/img/w_800,e_blur_faces/<id>` | blur every face (default 500) |
+| `e_improve[:1..100]` | `/img/w_800,e_improve/<id>` | AI auto-enhance: white balance, levels, local contrast, a little colour (default 70) |
+| `e_background_removal` | `/img/w_600,e_background_removal/<id>` | AI: the subject on a transparent background (a JPEG original without `f_` comes back as PNG; `f_jpg` fills it with `b_`) |
 
 Face effects use the face detector (OpenCV, like `g_face`) on the resized picture. They **fail
 closed**: a server without face detection answers **501** instead of delivering the faces visible. A
 picture without a (detectable) face comes back unchanged — check important privacy cases yourself,
-detection isn't perfect (profiles, small or covered faces).
+detection isn't perfect (profiles, small or covered faces). The AI effects need their model
+([AI](#ai-on-the-cpu)): without it **501**; on animations **400** (add `pg_1`).
 
 Order of operations: crop / resize (`c_`, `g_`, faces) → `a_` → effects in URL order → layers →
 `r_` → `bo_` → `b_` (JPEG) → encode.
@@ -645,8 +650,72 @@ These need the `moderate` permission (or `admin`). Every image's JSON has
 `"moderation": {"status": "pending" | "approved" | "rejected", "by", "at", "reason"}`. Each decision is
 in the audit log and sends a `moderation.approved` / `moderation.rejected` webhook (an upload that waits
 sends `moderation.pending`). With `MODERATION_REJECTED_TRASH_DAYS=30` rejected images move to the
-trash 30 days after the decision; with `0` (default) they stay, hidden. Automatic moderation
-(`"auto"`) comes in a later version.
+trash 30 days after the decision; with `0` (default) they stay, hidden. `MODERATION=auto` (or a
+preset's `"moderation": "auto"`) lets the AI decide: see [AI](#ai-on-the-cpu).
+
+## AI on the CPU
+
+No outside service, no paid API, no GPU: small models run inside imagepp with OpenCV's `dnn` module,
+plus Tesseract for text. Download the models once (~43 MB, SHA-256 checked; the Docker image has them):
+
+```bash
+tools/fetch-models.sh ./models          # then AI_MODELS_DIR=./models (the default)
+GET /api/v1/ai                          # what this server can do, and what is missing
+```
+
+| Feature | How to use it | Model (licence) |
+|---------|---------------|-----------------|
+| **Auto-tagging** | `AI_TAGGING=true`: tags like `cat`, `animal`, `egyptian-cat` added after each upload | MobileNetV2, ImageNet (Apache-2.0) + WordNet groups |
+| **OCR** | `AI_OCR=true`: the text in each picture is kept; search it with `GET /api/v1/images?ocr=sale` | Tesseract (`OCR_LANGUAGES=eng+hin`) |
+| **Auto moderation** | `MODERATION=auto`: a "not safe" score decides at upload time | Yahoo open_nsfw (BSD-2) |
+| **Background removal** | `/img/e_background_removal/<id>` (PNG/WebP/AVIF keep the transparency) | U²-Net-p (Apache-2.0) |
+| **Auto-enhance** | `/img/e_improve/<id>`, `e_improve:40` (1–100, default 70) | none (white balance, levels, local contrast) |
+| **Object removal** | `POST /api/v1/images/:id/remove-object`, or paint it in the dashboard | none (PatchMatch inpainting) |
+
+```mermaid
+flowchart LR
+  up[upload] --> mod{MODERATION=auto?}
+  mod -->|score < REVIEW| ok[approved by ai]
+  mod -->|REVIEW .. REJECT| wait[pending: a person decides]
+  mod -->|score >= REJECT| no[rejected by ai]
+  up --> bg[(background: AI_WORKERS)]
+  bg --> tags[tags added]
+  bg --> text[text kept, ?ocr= search]
+  tags & text --> ev[image.analyzed webhook + live event]
+```
+
+**Moderation** (`MODERATION=auto`, optionally `MODERATION_FOLDERS=ugc`): the score is worked out during
+the upload, so the answer already says `approved` / `pending` / `rejected` (`"moderation": {"by": "ai"}`,
+rejected with `"reason": "AI moderation: score 0.93"`). `AI_MODERATION_REVIEW` (0.4) and
+`AI_MODERATION_REJECT` (0.85) set the bands; a replace is scored again. If the score can't be worked
+out the image waits for a person: it is **never approved unchecked**. Models make mistakes in both
+directions: keep the review band for anything that matters.
+
+**What was found** stays with the image's current version as `"analysis"` in its JSON:
+
+```json
+"analysis": {"version": 1, "at": 1798078908,
+  "tags": [{"tag": "cat", "score": 0.996}, {"tag": "egyptian-cat", "score": 0.931}], "addedTags": ["animal", "cat", "egyptian-cat"],
+  "text": {"text": "Grand Opening Sale\nEverything 50 percent off", "confidence": 95.6, "words": 7},
+  "moderation": {"score": 0.0001, "decision": "approved", "model": "open_nsfw"}}
+```
+
+```bash
+POST /api/v1/images/:id/analyze  {"tasks": ["tags", "ocr", "moderation"], "apply": true}   # now; -> {image, analysis}
+     # tasks: default all this server has; "apply": false only reports (needs just "read")
+POST /api/v1/images/:id/remove-object  {"boxes": [[0.4, 0.37, 0.2, 0.27]]}                # -> the picture (preview)
+POST /api/v1/images/:id/remove-object  -F mask=@mask.png -F save=true -F ifVersion=3       # white = remove -> version 4
+POST /api/v1/images/:id/ai-edit  {"steps": [{"improve": 70}, {"backgroundRemoval": true},
+                                            {"removeObject": {"mask": "data:image/png;base64,..."}}], "maxSide": 1600}
+```
+
+`remove-object` boxes are `[left, top, width, height]` as fractions of the picture; at most 40% of it
+can go at once. `ai-edit` runs the dashboard editor's steps in order and returns the result (nothing
+is kept); the editor saves with `PUT ?ifVersion`. These work on still JPEG / PNG / WebP images.
+Webhook / live event `image.analyzed` follows each background analysis.
+
+Speed on one CPU core (2026 laptop): tags ~50 ms, moderation ~90 ms, OCR 0.2–1 s, background removal
+~0.8 s, object removal 0.1–1.5 s. Results of `e_` effects are cached like any transformation.
 
 ## Dashboard (Stage 9)
 
@@ -745,6 +814,10 @@ A Postman collection with every route is in [`docs/postman/`](docs/postman/).
 | `PATCH /api/v1/images/:id` 🔑 | folder, tags, context, access                 | 200 · 400 · 401 · 403 · 404       |
 | `POST /api/v1/images/bulk` 🔑 | same for up to 100 `ids`, or up to 1000 images by `query` (+ `delete`, `dryRun`) | 200 · 400 · 401 · 403 |
 | `GET /api/v1/images/:id/duplicates` 🔑 | images with the same bytes            | 200 · 401 · 404                   |
+| `GET /api/v1/ai` 🔑           | AI features this server has, what is missing   | 200 · 401                         |
+| `POST /api/v1/images/:id/analyze` 🔑 | tags / text / safety score now (`apply`) | 200 · 400 · 401 · 403 · 404 · 409 · 501 |
+| `POST /api/v1/images/:id/remove-object` 🔑 | paint out boxes / a mask; preview or `save=true` | 200 · 400 · 401 · 403 · 404 · 409 · 501 |
+| `POST /api/v1/images/:id/ai-edit` 🔑 | the editor's AI steps in order (preview)  | 200 · 400 · 401 · 403 · 404 · 501 |
 | `GET /api/v1/search` 🔑       | same as `GET /api/v1/images` (filters above)   | 200 · 400 · 401                   |
 | `GET /api/v1/folders` · `POST /api/v1/folders/move` 🔑 | list / move folders   | 200 · 400 · 401 · 403             |
 | `GET /api/v1/tags` 🔑         | tags with counts                               | 200 · 401                         |
@@ -860,9 +933,19 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `WEBHOOK_MAX_ATTEMPTS` | `8`             | attempts before a delivery is `failed` (1–20)     |
 | `WEBHOOK_RETRY_DELAYS` | `60,300,900,3600,10800,21600,43200` | seconds before retry 1, 2, … (the last repeats) |
 | `WEBHOOK_LOG_DAYS` | `30`                | keep delivered / failed deliveries (0 = forever)  |
-| `MODERATION`      | `off`                | `manual`: new uploads wait for approval           |
-| `MODERATION_FOLDERS` | *(empty)*         | with `manual`: only these folders (comma-separated, and below) |
+| `MODERATION`      | `off`                | `manual`: new uploads wait for approval · `auto`: the AI score decides |
+| `MODERATION_FOLDERS` | *(empty)*         | with `manual` / `auto`: only these folders (comma-separated, and below) |
 | `MODERATION_REJECTED_TRASH_DAYS` | `0`   | move rejected images to the trash after N days (0 = keep hidden) |
+| `AI_MODELS_DIR`   | `./models` (Docker: `/opt/imagepp/models`) | the AI models (`tools/fetch-models.sh`) |
+| `AI_TAGGING`      | `false`              | add tags after each upload (needs the tagging model) |
+| `AI_TAG_MIN_SCORE` | `0.3`               | lowest score for a tag (0–1)                      |
+| `AI_TAG_LIMIT`    | `5`                  | most tags added per image (1–30)                  |
+| `AI_OCR`          | `false`              | read the text in each new picture (`?ocr=` search) |
+| `OCR_LANGUAGES`   | `eng`                | Tesseract languages, `eng+hin`                    |
+| `AI_MODERATION_REVIEW` | `0.4`           | `MODERATION=auto`: pending from this score        |
+| `AI_MODERATION_REJECT` | `0.85`          | … rejected from this score                        |
+| `AI_WORKERS`      | `1`                  | background threads for tags / text (1–16)         |
+| `AI_THREADS`      | `0`                  | OpenCV threads per AI call (`0` = its default)    |
 | `ADMIN_ENABLED`   | `true`               | serve the dashboard at `/admin`                   |
 | `ADMIN_DIR`       | `./admin` (Docker: `/opt/imagepp/admin`) | the dashboard's files (`index.html`, `assets/`) |
 | `SESSION_IDLE_MINUTES` | `30`            | a dashboard login ends after this long without a request (1–1440) |
@@ -889,7 +972,10 @@ src/
   images/eager.*                 background renders right after upload
   images/layers.*                layer images (l_<id>): lookup, private rules, cache tag, bytes
   images/watermarks.*            automatic watermarks: rules per folder / tag, kept in memory
-  images/moderation.*            manual moderation: scope, approve / reject, rejected-image sweeper
+  images/moderation.*            manual / auto moderation: scope, approve / reject, rejected-image sweeper
+  images/analysis.*              AI analysis of stored images: tags, text, score; background workers
+  ai/ai.*                        AI on the CPU: tagging, OCR, background removal, moderation score, enhance
+  ai/complete.*                  object removal: multi-scale PatchMatch image completion
   webhooks/webhooks.*            webhook endpoints, signatures, SQLite queue, background sender
   metadata/metadata_store.hpp    MetadataStore interface (swap SQLite for another DB later)
   metadata/sqlite_metadata_store.*
@@ -906,6 +992,7 @@ src/
   routes/organize.routes.cc      PATCH / bulk / folders / tags / duplicates / presets / transforms
   routes/webhooks.routes.cc      /api/v1/webhooks, /api/v1/moderation, approve / reject
   routes/dashboard.routes.cc     /api/v1/session, /system, /stats, /stats/usage, /events, tags, validate, thumbnails
+  routes/ai.routes.cc            /api/v1/ai, /images/:id/analyze, /remove-object, /ai-edit
   net/remote_fetch.*             upload from URL and webhook POSTs, SSRF-safe (libcurl)
   routes/health.routes.cc        /  and  /health
   routes/ids.hpp                 random public ids, chosen ids, v<n> tokens
@@ -923,7 +1010,8 @@ docs/postman/                    Postman collection + environment for every rout
 deploy/                          docker-compose.yml, Caddyfile, install / update / restore / backup scripts
 docs/deploy/                     Oracle Cloud, local / Raspberry Pi, backups
 tests/docker/                    container smoke test, deploy + backup / restore end-to-end test
-tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark, media, webhooks, moderation, dashboard  (+ fixtures/); dashboard_api.sh: the dashboard API end to end; dashboard_e2e.py: the dashboard in a browser
+tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark, media, webhooks, moderation, dashboard, ai  (+ fixtures/); dashboard_api.sh: the dashboard API end to end; dashboard_e2e.py: the dashboard in a browser; ai_api.sh / dashboard_ai_e2e.py: the AI parts
+tools/                           fetch-models.sh (AI models, SHA-256 checked), gen_imagenet_tags.py, make_postman.py
 ```
 
 ### Two interfaces, swappable backends
@@ -952,7 +1040,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 8. Deploy: **Docker image (amd64 + arm64), one-line installer, Caddy HTTPS, R2 backups + restore** ✅ (8a); S3 / MinIO storage, own-DB driver, CDN + invalidation
    - **3.6 Edit an uploaded image** ✅ `?ifVersion` (409 instead of overwriting), signed replace uploads, dashboard **Edit image**, `<ImageEditor>` (0.17)
 9. Dashboard ✅ backend (cookie logins + CSRF, stats, usage, live events, thumbnails, tag + bulk tools) and the app at `/admin`: 9a home, library, image page, upload · 9b folders, tags, bulk, trash, versions, playground · 9c moderation, watermarks, webhooks, keys, presets, usage, audit, settings
-10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a), **animated GIF / WebP, PDF pages** ✅ (10b), **webhooks + manual moderation** ✅ (10c); automatic moderation, background removal, auto-tagging, OCR
+10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a), **animated GIF / WebP, PDF pages** ✅ (10b), **webhooks + manual moderation** ✅ (10c), **AI on the CPU: auto-tagging, OCR, auto moderation, background removal, auto-enhance, object removal** ✅ (10d, 0.18)
 11. Video + audio: streaming/resumable uploads, ffmpeg transcoding, thumbnails, HLS
 
 ## Contributing

@@ -4,6 +4,7 @@
 #include <express/env.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <stdexcept>
 #include <thread>
 
@@ -103,6 +104,17 @@ const Config &load(const std::string &envFile) {
         }
     }
     c.moderationRejectedTrashDays = static_cast<int>(env::getInt("MODERATION_REJECTED_TRASH_DAYS", 0));
+    // Stage 10d: AI
+    c.aiModelsDir = env::get("AI_MODELS_DIR", "./models");
+    c.aiTagging = env::getBool("AI_TAGGING", false);
+    c.aiTagMinScore = env::getDouble("AI_TAG_MIN_SCORE", 0.3);
+    c.aiTagLimit = static_cast<int>(env::getInt("AI_TAG_LIMIT", 5));
+    c.aiOcr = env::getBool("AI_OCR", false);
+    c.ocrLanguages = env::get("OCR_LANGUAGES", "eng");
+    c.aiModerationReview = env::getDouble("AI_MODERATION_REVIEW", 0.4);
+    c.aiModerationReject = env::getDouble("AI_MODERATION_REJECT", 0.85);
+    c.aiWorkers = static_cast<int>(env::getInt("AI_WORKERS", 1));
+    c.aiThreads = static_cast<int>(env::getInt("AI_THREADS", 0));
     c.adminEnabled = env::getBool("ADMIN_ENABLED", true);
     c.adminDir = env::get("ADMIN_DIR", "./admin");
     c.sessionIdleMinutes = static_cast<int>(env::getInt("SESSION_IDLE_MINUTES", 30));
@@ -123,8 +135,18 @@ const Config &load(const std::string &envFile) {
     if (c.webhookTimeoutMs < 500 || c.webhookTimeoutMs > 60000) throw std::runtime_error("WEBHOOK_TIMEOUT must be 500..60000 (ms)");
     if (c.webhookMaxAttempts < 1 || c.webhookMaxAttempts > 20) throw std::runtime_error("WEBHOOK_MAX_ATTEMPTS must be 1..20");
     if (c.webhookLogDays < 0) throw std::runtime_error("WEBHOOK_LOG_DAYS must be >= 0");
-    if (c.moderation != "off" && c.moderation != "manual")
-        throw std::runtime_error("MODERATION must be off or manual ('auto' comes with Stage 10d)");
+    if (c.moderation != "off" && c.moderation != "manual" && c.moderation != "auto")
+        throw std::runtime_error("MODERATION must be off, manual or auto");
+    if (!(c.aiTagMinScore > 0 && c.aiTagMinScore <= 1)) throw std::runtime_error("AI_TAG_MIN_SCORE must be 0..1 (above 0)");
+    if (c.aiTagLimit < 1 || c.aiTagLimit > 30) throw std::runtime_error("AI_TAG_LIMIT must be 1..30");
+    if (!(c.aiModerationReview > 0 && c.aiModerationReview <= 1) || !(c.aiModerationReject > 0 && c.aiModerationReject <= 1) ||
+        c.aiModerationReview > c.aiModerationReject)
+        throw std::runtime_error("AI_MODERATION_REVIEW and AI_MODERATION_REJECT must be 0..1 (above 0), REVIEW <= REJECT");
+    if (c.aiWorkers < 1 || c.aiWorkers > 16) throw std::runtime_error("AI_WORKERS must be 1..16");
+    if (c.aiThreads < 0 || c.aiThreads > 64) throw std::runtime_error("AI_THREADS must be 0..64 (0 = OpenCV's default)");
+    for (char ch : c.ocrLanguages)
+        if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '+' || ch == '_'))
+            throw std::runtime_error("OCR_LANGUAGES: Tesseract language codes like eng or eng+hin");
     if (c.moderationRejectedTrashDays < 0) throw std::runtime_error("MODERATION_REJECTED_TRASH_DAYS must be >= 0");
     if (c.sessionIdleMinutes < 1 || c.sessionIdleMinutes > 24 * 60) throw std::runtime_error("SESSION_IDLE_MINUTES must be 1..1440");
     if (c.sessionMaxHours < 1 || c.sessionMaxHours > 24 * 30) throw std::runtime_error("SESSION_MAX_HOURS must be 1..720");

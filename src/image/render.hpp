@@ -25,12 +25,19 @@ class RenderLimitError : public std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-// e_pixelate_faces / e_blur_faces asked for, but this server has no face detector (HTTP 501).
+// an operation this server can't do (no face detector, no AI model): HTTP 501. Never deliver the
+// picture without it instead.
+class FeatureUnavailable : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+};
+
+// e_pixelate_faces / e_blur_faces asked for, but this server has no face detector.
 // Never deliver the picture with the faces visible instead.
-class FaceDetectionUnavailable : public std::runtime_error {
+class FaceDetectionUnavailable : public FeatureUnavailable {
   public:
     FaceDetectionUnavailable()
-        : std::runtime_error("e_pixelate_faces / e_blur_faces need face detection, which this server doesn't have "
+        : FeatureUnavailable("e_pixelate_faces / e_blur_faces need face detection, which this server doesn't have "
                              "(build imagepp with OpenCV)") {}
 };
 
@@ -65,6 +72,9 @@ vipspp::Color colorFor(const std::string &name);
 std::string pickAutoFormat(const std::string &accept, const std::string &original, bool animated = false);
 // no f_: keep PNG / WebP / GIF (animations stay animated), a PDF page becomes PNG, everything else JPEG
 std::string defaultFormatOf(const std::string &original);
+// the format the output choice starts from: "png" when the transform makes a transparent background
+// and the original has none (JPEG ...), else the original's
+std::string formatBasis(const std::string &original, const Transform &t);
 
 // tiny blurred preview as a data: URI ("data:image/webp;base64,..."), ~200-600 bytes
 std::string placeholderDataUri(std::string_view original);

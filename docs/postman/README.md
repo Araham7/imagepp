@@ -1,6 +1,6 @@
 # Postman collection
 
-`imagepp.postman_collection.json` has every imagepp route (92 requests in 13 folders);
+`imagepp.postman_collection.json` has every imagepp route (100 requests in 14 folders);
 `imagepp.postman_environment.json` holds the variables.
 
 1. Import both files in Postman (desktop, or the web app at postman.com).
@@ -19,9 +19,10 @@ How the requests authenticate:
   plus `X-CSRF-Token: {{csrfToken}}` when they change something.
 - *Signed upload fields* uses the app key saved by *Create an app* (`{{appKey}}`).
 - **11 · Image delivery** and **00 · Health** are public.
+- **12 · AI** needs the models on the server (`tools/fetch-models.sh`, see the README).
 
 Requests save what the next ones need: `imageId`, `appId` / `appKey`, `webhookId`, `deliveryId`,
-`imageVersion`, `lastEventId`. **12 · Clean up** deletes the demo image for good.
+`imageVersion`, `lastEventId`. **13 · Clean up** deletes the demo image for good.
 
 The collection can also run from the command line:
 

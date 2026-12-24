@@ -39,6 +39,10 @@
      e_pixelate[:2..200]     blocks of n px (default 20)  e_median[:3..15 odd]  noise removal (default 3)
      e_trim[:0..255]         cut away a plain border (threshold, default 10)
      e_pixelate_faces[:2..200]  e_blur_faces[:1..2000]  hide faces (needs face detection: 501 without it)
+     AI (Stage 10d, CPU; 501 when the server has no model for it; not on animations: add pg_1)
+     e_improve[:1..100]      auto white balance, levels, local contrast, a little colour (default 70)
+     e_background_removal    the subject on a transparent background (without f_, a JPEG original gives
+                             PNG; f_jpg fills the background with b_, white by default)
    Output
      f_jpg | f_png | f_webp | f_avif | f_gif | f_auto (best the browser accepts)
      q_<n> quality 1..100, or q_auto
@@ -138,6 +142,7 @@ struct Effect {
     std::string color;   // e_tint, canonical hex
     std::string canonical() const;  // "e_blur:100", "e_sepia", "e_tint:50:ff0000ff"
     bool isFace() const { return name == "pixelate_faces" || name == "blur_faces"; }
+    bool isAi() const { return name == "improve" || name == "background_removal"; }
 };
 
 inline constexpr int MAX_EFFECTS = 5;
@@ -181,6 +186,7 @@ struct Transform {
     std::string canonical() const;
     bool hasImageLayers() const;
     bool hasFaceEffects() const;
+    bool removesBackground() const;  // e_background_removal: the result needs a format with transparency
 };
 
 inline constexpr int MAX_LAYERS = 5;
