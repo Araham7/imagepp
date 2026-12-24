@@ -60,7 +60,8 @@ curl -fs -H "$H" -X POST "$B/api/v1/images/$C/analyze" | J "'cat' in [t['tag'] f
 curl -fs -o /tmp/bg.png "$B/img/w_120,e_background_removal/$C" && test "$(magic /tmp/bg.png 4 3)" = PNG && ok "AI background removal"
 
 # Stage 11: ffmpeg in the image: a video in pieces (resumable), a transcode, a poster, HLS
-docker exec "$NAME" sh -c 'command -v ffmpeg && command -v ffprobe' >/dev/null && ok "ffmpeg + ffprobe present"
+docker exec "$NAME" sh -c 'command -v ffmpeg && command -v ffprobe' >/dev/null || { echo "FAIL - no ffmpeg in the image"; exit 1; }
+ok "ffmpeg + ffprobe present"
 LOC=$(curl -fs -D - -o /dev/null -X POST -H "$H" -H "Upload-Length: $(stat -c %s clip.mp4)" "$B/api/v1/uploads" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')
 curl -fs -X PATCH -H 'Upload-Offset: 0' -H 'Content-Type: application/offset+octet-stream' --data-binary @clip.mp4 "$B$LOC" >/dev/null
 V=$(curl -fs -H "$H" -F "upload=${LOC##*/}" -F id=smoke-clip "$B/api/v1/upload" | J "d['id'] if d['kind']=='video' else ''")
