@@ -144,6 +144,44 @@ async def run(p, view):
     ok(f'{w}px: video page: player (3 s, poster), codecs, no picture editor, video URL examples')
     await shot(page, f'media-video-{tag}.png')
 
+    # ---- our own player: play, the time moves, keys, the 240p-less clip offers Original + Auto, a size from the
+    # server keeps the position; the timeline is a slider
+    player = page.locator('[data-testid=video-player]')
+    await page.locator('[data-testid=video-big-play]').click()
+    for _ in range(60):
+        if await video.evaluate('v => !v.paused && v.currentTime > 0.3'):
+            break
+        await page.wait_for_timeout(100)
+    assert await video.evaluate('v => !v.paused'), 'does not play'
+    await player.focus()
+    await page.keyboard.press('k')
+    assert await video.evaluate('v => v.paused'), 'k does not pause'
+    await page.keyboard.press('5')
+    assert 1.3 < await video.evaluate('v => v.currentTime') < 1.7
+    await expect(page.locator('[data-testid=video-time]')).to_contain_text('0:01 / 0:03')
+    await page.keyboard.press('m')
+    assert await video.evaluate('v => v.muted'), 'm does not mute'
+    await page.keyboard.press('m')
+    await expect(page.locator('[data-testid=video-bar]')).to_have_attribute('aria-valuemax', '3')
+    await player.hover()
+    await page.locator('[data-testid=video-quality]').click()
+    await expect(page.locator('[data-testid=quality-original]')).to_be_visible()
+    await expect(page.locator('[data-testid=quality-auto]')).to_be_visible()
+    await page.locator('[data-testid=quality-auto]').click()
+    for _ in range(300):
+        if await video.evaluate("v => v.readyState >= 2 && v.currentSrc !== '' && !v.currentSrc.endsWith('/" + vid + "')"):
+            break
+        await page.wait_for_timeout(100)
+    assert 1.2 < await video.evaluate('v => v.currentTime') < 1.9, 'the position is lost on a switch'
+    ok(f'{w}px: player: play / pause, keys (k, 0-9, m), time, quality menu; Auto (HLS) keeps the position')
+    await shot(page, f'media-player-{tag}.png')
+
+    # ---- Video jobs page: the HLS job ran
+    await page.goto(f'{BASE}/admin/video-jobs')
+    await expect(page.locator('[data-testid=jobs-list]')).to_contain_text('sp_hls')
+    await expect(page.locator('.job[data-state=done]').first).to_be_visible()
+    ok(f'{w}px: Video jobs page lists the HLS job as done')
+
     # ---- the sound's page: waveform + audio player
     await page.goto(f'{BASE}/admin/images/{aud}')
     wave = page.locator('.preview img[alt=Waveform]')

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Bot, Crop, Download, Globe, History, Lock, Pencil, RefreshCw, Save, ShieldCheck, ShieldX, Trash2, Upload, Wand2 } from 'lucide-react';
 import { del, get, patch, post, upload } from '../api.js';
@@ -8,6 +8,22 @@ import { ImageTile, isMedia, ModerationBadge, stillTransform } from '../componen
 import { bytes, contextToText, dateTime, duration, textToContext } from '../util.js';
 import { useSuggestions } from './Library.jsx';
 import ImageEditorDialog from './ImageEditor.jsx';
+import VideoPlayer from '../player/VideoPlayer.jsx';
+
+// a URL for a transformation of this image ('' = the original): plain when anyone may see it,
+// signed (10 min, cached a little shorter) otherwise
+function makeUrlFor(image) {
+  const open = image.access !== 'private' && (!image.moderation || image.moderation.status === 'approved');
+  const cache = new Map();
+  return async (tx) => {
+    if (open) return `/img/v${image.version}/${tx ? tx + '/' : ''}${encodeURIComponent(image.id)}`;
+    const hit = cache.get(tx);
+    if (hit && hit.until > Date.now()) return hit.url;
+    const d = await post('/sign/url', tx ? { id: image.id, transformation: tx, expiresIn: 600 } : { id: image.id, expiresIn: 600 });
+    cache.set(tx, { url: d.url, until: Date.now() + 540000 });
+    return d.url;
+  };
+}
 
 // a URL the browser may show: public + approved -> plain; otherwise signed for 10 minutes
 function usePreview(image, transformation) {
@@ -331,6 +347,7 @@ export default function ImageDetail() {
     pages ? `pg_${page},w_1200,c_limit,f_auto` : image && image.kind === 'video' ? 'w_1200,c_limit,f_jpg' : image && image.kind === 'audio' ? 'fl_waveform,w_1200,h_200,f_png' : null,
   );
   const original = usePreview(image, 'original');
+  const urlFor = useMemo(() => (image ? makeUrlFor(image) : null), [image && image.id, image && image.version, image && image.access, image && image.moderation && image.moderation.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useLiveRefresh(['image.', 'moderation.'], (e) => {
     if (e.data && e.data.id === id) img.reload(true);
@@ -401,11 +418,7 @@ export default function ImageDetail() {
         <div className="stack">
           <div className="preview checker thumb" style={{ aspectRatio: 'auto' }}>
             {image.kind === 'video' ? (
-              original ? (
-                <video key={original} src={original} poster={preview || undefined} controls playsInline preload="metadata" style={{ width: '100%', maxHeight: '70vh', background: '#000' }} />
-              ) : (
-                <Spinner />
-              )
+              <VideoPlayer key={image.id + ':' + image.version} image={image} urlFor={urlFor} poster={preview || undefined} />
             ) : image.kind === 'audio' ? (
               <div className="stack" style={{ width: '100%', padding: 12 }}>
                 {preview && <img src={preview} alt="Waveform" style={{ width: '100%', height: 'auto' }} />}

@@ -146,6 +146,11 @@ ok "ffprobe plays the HLS stream (3 s)"
 [ "$(code "$B/img/sp_dash/clip")" = 200 ] && grep -q "<BaseURL>/img/_s/clip/" "$O" || fail "dash"
 [ "$(probe format=duration "$B/img/sp_dash/clip" | cut -c1-3)" = "3.0" ] || fail "ffprobe reads the DASH stream"
 ok "DASH: manifest with its BaseURL, playable"
+# 16:9 at 480 rows is 854x480 (not quite 16:9): DASH needs one shape per set, so every size carries the source's ratio
+ffmpeg -v error -y -f lavfi -i "testsrc2=s=854x480:r=25:d=2" -f lavfi -i "sine=d=2" -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest "$WORK/wide.mp4"
+curl -fs -H "$H" -F file=@"$WORK/wide.mp4" -F id=wide "$B/api/v1/upload" > /dev/null || fail "upload wide"
+[ "$(code "$B/img/sp_dash/wide")" = 200 ] && [ "$(grep -c '<Representation' "$O")" = 3 ] || fail "dash with two sizes: $(head -c 300 "$O")"
+ok "DASH with two sizes of a 16:9 video (360 + 480 rows)"
 [ "$(code "$B/img/_s/clip/0123456789abcdef01234567/v0/index.m3u8")" = 404 ] || fail "guessed stream folder"
 [ "$(code "$B/img/_s/clip/../../originals/x")" = 404 ] || true
 ok "a guessed stream folder is 404"

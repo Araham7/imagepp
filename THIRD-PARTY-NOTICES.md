@@ -24,6 +24,7 @@ are inside the image under `/usr/share/doc/<package>/copyright`.
 | [qpdf](https://qpdf.sourceforge.io/) | removing PDF scripts, attachments and metadata | Apache-2.0 |
 | [libcurl](https://curl.se/) | uploads from a URL, webhooks | curl license (MIT-style) |
 | [SQLite](https://sqlite.org/) + `sqlite3` tool | metadata database, backup snapshots | public domain |
+| [hls.js](https://github.com/video-dev/hls.js) (light build, in the dashboard's `admin/` files) | the dashboard video player's Auto (adaptive HLS) quality in browsers without built-in HLS | Apache-2.0 |
 | [JsonCpp](https://github.com/open-source-parsers/jsoncpp) | JSON | MIT / public domain |
 | libheif, libaom, libwebp, libjpeg-turbo, libpng, giflib, libtiff, poppler-glib, librsvg, cairo, pango, fontconfig, freetype, glib, expat, zlib, … | formats and text rendering through libvips | LGPL / BSD / MIT / zlib / FreeType / GPL-compatible licenses, see each package's copyright file |
 | DejaVu fonts | text layers | Bitstream Vera / public domain |

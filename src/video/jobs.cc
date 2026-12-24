@@ -103,7 +103,12 @@ void package(const JobSpec &s, const Probe &p, const std::string &in, cache::Tra
                                               ",setsar=1[base];[base][1:v]overlay=0:0:format=auto,split=" + std::to_string(rungs.size());
     for (std::size_t i = 0; i < rungs.size(); i++) split += "[s" + std::to_string(i) + "]";
     for (std::size_t i = 0; i < rungs.size(); i++)
-        split += ";[s" + std::to_string(i) + "]scale=-2:" + std::to_string(rungs[i].height) + ",setsar=1,format=yuv420p[o" + std::to_string(i) + "]";
+        // DASH wants one picture shape in an adaptation set: 16:9 at 480 rows is 854x480 (not quite 16:9), so the
+        // display ratio is set to the source's on every size
+        split += ";[s" + std::to_string(i) + "]scale=-2:" + std::to_string(rungs[i].height) +
+                 (mode == "dash" && p.width > 0 && p.height > 0 ? ",setdar=" + std::to_string(p.width) + "/" + std::to_string(p.height)
+                                                                  : ",setsar=1") +
+                 ",format=yuv420p[o" + std::to_string(i) + "]";
     std::vector<std::string> a = {"-protocol_whitelist", "file", "-f", p.demuxer, "-i", in};
     if (!overlay.empty()) a.insert(a.end(), {"-protocol_whitelist", "file", "-f", "png_pipe", "-i", overlay});
     a.insert(a.end(), {"-filter_complex", split});
@@ -333,6 +338,9 @@ bool MediaJobs::retry(const std::string &key) {
             if (e.key == key && e.state == "failed") spec = e.spec;
         if (spec.isNull()) return false;
         known_.erase(key);
+        // out of the list: it shows up again as waiting / running, then done or failed
+        for (auto it = history_.begin(); it != history_.end();)
+            it = it->key == key ? history_.erase(it) : std::next(it);
     }
     queue_->removeJob(key);
     request(JobSpec::fromJson(spec));
@@ -350,7 +358,15 @@ bool MediaJobs::cancel(const std::string &key) {
 
 JobCounts MediaJobs::counts() {
     auto c = queue_->getJobCounts();
-    return {c.waiting + c.delayed, c.active, c.completed, c.failed, backend_};
+    // failed jobs are taken out of the queue (removeOnFail), so the queue alone says 0: count the ones this
+    // server still remembers as failed (the last 100 finished)
+    long long failed = 0;
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        for (const auto &e : history_)
+            if (e.state == "failed") failed++;
+    }
+    return {c.waiting + c.delayed, c.active, c.completed, std::max<long long>(c.failed, failed), backend_};
 }
 
 }  // namespace imagepp::video
