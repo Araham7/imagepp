@@ -14,8 +14,15 @@ struct Config {
     bool behindProxy = false;      // true behind Nginx/Cloudflare (real client IP for logs + rate limits)
 
     // storage: where the image bytes live
-    std::string storageDriver = "local";        // "local" now; "s3" in Stage 7
+    std::string storageDriver = "local";        // "local" | "s3" (S3, MinIO, Cloudflare R2, Backblaze B2 ...)
     std::string storageRoot = "./data/storage";  // local driver: folder for all files
+    // s3 driver (Stage 8b)
+    std::string s3Endpoint;      // S3_ENDPOINT: https://<account>.r2.cloudflarestorage.com, http://minio:9000; empty = AWS
+    std::string s3Region = "us-east-1";
+    std::string s3Bucket;
+    std::string s3AccessKey, s3SecretKey;  // S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY (or AWS_*)
+    std::string s3Prefix;        // keys under this folder of the bucket ("" = the top)
+    bool s3PathStyle = true;     // bucket in the path (MinIO, R2); false: bucket.host (AWS)
     std::string tmpDir = "./data/tmp";           // Drogon's temp files for big request bodies
 
     // metadata: what we know about each image
@@ -111,6 +118,13 @@ struct Config {
     int mediaWorkers = 1;                // video jobs at once (per server)
     int mediaWait = 20;                  // seconds a request waits for a video job before 202 Processing
     std::string redisUrl;                // REDIS_URL: shared job queue (several servers); empty = in memory
+
+    // Stage 8b: CDN in front of imagepp
+    std::string cdnProvider = "none";    // CDN_PROVIDER: none | cloudflare | fastly | webhook
+    std::string cdnUrl;                  // CDN_URL: base of delivery URLs in API answers
+    bool cdnTags = false;                // CDN_TAGS: Cache-Tag / Surrogate-Key headers (on with a provider)
+    std::string cdnZoneId, cdnServiceId, cdnApiToken, cdnPurgeUrl, cdnApiBase;
+    int cdnPurgeDelayMs = 1000;
 
     // Stage 9: dashboard (/admin) + its API helpers
     bool adminEnabled = true;                  // serve the dashboard at /admin

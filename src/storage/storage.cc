@@ -5,6 +5,7 @@
 
 #include "config/config.hpp"
 #include "storage/local_storage.hpp"
+#include "storage/s3_storage.hpp"
 
 namespace imagepp::storage {
 
@@ -31,6 +32,17 @@ void validateKey(const std::string &key) {
 
 std::shared_ptr<Storage> make(const config::Config &c) {
     if (c.storageDriver == "local") return std::make_shared<LocalStorage>(c.storageRoot);
+    if (c.storageDriver == "s3") {
+        S3Options o;
+        o.endpoint = c.s3Endpoint;
+        o.region = c.s3Region;
+        o.bucket = c.s3Bucket;
+        o.accessKey = c.s3AccessKey;
+        o.secretKey = c.s3SecretKey;
+        o.prefix = c.s3Prefix;
+        o.pathStyle = c.s3PathStyle;
+        return std::make_shared<S3Storage>(o);
+    }
     throw StorageError("unknown storage driver '" + c.storageDriver + "'");
 }
 

@@ -228,9 +228,15 @@ std::string baseUrl(const express::Req &req) {
     return base;
 }
 
+std::string deliveryBase(const express::Req &req) {
+    const auto &cdn = config::get().cdnUrl;
+    return cdn.empty() ? baseUrl(req) : cdn;
+}
+
 express::Json imageJson(const metadata::ImageRecord &r, const express::Req &req) { return imageJsonAt(r, baseUrl(req)); }
 
-express::Json imageJsonAt(const metadata::ImageRecord &r, const std::string &base) {
+express::Json imageJsonAt(const metadata::ImageRecord &r, const std::string &requestBase) {
+    const std::string &base = config::get().cdnUrl.empty() ? requestBase : config::get().cdnUrl;  // Stage 8b: CDN_URL
     express::Json j = express::obj(
         "id", r.id, "url", base + "/img/" + r.id, "versionUrl", base + "/img/v" + std::to_string(r.version) + "/" + r.id,
         "version", r.version, "format", r.format, "mime", r.mime, "width", r.width, "height", r.height, "bytes",
@@ -303,6 +309,7 @@ const char *eventFor(const std::string &action) {
 void audit(const Services &s, const express::Req &req, const std::string &action, const std::string &target,
            const std::string &detail) {
     if (s.audit) s.audit->record(actorOf(req), action, target, req.ip(), detail);
+    if (s.cdn) s.cdn->onAction(action, target, detail);  // Stage 8b: purge what changed at the CDN
     if (!s.webhooks || target.empty()) return;
     std::string type = eventFor(action);
     if (type.empty()) return;
@@ -866,7 +873,7 @@ express::Router api(const Services &services) {
             eager->enqueue(out.rec, eagerList);
             express::Json e(::Json::arrayValue);
             for (const auto &t : eagerList)
-                e.append(express::obj("transformation", t, "url", baseUrl(req) + "/img/" + t + "/" + out.rec.id, "status", "queued"));
+                e.append(express::obj("transformation", t, "url", deliveryBase(req) + "/img/" + t + "/" + out.rec.id, "status", "queued"));
             j["eager"] = e;
         }
         audit(S, req, "image.upload", out.rec.id, "{\"how\":\"" + how + "\"}");
@@ -1046,6 +1053,45 @@ express::Router api(const Services &services) {
         auto removed = co_await express::offload([cache] { return cache->purgeAll(); });
         audit(S, req, "cache.purge_all", "");
         res.json(express::obj("removed", static_cast<int64_t>(removed)));
+    });
+
+    // ---- Stage 8b: the CDN in front of imagepp
+    r.get("/cdn", need(Admin), [S](express::Req, express::Res res) {
+        if (!S.cdn) throw express::HttpError(501, "CDN mode is not set up");
+        auto st = S.cdn->status();
+        res.json(express::obj("provider", st.provider, "tags", st.tags, "url", st.url, "queued", static_cast<int64_t>(st.queued), "sent",
+                              static_cast<int64_t>(st.sent), "failed", static_cast<int64_t>(st.failed), "lastPurgeAt",
+                              static_cast<int64_t>(st.lastPurgeAt), "lastError", st.lastError));
+    });
+    // {"ids": ["a", "b"]} or {"all": true}; "wait": true sends now and answers with the result
+    r.post("/cdn/purge", need(Admin), [S](express::Req req, express::Res res) -> express::Task<> {
+        if (!S.cdn || !S.cdn->purging())
+            throw express::HttpError(501, "No CDN to purge: set CDN_PROVIDER (cloudflare, fastly or webhook)");
+        const auto &b = req.json();
+        if (!b.isObject()) throw express::HttpError(400, "Send JSON like {\"ids\": [\"abc\"]} or {\"all\": true}");
+        bool all = b["all"].isBool() && b["all"].asBool();
+        std::vector<std::string> ids;
+        if (b.isMember("ids")) {
+            if (!b["ids"].isArray() || b["ids"].size() > 1000) throw express::HttpError(400, "ids: a list of up to 1000 image ids");
+            for (const auto &x : b["ids"]) {
+                if (!x.isString() || !isImageId(x.asString())) throw express::HttpError(400, "ids: not an image id");
+                ids.push_back(x.asString());
+            }
+        }
+        if (!all && ids.empty()) throw express::HttpError(400, "Send {\"ids\": [...]} or {\"all\": true}");
+        if (all) S.cdn->purgeAll();
+        for (const auto &id : ids) S.cdn->purgeImage(id);
+        if (S.audit) S.audit->record(actorOf(req), "cdn.purge", all ? "" : (ids.size() == 1 ? ids[0] : ""), req.ip(),
+                                     express::stringify(express::obj("all", all, "count", static_cast<int64_t>(ids.size()))));
+        if (b["wait"].isBool() && b["wait"].asBool()) {
+            auto cdn = S.cdn;
+            co_await express::offload([cdn] { cdn->flush(); });
+            auto st = S.cdn->status();
+            if (!st.lastError.empty()) throw express::HttpError(502, "The CDN refused the purge: " + st.lastError);
+            res.json(express::obj("purged", true, "all", all, "ids", static_cast<int64_t>(ids.size())));
+            co_return;
+        }
+        res.status(202).json(express::obj("queued", true, "all", all, "ids", static_cast<int64_t>(ids.size())));
     });
 
     r.get("/cache/stats", need(Read), [cache](express::Req, express::Res res) -> express::Task<> {

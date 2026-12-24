@@ -302,6 +302,12 @@ class MetadataStore {
     virtual std::optional<PresetRecord> findPreset(const std::string &name) const = 0;
     virtual std::vector<PresetRecord> listPresets() const = 0;
     virtual bool removePreset(const std::string &name) = 0;
+
+    // Stage 8b: upload mappings (fetch from an origin on first request); same shape: name + JSON settings
+    virtual void upsertMapping(const PresetRecord &m) = 0;
+    virtual std::optional<PresetRecord> findMapping(const std::string &name) const = 0;
+    virtual std::vector<PresetRecord> listMappings() const = 0;
+    virtual bool removeMapping(const std::string &name) = 0;
     virtual void upsertNamedTransform(const NamedTransformRecord &n) = 0;
     virtual std::optional<NamedTransformRecord> findNamedTransform(const std::string &name) const = 0;
     virtual std::vector<NamedTransformRecord> listNamedTransforms() const = 0;

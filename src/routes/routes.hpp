@@ -16,6 +16,8 @@ express::Router delivery(const Services &services);  // /img/<id> and /img/<tran
 express::Json imageJson(const metadata::ImageRecord &r, const express::Req &req);
 express::Json imageJsonAt(const metadata::ImageRecord &r, const std::string &base);  // same, for a known base URL
 std::string baseUrl(const express::Req &req);
+// base of /img URLs in answers: CDN_URL when set, else baseUrl (Stage 8b)
+std::string deliveryBase(const express::Req &req);
 
 // folders, tags, bulk edits, presets, named transforms (organize.routes.cc), mounted inside api()
 void organizeRoutes(express::Router &r, const Services &services);

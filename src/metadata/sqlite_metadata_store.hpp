@@ -49,6 +49,10 @@ class SqliteMetadataStore : public MetadataStore {
     std::optional<PresetRecord> findPreset(const std::string &name) const override;
     std::vector<PresetRecord> listPresets() const override;
     bool removePreset(const std::string &name) override;
+    void upsertMapping(const PresetRecord &m) override;
+    std::optional<PresetRecord> findMapping(const std::string &name) const override;
+    std::vector<PresetRecord> listMappings() const override;
+    bool removeMapping(const std::string &name) override;
     void upsertNamedTransform(const NamedTransformRecord &n) override;
     std::optional<NamedTransformRecord> findNamedTransform(const std::string &name) const override;
     std::vector<NamedTransformRecord> listNamedTransforms() const override;

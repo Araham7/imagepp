@@ -1,4 +1,5 @@
 #include "config/config.hpp"
+#include "storage/storage.hpp"
 
 #include <express/body.hpp>
 #include <express/env.hpp>
@@ -27,6 +28,15 @@ const Config &load(const std::string &envFile) {
     c.behindProxy = env::getBool("BEHIND_PROXY", false);
     c.storageDriver = env::get("STORAGE_DRIVER", "local");
     c.storageRoot = env::get("STORAGE_ROOT", "./data/storage");
+    c.s3Endpoint = env::get("S3_ENDPOINT");
+    while (!c.s3Endpoint.empty() && c.s3Endpoint.back() == '/') c.s3Endpoint.pop_back();
+    c.s3Region = env::get("S3_REGION", env::get("AWS_REGION", "us-east-1"));
+    c.s3Bucket = env::get("S3_BUCKET");
+    c.s3AccessKey = env::get("S3_ACCESS_KEY_ID", env::get("AWS_ACCESS_KEY_ID"));
+    c.s3SecretKey = env::get("S3_SECRET_ACCESS_KEY", env::get("AWS_SECRET_ACCESS_KEY"));
+    c.s3Prefix = env::get("S3_PREFIX");
+    while (!c.s3Prefix.empty() && c.s3Prefix.back() == '/') c.s3Prefix.pop_back();
+    c.s3PathStyle = env::getBool("S3_PATH_STYLE", !c.s3Endpoint.empty());
     c.tmpDir = env::get("TMP_DIR", "./data/tmp");
     c.metadataDriver = env::get("METADATA_DRIVER", "sqlite");
     c.dbPath = env::get("DB_PATH", "./data/imagepp.db");
@@ -132,6 +142,16 @@ const Config &load(const std::string &envFile) {
     c.redisUrl = env::get("REDIS_URL");
     c.adminEnabled = env::getBool("ADMIN_ENABLED", true);
     c.adminDir = env::get("ADMIN_DIR", "./admin");
+    c.cdnProvider = env::get("CDN_PROVIDER", "none");
+    c.cdnUrl = env::get("CDN_URL");
+    while (!c.cdnUrl.empty() && c.cdnUrl.back() == '/') c.cdnUrl.pop_back();
+    c.cdnTags = env::getBool("CDN_TAGS", c.cdnProvider != "none");
+    c.cdnZoneId = env::get("CDN_ZONE_ID");
+    c.cdnServiceId = env::get("CDN_SERVICE_ID");
+    c.cdnApiToken = env::get("CDN_API_TOKEN");
+    c.cdnPurgeUrl = env::get("CDN_PURGE_URL");
+    c.cdnApiBase = env::get("CDN_API_BASE");
+    c.cdnPurgeDelayMs = static_cast<int>(env::getInt("CDN_PURGE_DELAY", 1000));
     {
         // https://shop.example.com,http://localhost:3000 — exact origins (scheme://host[:port]), no paths
         std::string list = env::get("EMBED_ORIGINS");
@@ -203,8 +223,27 @@ const Config &load(const std::string &envFile) {
     if (c.loginRateLimit < 1 || c.loginRateLimit > 1000) throw std::runtime_error("LOGIN_RATE_LIMIT must be 1..1000");
     if (c.usageRetentionDays < 0) throw std::runtime_error("USAGE_RETENTION_DAYS must be >= 0 (0 = forever)");
     if (c.maxEventStreams < 0 || c.maxEventStreams > 1000) throw std::runtime_error("MAX_EVENT_STREAMS must be 0..1000 (0 = off)");
-    if (c.storageDriver != "local")
-        throw std::runtime_error("STORAGE_DRIVER '" + c.storageDriver + "' is not supported yet (only 'local')");
+    if (c.cdnProvider != "none" && c.cdnProvider != "cloudflare" && c.cdnProvider != "fastly" && c.cdnProvider != "webhook")
+        throw std::runtime_error("CDN_PROVIDER must be none, cloudflare, fastly or webhook");
+    if (c.cdnProvider == "cloudflare" && (c.cdnZoneId.empty() || c.cdnApiToken.empty()))
+        throw std::runtime_error("CDN_PROVIDER=cloudflare needs CDN_ZONE_ID and CDN_API_TOKEN (a token with Cache Purge)");
+    if (c.cdnProvider == "fastly" && (c.cdnServiceId.empty() || c.cdnApiToken.empty()))
+        throw std::runtime_error("CDN_PROVIDER=fastly needs CDN_SERVICE_ID and CDN_API_TOKEN");
+    if (c.cdnProvider == "webhook" && (c.cdnPurgeUrl.empty() || c.cdnApiToken.size() < 16))
+        throw std::runtime_error("CDN_PROVIDER=webhook needs CDN_PURGE_URL and CDN_API_TOKEN (16+ characters, signs the calls)");
+    if (!c.cdnUrl.empty() && c.cdnUrl.rfind("https://", 0) != 0 && c.cdnUrl.rfind("http://", 0) != 0)
+        throw std::runtime_error("CDN_URL must start with https:// or http://");
+    if (c.cdnPurgeDelayMs < 0 || c.cdnPurgeDelayMs > 60000) throw std::runtime_error("CDN_PURGE_DELAY must be 0..60000 (ms)");
+    if (c.storageDriver != "local" && c.storageDriver != "s3")
+        throw std::runtime_error("STORAGE_DRIVER must be local or s3 (not '" + c.storageDriver + "')");
+    if (c.storageDriver == "s3") {
+        if (c.s3Bucket.empty()) throw std::runtime_error("STORAGE_DRIVER=s3 needs S3_BUCKET");
+        if (c.s3AccessKey.empty() || c.s3SecretKey.empty())
+            throw std::runtime_error("STORAGE_DRIVER=s3 needs S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY");
+        if (!c.s3Endpoint.empty() && c.s3Endpoint.rfind("https://", 0) != 0 && c.s3Endpoint.rfind("http://", 0) != 0)
+            throw std::runtime_error("S3_ENDPOINT must start with https:// or http://");
+        if (!c.s3Prefix.empty()) storage::validateKey(c.s3Prefix);
+    }
     if (c.metadataDriver != "sqlite")
         throw std::runtime_error("METADATA_DRIVER '" + c.metadataDriver + "' is not supported yet (only 'sqlite')");
     try {

@@ -2,6 +2,7 @@
 
 #include "config/config.hpp"
 #include "middlewares/error.middleware.hpp"
+#include "routes/ids.hpp"
 #include "routes/routes.hpp"
 
 #include <cstdio>
@@ -39,6 +40,28 @@ void buildApp(express::App &app, const Services &services) {
             next();
         });
     }
+    // Stage 8b: the image's tag on every /img answer, so a CDN can purge it by tag
+    if (services.cdn && services.cdn->tagsOn()) {
+        auto cdn = services.cdn;
+        app.use("/img", [cdn](express::Req req, express::Res res, express::Next next) {
+            std::string path = req.path();
+            auto q = path.find('?');
+            if (q != std::string::npos) path.resize(q);
+            std::string id;
+            auto s = path.find("/_s/");  // stream parts: /_s/<id>/<token>/...
+            if (s != std::string::npos) {
+                auto start = s + 4, end = path.find('/', start);
+                id = path.substr(start, end == std::string::npos ? std::string::npos : end - start);
+            } else {
+                auto slash = path.find_last_of('/');
+                id = slash == std::string::npos ? path : path.substr(slash + 1);
+            }
+            if (!routes::isImageId(id)) id.clear();  // initials:..., bad ids: only the all-tag
+            res.set("Cache-Tag", cdn->cacheTag(id));
+            res.set("Surrogate-Key", cdn->surrogateKey(id));
+            next();
+        });
+    }
     app.use("/img", routes::delivery(services));
 
     // Stage 9: the dashboard, a single-page app built into ADMIN_DIR (index.html + assets/)
@@ -59,7 +82,9 @@ void buildApp(express::App &app, const Services &services) {
             res.set("X-Content-Type-Options", "nosniff");
             res.sendFile(dir + "/media-library.js");
         });
-        app.use("/admin", [](express::Req req, express::Res res, express::Next next) {
+        // with CDN_URL the dashboard shows pictures and videos from the CDN's host too
+        std::string cdnSrc = c.cdnUrl.empty() ? "" : " " + c.cdnUrl;
+        app.use("/admin", [cdnSrc](express::Req req, express::Res res, express::Next next) {
             // the Media Library widget's popup answers its opener (another site) with postMessage, so
             // that one page must keep window.opener: no COOP same-origin there (still never framed)
             std::string url = req.originalUrl();
@@ -67,8 +92,9 @@ void buildApp(express::App &app, const Services &services) {
                 res.set("Cross-Origin-Opener-Policy", "unsafe-none");
             // the dashboard talks only to this server; nothing may frame it
             res.set("Content-Security-Policy",
-                    "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
-                    "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
+                    "default-src 'self'; img-src 'self' data: blob:" + cdnSrc + "; media-src 'self' blob:" + cdnSrc +
+                        "; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
+                        "base-uri 'none'; form-action 'self'; object-src 'none'");
             res.set("X-Frame-Options", "DENY");
             res.set("Referrer-Policy", "same-origin");
             res.set("Cross-Origin-Resource-Policy", "same-origin");

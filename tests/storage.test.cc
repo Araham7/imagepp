@@ -1,11 +1,13 @@
 // Storage tests: key rules + LocalStorage. Run with  ctest --test-dir build --output-on-failure
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <string>
 #include <unistd.h>
 
 #include "storage/local_storage.hpp"
+#include "storage/s3_storage.hpp"
 
 using namespace imagepp::storage;
 namespace fs = std::filesystem;
@@ -85,6 +87,68 @@ int main() {
         check(!fs::exists(root / ".healthcheck"), "healthCheck cleans up its probe file");
     }
     fs::remove_all(root);
+
+    // ---- S3 (Stage 8b): the signature of AWS's own example (GET /test.txt with a Range header)
+    {
+        using namespace imagepp::storage;
+        check(sha256Hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "sha256 of nothing");
+        auto auth = signV4("GET", "/test.txt", "",
+                           {{"host", "examplebucket.s3.amazonaws.com"},
+                            {"range", "bytes=0-9"},
+                            {"x-amz-content-sha256", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+                            {"x-amz-date", "20130524T000000Z"}},
+                           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "20130524T000000Z", "us-east-1",
+                           "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY");
+        check(auth == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, "
+                      "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, "
+                      "Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41",
+              "SigV4 = AWS's example");
+        check(uriEncode("a b/c~d+e", true) == "a%20b/c~d%2Be" && uriEncode("a/b", false) == "a%2Fb", "uriEncode");
+
+        // against a real bucket when IMAGEPP_TEST_S3 is set: "endpoint|bucket|key|secret"
+        if (const char *t = std::getenv("IMAGEPP_TEST_S3")) {
+            std::string v = t;
+            auto part = [&](int i) {
+                std::size_t a = 0;
+                for (int k = 0; k < i; k++) a = v.find('|', a) + 1;
+                return v.substr(a, v.find('|', a) - a);
+            };
+            S3Options o;
+            o.endpoint = part(0);
+            o.bucket = part(1);
+            o.accessKey = part(2);
+            o.secretKey = part(3);
+            o.prefix = "unit-" + std::to_string(::getpid());
+            S3Storage s3(o);
+            bool ok = true;
+            try {
+                s3.healthCheck();
+            } catch (...) {
+                ok = false;
+            }
+            check(ok, "s3 healthCheck");
+            s3.put("originals/a.bin", std::string("0123456789"));
+            check(s3.get("originals/a.bin") == std::string("0123456789"), "s3 put / get");
+            check(s3.stat("originals/a.bin") && s3.stat("originals/a.bin")->size == 10, "s3 stat");
+            check(s3.getRange("originals/a.bin", 3, 4) == std::string("3456"), "s3 range");
+            check(!s3.getRange("originals/a.bin", 50, 4), "s3 range past the end");
+            check(!s3.get("originals/missing.bin") && !s3.stat("originals/missing.bin"), "s3 missing");
+            auto tmp = fs::temp_directory_path() / ("s3-" + std::to_string(::getpid()));
+            {
+                std::FILE *f = std::fopen(tmp.c_str(), "wb");
+                std::string big(300000, 'x');
+                std::fwrite(big.data(), 1, big.size(), f);
+                std::fclose(f);
+            }
+            s3.putFile("derived/a/big.bin", tmp.string());
+            fs::remove(tmp);
+            check(s3.getToFile("derived/a/big.bin", tmp.string()) && fs::file_size(tmp) == 300000, "s3 putFile / getToFile");
+            fs::remove(tmp);
+            for (int i = 0; i < 5; i++) s3.put("derived/a/p" + std::to_string(i), "x");
+            check(s3.removePrefix("derived/a") == 6 && !s3.stat("derived/a/p1"), "s3 removePrefix");
+            check(s3.remove("originals/a.bin") && !s3.remove("originals/a.bin"), "s3 remove");
+        }
+    }
 
     std::printf("%d passed, %d failed\n", gPassed, gFailed);
     return gFailed == 0 ? 0 : 1;

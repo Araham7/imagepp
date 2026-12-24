@@ -219,6 +219,7 @@ struct Ctx {
     std::function<bool(const std::string &)> unsignedNamed;  // "t_avatar" alone and allowed without signature
     // Stage 11
     std::shared_ptr<video::MediaJobs> media;  // null: no ffmpeg
+    std::shared_ptr<images::Mappings> mappings;  // upload mappings (Stage 8b)
     std::shared_ptr<metadata::MetadataStore> meta;
     std::string streamSecret;                 // makes streaming folder names unguessable
     int mediaWait = 20;                       // seconds a request waits for a video job
@@ -826,6 +827,19 @@ express::Task<> dispatch(std::shared_ptr<Ctx> ctx, express::Req req, express::Re
         version = parseVersionToken(segs.front());
         if (version) segs.erase(segs.begin());
     }
+    // Stage 8b: an upload mapping: [components/]@<mapping>/<path at the origin>
+    std::optional<std::pair<std::string, std::string>> mapped;
+    for (std::size_t i = 0; i < segs.size(); i++) {
+        if (segs[i].size() > 1 && segs[i][0] == '@') {
+            if (i + 1 >= segs.size()) throw express::HttpError(404, "Not found");
+            std::string path;
+            for (std::size_t k = i + 1; k < segs.size(); k++) path += (k > i + 1 ? "/" : "") + segs[k];
+            mapped = std::make_pair(segs[i].substr(1), path);
+            segs.resize(i);
+            segs.push_back("");  // the id goes here once known
+            break;
+        }
+    }
     if (segs.size() > 9 || (version && segs.empty())) throw express::HttpError(404, "Not found");
     // everything between the version and the id: one or more "/"-separated components
     std::string transforms;
@@ -838,6 +852,32 @@ express::Task<> dispatch(std::shared_ptr<Ctx> ctx, express::Req req, express::Re
         (ctx->signedDelivery == "all" || (ctx->signedDelivery == "transforms" && !transforms.empty() && !openNamed)))
         throw express::HttpError(401, ctx->signedDelivery == "all" ? "This server serves signed URLs only"
                                                                    : "Transformations need a signed URL on this server");
+    if (mapped) {
+        if (!ctx->mappings) throw express::HttpError(404, "Not found");
+        auto maps = ctx->mappings;
+        auto [name, path] = *mapped;
+        auto key = "map:" + name + "/" + path;
+        auto [flight, leader] = ctx->flights->join(key);
+        if (!leader) {
+            auto got = co_await cache::wait(flight);  // another request is fetching the same path
+            id = *got;
+        } else {
+            try {
+                auto rec = co_await express::offload([maps, name, path] { return maps->resolve(name, path); });
+                id = rec.id;
+                flight->finish(std::make_shared<const std::string>(id), nullptr);
+                ctx->flights->leave(key);
+            } catch (const images::MappingError &e) {
+                flight->finish(nullptr, std::make_exception_ptr(express::HttpError(e.status(), e.what())));
+                ctx->flights->leave(key);
+                throw express::HttpError(e.status(), e.what());
+            } catch (...) {
+                flight->finish(nullptr, std::current_exception());
+                ctx->flights->leave(key);
+                throw;
+            }
+        }
+    }
     if (id.rfind("initials:", 0) == 0) {
         if (version) throw express::HttpError(404, "Not found");
         co_await serveInitials(ctx, req, res, id.substr(9), transforms);
@@ -875,6 +915,7 @@ std::shared_ptr<Ctx> makeCtx(const Services &services) {
     ctx->streamSecret = !c.masterSecret.empty() ? c.masterSecret : !c.apiKey.empty() ? c.apiKey : c.dbPath + "|imagepp";
     ctx->mediaWait = c.mediaWait;
     ctx->maxVideoDim = c.maxVideoDimension;
+    ctx->mappings = services.mappings;
     return ctx;
 }
 }  // namespace
@@ -884,7 +925,7 @@ std::shared_ptr<Ctx> makeCtx(const Services &services) {
 express::Task<express::Json> prepareMedia(const Services &services, metadata::ImageRecord rec, std::vector<std::string> list) {
     express::Json out(::Json::arrayValue);
     auto ctx = makeCtx(services);
-    std::string base = config::get().publicUrl;
+    std::string base = config::get().cdnUrl.empty() ? config::get().publicUrl : config::get().cdnUrl;
     for (const auto &t : list) {
         auto j = express::obj("transformation", t, "url", base + "/img/" + t + "/" + rec.id);
         try {

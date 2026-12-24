@@ -18,6 +18,7 @@
 #include "images/organize.hpp"
 #include "images/moderation.hpp"
 #include "images/presets.hpp"
+#include "images/mappings.hpp"
 #include "middlewares/auth.middleware.hpp"
 #include "routes/ids.hpp"
 #include "routes/routes.hpp"
@@ -360,6 +361,47 @@ void organizeRoutes(express::Router &r, const Services &services) {
             throw;
         }
     };
+    // ---- Stage 8b: upload mappings (GET: read; PUT / DELETE: admin)
+    r.get("/mappings", need(Read), [meta](express::Req, express::Res res) -> express::Task<> {
+        auto rows = co_await express::offload([meta] { return meta->listMappings(); });
+        express::Json list(::Json::arrayValue);
+        for (const auto &m : rows) {
+            auto j = images::Mapping::fromJson(m.name, express::parseJson(m.settings)).toJson();
+            j["createdAt"] = static_cast<int64_t>(m.createdAt);
+            j["updatedAt"] = static_cast<int64_t>(m.updatedAt);
+            list.append(j);
+        }
+        res.json(express::obj("mappings", list));
+    });
+    r.get("/mappings/:name", need(Read), [meta](express::Req req, express::Res res) -> express::Task<> {
+        std::string name = req.param("name");
+        auto m = co_await express::offload([meta, name] { return meta->findMapping(name); });
+        if (!m) throw express::HttpError(404, "Mapping not found");
+        res.json(images::Mapping::fromJson(m->name, express::parseJson(m->settings)).toJson());
+    });
+    r.put("/mappings/:name", need(Admin), [meta, S](express::Req req, express::Res res) -> express::Task<> {
+        std::string name = req.param("name");
+        images::Mapping m;
+        try {
+            m = images::Mapping::fromJson(name, req.json());
+        } catch (const std::invalid_argument &e) {
+            throw express::HttpError(400, e.what());
+        }
+        auto j = m.toJson();
+        j.removeMember("name");
+        std::string settings = express::stringify(j);
+        co_await express::offload([meta, name, settings] { meta->upsertMapping({name, settings, 0, 0}); });
+        audit(S, req, "mapping.save", name, settings);
+        res.json(m.toJson());
+    });
+    r.del("/mappings/:name", need(Admin), [meta, S](express::Req req, express::Res res) -> express::Task<> {
+        std::string name = req.param("name");
+        bool ok = co_await express::offload([meta, name] { return meta->removeMapping(name); });
+        if (!ok) throw express::HttpError(404, "Mapping not found");
+        audit(S, req, "mapping.delete", name);
+        res.sendStatus(204);  // images fetched before stay
+    });
+
     r.get("/presets", need(Read), [meta](express::Req, express::Res res) -> express::Task<> {
         auto rows = co_await express::offload([meta] { return meta->listPresets(); });
         express::Json list(::Json::arrayValue);

@@ -221,7 +221,7 @@ void securityRoutes(express::Router &r, const Services &services) {
         std::string rest = (version ? "v" + std::to_string(version) + "/" : "") + (tx.empty() ? "" : tx + "/") + id;
         std::int64_t expires = expiresIn ? nowSeconds() + expiresIn : 0;
         // the signature covers the path as the server sees it (decoded); the URL carries it encoded
-        std::string url = baseUrl(req) + "/img/" + security::urlToken(appId, *found, rest, expires) + "/" + encodePath(rest);
+        std::string url = deliveryBase(req) + "/img/" + security::urlToken(appId, *found, rest, expires) + "/" + encodePath(rest);
         express::Json j = express::obj("url", url);
         if (expires) j["expiresAt"] = static_cast<int64_t>(expires);
         res.json(j);

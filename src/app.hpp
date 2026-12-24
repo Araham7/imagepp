@@ -5,9 +5,11 @@
 #include <memory>
 
 #include "cache/transform_cache.hpp"
+#include "cdn/cdn.hpp"
 #include "images/analysis.hpp"
 #include "images/eager.hpp"
 #include "images/image_service.hpp"
+#include "images/mappings.hpp"
 #include "images/moderation.hpp"
 #include "images/named_transforms.hpp"
 #include "images/watermarks.hpp"
@@ -41,6 +43,8 @@ struct Services {
     std::shared_ptr<stats::Usage> usage;                // daily usage counters (Stage 9)
     std::shared_ptr<video::MediaJobs> media;            // video / audio jobs (Stage 11; null without ffmpeg)
     std::shared_ptr<images::Analyzer> analyzer;         // AI tags / text / moderation score (Stage 10d)
+    std::shared_ptr<cdn::Cdn> cdn;                      // CDN tags + purges (Stage 8b)
+    std::shared_ptr<images::Mappings> mappings;         // fetch from an origin on first request (Stage 8b)
 };
 
 void buildApp(express::App &app, const Services &services);  // config::load() must have run

@@ -266,6 +266,8 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) {
     exec("CREATE TABLE IF NOT EXISTS named_transforms ("
          "  name TEXT PRIMARY KEY, transformation TEXT NOT NULL, allow_unsigned INTEGER NOT NULL DEFAULT 1,"
          "  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
+    exec("CREATE TABLE IF NOT EXISTS mappings ("
+         "  name TEXT PRIMARY KEY, settings TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
     exec("CREATE TABLE IF NOT EXISTS watermarks ("
          "  name TEXT PRIMARY KEY, settings TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
     // Stage 10c: moderation (older images count as approved) + webhooks
@@ -952,6 +954,39 @@ std::vector<PresetRecord> SqliteMetadataStore::listPresets() const {
     std::vector<PresetRecord> out;
     while (s.step()) out.push_back(PresetRecord{s.text(0), s.text(1), s.int64(2), s.int64(3)});
     return out;
+}
+
+void SqliteMetadataStore::upsertMapping(const PresetRecord &p) {
+    std::lock_guard<std::mutex> lk(m_);
+    std::int64_t now = nowSecs();
+    Stmt s(db_, "INSERT INTO mappings (name, settings, created_at, updated_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET settings = excluded.settings, updated_at = excluded.updated_at");
+    s.bind(1, p.name).bind(2, p.settings).bind(3, now).bind(4, now);
+    s.step();
+}
+
+std::optional<PresetRecord> SqliteMetadataStore::findMapping(const std::string &name) const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + PCOLUMNS + " FROM mappings WHERE name = ?").c_str());
+    s.bind(1, name);
+    if (!s.step()) return std::nullopt;
+    return PresetRecord{s.text(0), s.text(1), s.int64(2), s.int64(3)};
+}
+
+std::vector<PresetRecord> SqliteMetadataStore::listMappings() const {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, (std::string("SELECT ") + PCOLUMNS + " FROM mappings ORDER BY name").c_str());
+    std::vector<PresetRecord> out;
+    while (s.step()) out.push_back(PresetRecord{s.text(0), s.text(1), s.int64(2), s.int64(3)});
+    return out;
+}
+
+bool SqliteMetadataStore::removeMapping(const std::string &name) {
+    std::lock_guard<std::mutex> lk(m_);
+    Stmt s(db_, "DELETE FROM mappings WHERE name = ?");
+    s.bind(1, name);
+    s.step();
+    return sqlite3_changes(db_) > 0;
 }
 
 bool SqliteMetadataStore::removePreset(const std::string &name) {

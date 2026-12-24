@@ -25,7 +25,10 @@ int main() {
         imagepp::Services services;
         services.storage = imagepp::storage::make(c);
         services.storage->healthCheck();  // fail fast: no point starting if we cannot store images
-        std::printf("🗄️  Storage: %s (%s)\n", services.storage->driver().c_str(), c.storageRoot.c_str());
+        std::printf("🗄️  Storage: %s (%s)\n", services.storage->driver().c_str(),
+                    c.storageDriver == "s3" ? ("s3://" + c.s3Bucket + (c.s3Prefix.empty() ? "" : "/" + c.s3Prefix) +
+                                               (c.s3Endpoint.empty() ? "" : " at " + c.s3Endpoint)).c_str()
+                                            : c.storageRoot.c_str());
         services.metadata = imagepp::metadata::make(c);
         std::printf("📇 Metadata: %s (%s)\n", services.metadata->driver().c_str(), c.dbPath.c_str());
 
@@ -147,6 +150,17 @@ int main() {
                 imagepp::images::ModerationOptions{.mode = c.moderation,
                                                    .folders = c.moderationFolders,
                                                    .rejectedTrashDays = c.moderationRejectedTrashDays});
+            services.mappings = std::make_shared<imagepp::images::Mappings>(services.storage, services.metadata, services.moderation);
+            {
+                std::weak_ptr<imagepp::webhooks::Webhooks> weakHooks = services.webhooks;
+                std::weak_ptr<imagepp::security::AuditLog> weakAudit = services.audit;
+                services.mappings->onFetched = [weakHooks, weakAudit, base](const imagepp::metadata::ImageRecord &r) {
+                    if (auto w = weakHooks.lock()) w->emit("image.uploaded", r, base);
+                    if (auto a = weakAudit.lock()) a->record("mapping", "image.fetch", r.id, "", r.context);
+                };
+                auto n = services.metadata->listMappings().size();
+                if (n) std::printf("🔗 Upload mappings: %zu (/img/.../@<name>/<path> fetches from the origin once)\n", n);
+            }
             std::weak_ptr<imagepp::webhooks::Webhooks> weak2 = services.webhooks;
             services.moderation->startSweeper(3600, [weak2, base](const imagepp::metadata::ImageRecord &r) {
                 if (auto w = weak2.lock()) w->emit("image.deleted", r, base);
@@ -209,13 +223,31 @@ int main() {
                                               .maxSeconds = c.sessionMaxHours * 3600,
                                               .loginLimit = c.loginRateLimit});
         services.events = std::make_shared<imagepp::events::EventBus>(500, c.maxEventStreams);
+        {
+            imagepp::cdn::Options co;
+            co.provider = c.cdnProvider;
+            co.url = c.cdnUrl;
+            co.tags = c.cdnTags;
+            co.zoneId = c.cdnZoneId;
+            co.serviceId = c.cdnServiceId;
+            co.apiToken = c.cdnApiToken;
+            co.purgeUrl = c.cdnPurgeUrl;
+            co.apiBase = c.cdnApiBase;
+            co.delayMs = c.cdnPurgeDelayMs;
+            services.cdn = std::make_shared<imagepp::cdn::Cdn>(co);
+            if (c.cdnProvider != "none" || c.cdnTags || !c.cdnUrl.empty())
+                std::printf("🌍 CDN: %s%s%s\n", c.cdnProvider == "none" ? "no purges" : ("purges through " + c.cdnProvider).c_str(),
+                            c.cdnTags ? ", Cache-Tag / Surrogate-Key headers" : "", c.cdnUrl.empty() ? "" : (", URLs on " + c.cdnUrl).c_str());
+        }
         services.usage = std::make_shared<imagepp::stats::Usage>(services.metadata, c.usageRetentionDays);
         services.usage->start(60);
         {
             std::weak_ptr<imagepp::events::EventBus> bus = services.events;
+            std::weak_ptr<imagepp::cdn::Cdn> cdnWeak = services.cdn;
             services.webhooks->setObserver(imagepp::webhooks::Webhooks::Observer{
                 .onEvent =
-                    [bus](const std::string &type, const std::string &id, const imagepp::metadata::ImageRecord *rec) {
+                    [bus, cdnWeak](const std::string &type, const std::string &id, const imagepp::metadata::ImageRecord *rec) {
+                        if (auto cd = cdnWeak.lock()) cd->onEvent(type, rec ? rec->id : id);
                         auto b = bus.lock();
                         if (!b) return;
                         express::Json d = express::obj("id", rec ? rec->id : id);
