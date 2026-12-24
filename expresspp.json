@@ -1,6 +1,6 @@
 {
   "name": "imagepp",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "Self-hosted image and video service (Cloudinary-style uploads + URL transforms) on Express++ (C++20 / Drogon)",
   "main": "src/main.cc",
   "scripts": {

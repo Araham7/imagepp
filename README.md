@@ -692,7 +692,9 @@ flowchart LR
 the upload, so the answer already says `approved` / `pending` / `rejected` (`"moderation": {"by": "ai"}`,
 rejected with `"reason": "AI moderation: score 0.93"`). `AI_MODERATION_REVIEW` (0.4) and
 `AI_MODERATION_REJECT` (0.85) set the bands; a replace is scored again. If the score can't be worked
-out the image waits for a person: it is **never approved unchecked**. Models make mistakes in both
+out the image waits for a person: it is **never approved unchecked**. A video is judged on
+`AI_MODERATION_FRAMES` (8) frames spread over its length, and the worst frame decides. No AI listens
+to sound, so sounds wait for a person unless you set `AI_MODERATION_AUDIO=approve`. Models make mistakes in both
 directions: keep the review band for anything that matters.
 
 **What was found** stays with the image's current version as `"analysis"` in its JSON:
@@ -782,6 +784,9 @@ an upload preset's `eager` list or:
 POST /api/v1/images/:id/prepare  {"transformations": ["h_720,f_mp4", "sp_hls", "so_2,f_jpg"]}
      # -> results: queued (in the queue) · done (already cached) · on request (pictures) · failed (+ error)
 GET  /api/v1/media/jobs                                   # {available, backend, waiting, active, failed}
+GET  /api/v1/media/jobs?list=true                         # + "jobs": waiting, running and the last 100 finished
+POST /api/v1/media/jobs/retry  {"key": "..."}             # a failed job again (write)
+POST /api/v1/media/jobs/cancel {"key": "..."}             # a waiting job out of the queue (write)
 ```
 
 **Big files: resumable uploads** ([tus 1.0](https://tus.io), core + creation + termination). The file
@@ -843,7 +848,10 @@ that must happen once — sending webhooks, emptying the trash, keeping the cach
 and another takes over within seconds when it stops. Live events reach every dashboard, and a
 changed watermark or named transformation is used by all servers at once (LISTEN / NOTIFY). Video
 jobs can share one queue with `REDIS_URL`. Resumable uploads keep their pieces in
-`UPLOAD_SESSIONS_DIR`: a shared folder, or sticky sessions at the load balancer.
+`UPLOAD_SESSIONS_DIR`: a shared folder, or sticky sessions at the load balancer. With
+`CLUSTER_BUS=redis` (and `REDIS_URL`) the leader lock (`SET NX PX`, renewed every 3 s) and the
+messages (pub/sub) go through Redis instead of PostgreSQL. On S3, files over 64 MB go up as
+multipart uploads (16 MB parts; a failed upload is aborted, nothing half-written stays).
 
 **CDN mode**: every `/img` answer carries `Cache-Tag: ipp-<id>,ipp-all` and `Surrogate-Key: ipp-<id>
 ipp-all`. When an image changes (new version, deleted, renamed, made private, rejected, its cache
@@ -875,6 +883,8 @@ GET /img/w_400,f_auto/@shop/products/shoe-12.jpg
 The fetch is SSRF-safe (private addresses only with `"allowPrivate": true`), at most `MAX_UPLOAD_SIZE`,
 cleaned of GPS / EXIF and moderated like an upload; many requests at once make one fetch; a missing
 file (404) or an origin error is remembered for 60 s. Deleting a mapping keeps what it fetched.
+Videos and sounds work too (when the server has ffmpeg), up to `MAPPING_MAX_MEDIA_SIZE` (100 MB):
+`/img/w_640,f_mp4/@shop/videos/intro.mp4` fetches the video once, then transcodes it like an upload.
 
 ## Dashboard (Stage 9)
 
@@ -888,7 +898,7 @@ tablets in landscape, laptops and desktops, light and dark mode.
 |------|-----------------|
 | Home | numbers (images, storage, waiting for approval, trash), uploads per day, formats, latest images, live activity |
 | Library | grid with thumbnails (posters for videos, waveforms for sounds, with their length), search, filters (folder, tag, kind, format, access, moderation), sort; select up to 100 or change every image that matches (up to 1000): tags, folder, access, trash |
-| Image | preview (pages / frames; a player for videos and sounds), details (length, codecs), copyable URLs, edit folder / tags / context, **edit the image** (turn, flip, crop, brightness / contrast / saturation → new version), public ↔ private, rename, versions (replace, restore, delete), duplicates, clear cache, delete |
+| Image | preview (pages / frames; **our own video player** — see below — and a player for sounds), details (length, codecs), copyable URLs, edit folder / tags / context, **edit the image** (turn, flip, crop, brightness / contrast / saturation → new version), public ↔ private, rename, versions (replace, restore, delete), duplicates, clear cache, delete |
 | Upload | several files at once with progress, folder / tags / access / preset / duplicates, upload from a URL; videos and sounds, big ones in resumable pieces |
 | Moderation | waiting and rejected images, approve / reject (with a reason), many at once |
 | Folders & tags | folder tree with counts, rename / move a folder; rename (merge) or remove a tag everywhere |
@@ -899,6 +909,7 @@ tablets in landscape, laptops and desktops, light and dark mode.
 | Watermarks | logo, position, opacity, size, which folders / tags, live preview, on / off |
 | Webhooks | add, events, on / off, test, deliveries with errors, send again, new secret |
 | API keys | add with permissions, change, new secret, revoke (secrets are shown once) |
+| Video jobs | transcodes / HLS / DASH the server makes in the background: waiting, running (with progress), done, failed (with ffmpeg's error); retry a failed one, cancel a waiting one; refreshes itself |
 | CDN | provider, purges sent / failed, the last error; purge some ids or everything by hand |
 | Usage | images delivered, bytes served, uploads, API calls per day and per key |
 | Audit log | who did what, filter by key or action |
@@ -910,6 +921,21 @@ Pages update by themselves (live events): an upload from your website shows up a
 ![Image page](docs/screenshots/dashboard-detail.jpg)
 ![Transform playground](docs/screenshots/dashboard-playground.jpg)
 ![Moderation](docs/screenshots/dashboard-moderation.jpg)
+
+**The video player** (on a video's page) is the dashboard's own, made for phones and laptops:
+
+- **Quality**: Original, 360p / 480p / 720p / 1080p … (MP4s the server makes) and **Auto** (adaptive
+  HLS: Safari plays it itself, other browsers through [hls.js](https://github.com/video-dev/hls.js),
+  loaded only when picked). While the server is still making a version (202) the player says so and
+  starts it when it is there, at the same time and still playing.
+- A timeline with what is already loaded and a **preview picture** of the spot under the finger /
+  mouse; ±10 s, speed 0.25×–2×, volume, loop, picture in picture, full screen, save the current frame.
+- Keys: space / K play, ← → 5 s, J / L 10 s, ↑ ↓ volume, M mute, F full screen, P picture in picture,
+  , / . one frame, < / > speed, 0–9 jump, ? the list. Phones: double-tap left / right for ±10 s.
+- Remembers volume and speed, and where you were in each video (this browser session); private
+  videos play through short-lived signed URLs.
+
+![The video player: a preview picture over the timeline](docs/screenshots/dashboard-player.jpg)
 
 The app's source is in [`dashboard/`](dashboard/) (React, plain JavaScript, built with Vite); the
 built files are committed in `admin/`, so a plain `./build/imagepp` serves them without Node.js.
@@ -941,6 +967,26 @@ picks go back to your page. Only sites listed in `EMBED_ORIGINS` get them.
 ```bash
 EMBED_ORIGINS=https://shop.example.com,http://localhost:3000   # on the imagepp server
 ```
+
+**Inside your page instead of a popup** (no imagepp login for the editor): your server asks for a
+token with its own key, and the library opens in an iframe with it.
+
+```bash
+POST /api/v1/embed/token {"origin": "https://shop.example.com", "ttl": 1800}   # key with read (upload to upload)
+#   -> {"token", "expiresAt", "url"}; the origin must be in EMBED_ORIGINS; ttl 60..14400 s
+```
+
+```js
+imagepp.createMediaLibrary({
+  server: "https://img.example.com", container: "#library", height: "600px",
+  getToken: () => fetch("/my/imagepp-token").then((r) => r.json()).then((d) => d.token),
+  onSelect(assets) { /* … */ }, onClose() { /* … */ },
+}).open();
+```
+
+The token is a dashboard session for that key (sent as `X-Imagepp-Session`, no cookie); the page may
+be framed only by the `EMBED_ORIGINS` sites (`frame-ancestors`). React: `<MediaLibraryButton>` and
+`<MediaLibrary getToken>` in `@imagepp/react` 0.13.
 
 Private files come with signed URLs (24 hours). The popup page is the only one without
 `Cross-Origin-Opener-Policy: same-origin` (it needs `window.opener`); if your own page sends COOP
@@ -1011,7 +1057,10 @@ A Postman collection with every route is in [`docs/postman/`](docs/postman/).
 | `POST /api/v1/images/:id/ai-edit` 🔑 | the editor's AI steps in order (preview)  | 200 · 400 · 401 · 403 · 404 · 501 |
 | `POST /api/v1/uploads` · `HEAD/PATCH/DELETE /api/v1/uploads/:sid` | resumable upload in pieces (tus 1.0); finish with `POST /api/v1/upload` + `upload=<sid>` | 201 · 204 · 400 · 401 · 403 · 404 · 409 · 413 · 415 · 507 |
 | `POST /api/v1/images/:id/prepare` 🔑 | queue video results ahead `{"transformations": [...]}` | 200 · 400 · 401 · 403 · 404 |
-| `GET /api/v1/media/jobs` 🔑    | the video job queue: waiting, active, failed  | 200 · 401                         |
+| `GET /api/v1/media/jobs` 🔑    | the video job queue: waiting, active, failed; `?list=true` the jobs too | 200 · 401 |
+| `POST /api/v1/media/jobs/retry` 🔑 | a failed video job again `{"key"}` (write)   | 202 · 404                         |
+| `POST /api/v1/media/jobs/cancel` 🔑 | a waiting video job out `{"key"}` (write)   | 200 · 409                         |
+| `POST /api/v1/embed/token` 🔑  | a Media Library session for an iframe `{"origin", "ttl"?}` | 200 · 403 (origin not in `EMBED_ORIGINS`) |
 | `GET /api/v1/cdn` · `POST /api/v1/cdn/purge` 🔑 | CDN status · purge `{"ids"}` / `{"all": true}` (admin) | 200 · 202 · 400 · 401 · 403 · 501 · 502 |
 | `GET/PUT/DELETE /api/v1/mappings[/:name]` 🔑 | upload mappings (PUT/DELETE: admin) | 200 · 204 · 400 · 401 · 403 · 404 |
 | `GET /img/[tx/]@<mapping>/<path>` | a picture from a mapping's origin (fetched once) | 200 · 304 · 404 · 413 · 415 · 422 · 502 |
@@ -1146,6 +1195,8 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `OCR_LANGUAGES`   | `eng`                | Tesseract languages, `eng+hin`                    |
 | `AI_MODERATION_REVIEW` | `0.4`           | `MODERATION=auto`: pending from this score        |
 | `AI_MODERATION_REJECT` | `0.85`          | … rejected from this score                        |
+| `AI_MODERATION_FRAMES` | `8`             | `MODERATION=auto` on a video: frames looked at, spread over its length (1–32; the worst decides) |
+| `AI_MODERATION_AUDIO`  | `pending`       | `MODERATION=auto` on a sound (no AI listens): `pending` (a person decides) or `approve` |
 | `AI_WORKERS`      | `1`                  | background threads for tags / text (1–16)         |
 | `AI_THREADS`      | `0`                  | OpenCV threads per AI call (`0` = its default)    |
 | `ALLOW_VIDEO`     | `true`               | accept videos (needs ffmpeg + ffprobe)            |
@@ -1162,6 +1213,8 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `MEDIA_WORKERS`   | `1`                  | video jobs at once on this server                 |
 | `MEDIA_WAIT`      | `20`                 | seconds a request waits for a job, then 202 Processing |
 | `REDIS_URL`       | *(empty)*            | `redis://host:6379/0`: the job queue in Redis (shared by several servers); empty = in memory |
+| `CLUSTER_BUS`     | `postgres`           | several servers: leader lock + messages through `postgres` or `redis` (needs `REDIS_URL`) |
+| `MAPPING_MAX_MEDIA_SIZE` | `100mb`       | biggest video / sound an upload mapping fetches   |
 | `EMBED_ORIGINS`   | *(empty)*            | sites that may use the Media Library widget (`https://shop.example.com,…`) |
 | `UPLOAD_SESSIONS_DIR` | `TMP_DIR/uploads` | unfinished resumable uploads (several servers: a shared folder) |
 | `CDN_PROVIDER`    | `none`               | `cloudflare` · `fastly` · `webhook`: purge changed images |

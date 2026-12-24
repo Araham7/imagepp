@@ -6,11 +6,38 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-24 — Video player, video jobs, Media Library inline, Redis bus
+
 ### Added
+- **The dashboard's own video player**: Original / 360p…1080p (MP4s made by the server) / Auto
+  (adaptive HLS, hls.js light loaded only when picked); waits while the server makes a version (202)
+  and keeps the position and play state; buffered timeline with preview pictures; ±10 s, speed,
+  volume, loop, picture in picture, full screen, save a frame; keys; double tap on phones.
+- Dashboard page **Video jobs** (waiting, running with progress, done, failed with the error; retry,
+  cancel; refreshes itself); `GET /api/v1/media/jobs?list=true`, `POST /api/v1/media/jobs/retry` and
+  `.../cancel`.
+- **Media Library inside another site's page** (iframe): `POST /api/v1/embed/token {origin, ttl}`
+  gives a session for the key, sent as `X-Imagepp-Session`; the embed page may be framed only by
+  `EMBED_ORIGINS` (`frame-ancestors`); the loader's `container` + `getToken` options; `open()` returns
+  a Promise.
+- **Video and sound through upload mappings** (`MAPPING_MAX_MEDIA_SIZE`, 100 MB), cleaned and probed
+  like uploads.
+- **S3 multipart uploads** for files over 64 MB (16 MB parts; aborted on any failure).
+- **`CLUSTER_BUS=redis`**: the leader lock and the messages between servers through Redis.
+- Video moderation looks at `AI_MODERATION_FRAMES` (8) frames, the worst decides;
+  `AI_MODERATION_AUDIO=pending|approve` for sounds.
 - Dashboard pages **Upload mappings** (add / change / delete, "try a path" fetches and shows the
   picture, a link to the fetched pictures) and **CDN** (provider, purges sent / failed / waiting, the
   last error, purge ids or everything by hand). `GET /api/v1/cdn` also says how many purges wait.
 - `tests/dashboard_scale_e2e.py` (phone + laptop) in CI.
+- Tests: the player and the Video jobs page (phone + laptop), the inline widget, jobs list / retry /
+  cancel, embed tokens, video mappings, S3 multipart, DASH of a 16:9 video, the cluster test again
+  with `CLUSTER_BUS=redis` in CI.
+
+### Fixed
+- `sp_dash` failed on 16:9 videos tall enough for a 480-row size (854×480 is not quite 16:9 and DASH
+  wants one shape per set): every size now carries the source's display ratio.
+- `GET /api/v1/media/jobs` said `"failed": 0` after a job failed (failed jobs leave the queue).
 
 ## [0.20.0] - 2026-12-24 — Scale out (Stage 8b)
 

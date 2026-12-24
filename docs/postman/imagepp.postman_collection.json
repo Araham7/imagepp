@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "44d3b9d3-8514-527a-bd6a-b1a8607fc4d8",
     "name": "imagepp API",
-    "description": "Every imagepp route (v0.20.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\nKey requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).",
+    "description": "Every imagepp route (v0.21.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\nKey requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -3392,6 +3392,102 @@
           }
         },
         {
+          "name": "The jobs themselves (0.21)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/media/jobs?list=true",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "media",
+                "jobs"
+              ],
+              "query": [
+                {
+                  "key": "list",
+                  "value": "true"
+                }
+              ]
+            },
+            "description": "+ jobs: waiting, running (progress) and the last 100 finished, each with its key."
+          }
+        },
+        {
+          "name": "Run a failed job again (0.21)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/media/jobs/retry",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "media",
+                "jobs",
+                "retry"
+              ]
+            },
+            "description": "202, or 404 when no failed job has this key on this server.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"key\": \"<key from the list>\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Take a waiting job out (0.21)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/media/jobs/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "media",
+                "jobs",
+                "cancel"
+              ]
+            },
+            "description": "200, or 409 when it is not waiting (already running or done).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"key\": \"<key from the list>\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
           "name": "Original (Range: first 1 KB)",
           "request": {
             "method": "GET",
@@ -3749,6 +3845,40 @@
               ]
             },
             "description": ""
+          }
+        },
+        {
+          "name": "Media Library token for an iframe (0.21)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/embed/token",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "embed",
+                "token"
+              ]
+            },
+            "description": "Your server asks this with its key and gives the token to the page (createMediaLibrary({container, getToken}) or <MediaLibrary getToken>). The origin must be in EMBED_ORIGINS (else 403).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"origin\": \"https://shop.example.com\",\n  \"ttl\": 1800\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           }
         }
       ]

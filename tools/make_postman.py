@@ -269,6 +269,12 @@ items.append(folder("12b · Video and sound (0.19)", [
         body={"transformations": ["h_720,c_limit,f_mp4", "sp_hls", "so_2,w_800,f_jpg"]},
         desc="queued (in the job queue), done (already cached), on request (pictures), failed (+ error)."),
     req("Job queue", "GET", "/api/v1/media/jobs"),
+    req("The jobs themselves (0.21)", "GET", "/api/v1/media/jobs", [("list", "true")],
+        desc="+ jobs: waiting, running (progress) and the last 100 finished, each with its key."),
+    req("Run a failed job again (0.21)", "POST", "/api/v1/media/jobs/retry", body={"key": "<key from the list>"},
+        desc="202, or 404 when no failed job has this key on this server."),
+    req("Take a waiting job out (0.21)", "POST", "/api/v1/media/jobs/cancel", body={"key": "<key from the list>"},
+        desc="200, or 409 when it is not waiting (already running or done)."),
     req("Original (Range: first 1 KB)", "GET", "/img/{{videoId}}", auth="none", headers=[("Range", "bytes=0-1023")]),
     req("640 px H.264, 10 s from 0:05", "GET", "/img/w_640,c_limit,so_5,du_10,f_mp4/{{videoId}}", auth="none",
         desc="202 + Retry-After while a long job runs (MEDIA_WAIT); ask again."),
@@ -291,6 +297,9 @@ items.append(folder("12c · Scale out: CDN + upload mappings (0.20)", [
     req("Upload mappings", "GET", "/api/v1/mappings"),
     req("A picture through the mapping (fetched once)", "GET", "/img/w_400,f_auto/@old-site/a/a9/Example.jpg", auth="none"),
     req("Delete the mapping (fetched pictures stay)", "DELETE", "/api/v1/mappings/old-site"),
+    req("Media Library token for an iframe (0.21)", "POST", "/api/v1/embed/token",
+        body={"origin": "https://shop.example.com", "ttl": 1800},
+        desc="Your server asks this with its key and gives the token to the page (createMediaLibrary({container, getToken}) or <MediaLibrary getToken>). The origin must be in EMBED_ORIGINS (else 403)."),
 ], "Stage 8b. CDN purges need CDN_PROVIDER; mappings need nothing else."))
 
 items.append(folder("13 · Clean up", [
@@ -303,7 +312,7 @@ collection = {
     "info": {
         "_postman_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "github.com/Araham7/imagepp/postman")),
         "name": "imagepp API",
-        "description": "Every imagepp route (v0.20.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\n"
+        "description": "Every imagepp route (v0.21.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\n"
                        "Key requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses "
                        "only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).",
         "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
