@@ -210,7 +210,7 @@ async def run(p, view):
     # ---- trash
     await go('Library')
     await page.locator('.tile').first.click()
-    await page.get_by_role('button', name='Delete').click()
+    await page.get_by_role('button', name='Delete', exact=True).click()
     await page.locator('.modal').get_by_role('button', name='Delete').click()
     await toast(page, 'Moved to the trash')
     await go('Trash')
