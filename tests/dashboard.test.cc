@@ -146,6 +146,42 @@ int main() {
         test::check(sessions.endAllOf("root") >= 1 && !sessions.check(k2.token), "endAllOf");
     }
 
+    // Media Library widget tokens (0.21.1): their own limit, no idle timeout, read + upload only
+    {
+        security::Sessions es(meta, auth, {.idleSeconds = 1800, .maxSeconds = 12 * 3600, .maxPerActor = 2, .maxEmbedPerActor = 3},
+                              [&] { return clock; });
+        auto login = es.login(KEY, "8.8.8.8", "");
+        std::vector<security::NewSession> toks;
+        for (int i = 0; i < 25; i++) {
+            clock += 1;
+            toks.push_back(es.issue(security::Principal{"root", "root", security::Admin}, "8.8.8.8", "shop", 4 * 3600, "embed"));
+        }
+        security::Sessions fresh(meta, auth, {.maxPerActor = 2, .maxEmbedPerActor = 3}, [&] { return clock; });
+        test::check(fresh.check(login.token).has_value(), "25 embed tokens of a key do not end its dashboard login");
+        test::check(!fresh.check(toks[0].token) && fresh.check(toks[24].token).has_value(), "embed tokens have their own limit (oldest dropped)");
+        auto e = fresh.check(toks[24].token);
+        test::check(e && e->embed && e->principal.can(security::Read) && e->principal.can(security::Upload) &&
+                        !e->principal.can(security::Write) && !e->principal.can(security::Admin) && !e->principal.can(security::Moderate),
+                    "an admin key's embed token may only read + upload");
+        clock += 3600;  // an hour without a request: a login would have ended, the token lasts its ttl
+        test::check(es.check(toks[24].token).has_value(), "embed token: no idle timeout within its ttl");
+        es.prune();
+        test::check(meta->findSession(security::Sessions::hashToken(toks[24].token)).has_value(), "prune keeps an idle embed token");
+        clock += 3 * 3600 + 1;
+        test::check(!es.check(toks[24].token), "embed token: ends at its ttl");
+        // a read-only key (it can't open the dashboard) gets a working token
+        auto reader = auth->createApp("reader", security::Read);
+        auto rp = auth->fromHeaders("Bearer " + reader.app.id + ":" + reader.secret, "");
+        auto rt = es.issue(*rp, "8.8.8.8", "shop", 1800, "embed");
+        auto rs = es.check(rt.token);
+        test::check(rs && rs->principal.can(security::Read) && !rs->principal.can(security::Upload), "read-only key: its embed token reads");
+        auth->update(reader.app.id, std::nullopt, security::Upload);
+        test::check(!es.check(rt.token), "key lost 'read': its embed token ends");
+        test::check(security::Sessions::embedPermissions(security::Read | security::Write | security::Upload) ==
+                        (security::Read | security::Upload),
+                    "embedPermissions drops write");
+    }
+
     // failed logins per IP
     {
         for (int i = 0; i < 3; i++) test::check(status([&] { sessions.login("wrong", "6.6.6.6", ""); }) == 401, "wrong key: 401");

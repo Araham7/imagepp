@@ -225,6 +225,7 @@ struct SessionRecord {
     std::string csrf;          // X-CSRF-Token for requests that change something
     std::string ip, userAgent;
     std::int64_t createdAt = 0, lastSeenAt = 0, expiresAt = 0;  // unix seconds
+    std::string kind = "login";  // "login" (dashboard) | "embed" (Media Library widget token, 0.21.1)
 };
 
 // numbers for the dashboard's home screen (Stage 9)
@@ -376,6 +377,8 @@ class MetadataStore {
     virtual std::vector<DerivedRecord> leastRecentlyUsed(int limit) const = 0;  // oldest last_access first
     virtual void removeDerived(const std::vector<std::string> &keys) = 0;
     virtual std::int64_t removeDerivedOf(const std::string &imageId) = 0;  // rows removed
+    // every row whose key starts with `prefix` (an HLS / DASH package folder): bytes removed
+    virtual std::int64_t removeDerivedPrefix(const std::string &prefix) = 0;
     virtual std::int64_t removeAllDerived() = 0;
 
     // ---- Stage 9: dashboard
@@ -384,10 +387,11 @@ class MetadataStore {
     virtual void touchSession(const std::string &tokenHash, std::int64_t when) = 0;
     virtual bool removeSession(const std::string &tokenHash) = 0;
     virtual std::int64_t removeSessionsOf(const std::string &actor) = 0;
-    // sessions past expiresAt or not seen since idleBefore; returns rows removed
+    // sessions past expiresAt, and dashboard logins not seen since idleBefore (embed tokens have no idle
+    // timeout); returns rows removed
     virtual std::int64_t pruneSessions(std::int64_t now, std::int64_t idleBefore) = 0;
-    // keep only the `keep` newest sessions of an actor
-    virtual void trimSessions(const std::string &actor, int keep) = 0;
+    // keep only the `keep` newest sessions of an actor of this kind ("login" | "embed")
+    virtual void trimSessions(const std::string &actor, int keep, const std::string &kind) = 0;
     // uploadsPerDay counts images created at or after `since` (unix seconds)
     virtual LibraryStats libraryStats(std::int64_t since) const = 0;
     // every live or trashed image with tag `from` gets `to` instead; returns the image ids changed

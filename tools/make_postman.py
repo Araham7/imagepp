@@ -312,7 +312,7 @@ collection = {
     "info": {
         "_postman_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "github.com/Araham7/imagepp/postman")),
         "name": "imagepp API",
-        "description": "Every imagepp route (v0.21.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\n"
+        "description": "Every imagepp route (v0.21.1). Set baseUrl and apiKey in the 'imagepp local' environment.\n\n"
                        "Key requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses "
                        "only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).",
         "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",

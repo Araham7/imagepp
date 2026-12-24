@@ -107,6 +107,9 @@ class TransformCache {
     bool wakeUp_ = false;
 };
 
+// the HLS / DASH package folder a cache key is in ("derived/<id>/<token>"), or "" for a plain result
+std::string streamFolderOf(const std::string &key);
+
 // do the first bytes look like `format` ("jpeg" | "png" | "webp" | "avif")?
 bool looksLike(const std::string &format, std::string_view head);
 

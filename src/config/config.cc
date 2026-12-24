@@ -132,6 +132,7 @@ const Config &load(const std::string &envFile) {
     c.ffprobePath = env::get("FFPROBE_PATH", "ffprobe");
     c.maxMediaSize = env::get("MAX_MEDIA_SIZE", "500mb");
     c.uploadChunkSize = env::get("UPLOAD_CHUNK_SIZE", "8mb");
+    c.remoteRangeSize = env::get("REMOTE_RANGE_SIZE", "8mb");
     c.uploadSessionHours = static_cast<int>(env::getInt("UPLOAD_SESSION_HOURS", 24));
     c.uploadSessionsDir = env::get("UPLOAD_SESSIONS_DIR");
     c.mappingMaxMediaSize = env::get("MAPPING_MAX_MEDIA_SIZE", "100mb");
@@ -204,7 +205,8 @@ const Config &load(const std::string &envFile) {
         c.aiModerationReview > c.aiModerationReject)
         throw std::runtime_error("AI_MODERATION_REVIEW and AI_MODERATION_REJECT must be 0..1 (above 0), REVIEW <= REJECT");
     if (c.aiWorkers < 1 || c.aiWorkers > 16) throw std::runtime_error("AI_WORKERS must be 1..16");
-    for (const auto &[name, v] : {std::pair{"MAX_MEDIA_SIZE", c.maxMediaSize}, {"UPLOAD_CHUNK_SIZE", c.uploadChunkSize}, {"FFMPEG_MEMORY", c.ffmpegMemory}}) {
+    for (const auto &[name, v] : {std::pair{"MAX_MEDIA_SIZE", c.maxMediaSize}, {"UPLOAD_CHUNK_SIZE", c.uploadChunkSize}, {"FFMPEG_MEMORY", c.ffmpegMemory},
+                                 {"REMOTE_RANGE_SIZE", c.remoteRangeSize}}) {
         try {
             if (express::parseBytes(v) < 64 * 1024) throw std::invalid_argument("small");
         } catch (const std::exception &) {

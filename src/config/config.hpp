@@ -110,6 +110,7 @@ struct Config {
     std::string ffmpegPath = "ffmpeg", ffprobePath = "ffprobe";
     std::string maxMediaSize = "500mb";  // biggest video / audio (resumable uploads); multipart stays MAX_UPLOAD_SIZE
     std::string uploadChunkSize = "8mb"; // biggest piece of a resumable upload
+    std::string remoteRangeSize = "8mb"; // REMOTE_RANGE_SIZE: most bytes one video answer reads from S3 into memory
     int uploadSessionHours = 24;
     std::string mappingMaxMediaSize = "100mb";  // MAPPING_MAX_MEDIA_SIZE: biggest video / sound an upload mapping fetches
     std::string uploadSessionsDir;       // UPLOAD_SESSIONS_DIR: unfinished resumable uploads ("" = TMP_DIR/uploads)         // unfinished resumable uploads are removed after this

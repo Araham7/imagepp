@@ -75,6 +75,7 @@ class SqliteMetadataStore : public MetadataStore {
     std::vector<DerivedRecord> leastRecentlyUsed(int limit) const override;
     void removeDerived(const std::vector<std::string> &keys) override;
     std::int64_t removeDerivedOf(const std::string &imageId) override;
+    std::int64_t removeDerivedPrefix(const std::string &prefix) override;
     std::int64_t removeAllDerived() override;
     void healthCheck() const override;
 
@@ -102,7 +103,7 @@ class SqliteMetadataStore : public MetadataStore {
     bool removeSession(const std::string &tokenHash) override;
     std::int64_t removeSessionsOf(const std::string &actor) override;
     std::int64_t pruneSessions(std::int64_t now, std::int64_t idleBefore) override;
-    void trimSessions(const std::string &actor, int keep) override;
+    void trimSessions(const std::string &actor, int keep, const std::string &kind) override;
     LibraryStats libraryStats(std::int64_t since) const override;
     std::vector<std::string> renameTag(const std::string &from, const std::string &to) override;
     std::vector<std::string> removeTag(const std::string &tag) override;

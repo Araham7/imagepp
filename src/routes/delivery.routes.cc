@@ -35,6 +35,7 @@
 #include <set>
 
 #include "cache/single_flight.hpp"
+#include "cdn/cdn.hpp"
 #include "cache/transform_cache.hpp"
 #include "config/config.hpp"
 #include "image/render.hpp"
@@ -48,7 +49,9 @@
 #include "security/signing.hpp"
 #include <regex>
 #include <filesystem>
+#include <cstdio>
 #include <cstring>
+#include "video/ffmpeg.hpp"
 #include "video/jobs.hpp"
 #include "video/vtransform.hpp"
 
@@ -220,6 +223,7 @@ struct Ctx {
     // Stage 11
     std::shared_ptr<video::MediaJobs> media;  // null: no ffmpeg
     std::shared_ptr<images::Mappings> mappings;  // upload mappings (Stage 8b)
+    std::shared_ptr<cdn::Cdn> cdn;               // CDN tags: a mapping URL gets its image's tag once it is known
     std::shared_ptr<metadata::MetadataStore> meta;
     std::string streamSecret;                 // makes streaming folder names unguessable
     int mediaWait = 20;                       // seconds a request waits for a video job
@@ -515,6 +519,7 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
 struct ByteRange {
     std::uint64_t offset = 0, length = 0;
     bool partial = false, bad = false;
+    bool asked = false;  // the request named one valid range (also "bytes=0-", which is the whole file)
 };
 
 // "bytes=0-499", "bytes=500-", "bytes=-500" (one range; several ranges get the whole file)
@@ -543,7 +548,20 @@ ByteRange parseRange(const std::string &h, std::uint64_t size) {
         r.length = to - from + 1;
     }
     r.partial = !(r.offset == 0 && r.length == size);
+    r.asked = true;
     return r;
+}
+
+// REMOTE_RANGE_SIZE: the most one answer reads from a storage driver without local files (S3)
+std::uint64_t remoteRangeBytes() {
+    static const std::uint64_t n = [] {
+        try {
+            return std::max<std::uint64_t>(64 * 1024, express::parseBytes(config::get().remoteRangeSize));
+        } catch (...) {
+            return std::uint64_t{8} * 1024 * 1024;
+        }
+    }();
+    return n;
 }
 
 // a stored file (local path, or read in ranges from the storage driver), with Range / 206 / 416
@@ -573,7 +591,37 @@ express::Task<> sendRanged(express::Req req, express::Res res, Caching caching, 
     if (path) {
         resp = r.partial ? drogon::HttpResponse::newFileResponse(*path, r.offset, r.length, true, "", drogon::CT_CUSTOM, mime)
                          : drogon::HttpResponse::newFileResponse(*path, "", drogon::CT_CUSTOM, mime);
+    } else if (!r.asked && size > remoteRangeBytes() && req.method() == "HEAD") {
+        resp = drogon::HttpResponse::newStreamResponse([](char *, std::size_t) -> std::size_t { return 0; }, "", drogon::CT_CUSTOM, mime);
+        resp->addHeader("Content-Length", std::to_string(size));
+    } else if (!r.asked && size > remoteRangeBytes()) {
+        // no Range on a big remote file (a download, curl): through a temporary file, never all in memory
+        auto tmp = std::make_shared<video::TempFile>("part");
+        bool got = co_await express::offload([store, key, tmp] { return store->getToFile(key, tmp->path()); });
+        if (!got) throw express::HttpError(404, "Not found");
+        std::FILE *f = std::fopen(tmp->path().c_str(), "rb");
+        if (!f) throw express::HttpError(500, "Cannot read the file");
+        auto file = std::shared_ptr<std::FILE>(f, [tmp](std::FILE *fp) { std::fclose(fp); });  // tmp lives as long as the file
+        resp = drogon::HttpResponse::newStreamResponse(
+            [file](char *buf, std::size_t n) mutable -> std::size_t {
+                if (!buf || !file) {  // the end, or the client went away
+                    file.reset();
+                    return 0;
+                }
+                std::size_t got = std::fread(buf, 1, n, file.get());
+                if (got == 0) file.reset();
+                return got;
+            },
+            "", drogon::CT_CUSTOM, mime);
+        resp->addHeader("Content-Length", std::to_string(size));
     } else {
+        // a remote file is read into memory one part at a time: a range bigger than REMOTE_RANGE_SIZE
+        // (browsers start a <video> with "bytes=0-") is answered with its first REMOTE_RANGE_SIZE bytes
+        // as 206; the player asks for the rest
+        if (r.asked && r.length > remoteRangeBytes()) {
+            r.length = remoteRangeBytes();
+            r.partial = true;
+        }
         auto bytes = co_await express::offload([store, key, r] { return store->getRange(key, r.offset, r.length); });
         if (!bytes) throw express::HttpError(404, "Not found");
         resp = drogon::HttpResponse::newHttpResponse();
@@ -877,6 +925,12 @@ express::Task<> dispatch(std::shared_ptr<Ctx> ctx, express::Req req, express::Re
                 throw;
             }
         }
+        // the tag middleware saw only the path's last part ("shoe.jpg"): give the answer its image's tag,
+        // so purging the image also purges its @mapping URLs at the CDN (0.21.1)
+        if (ctx->cdn && ctx->cdn->tagsOn() && isImageId(id)) {
+            res.set("Cache-Tag", ctx->cdn->cacheTag(id));
+            res.set("Surrogate-Key", ctx->cdn->surrogateKey(id));
+        }
     }
     if (id.rfind("initials:", 0) == 0) {
         if (version) throw express::HttpError(404, "Not found");
@@ -916,16 +970,17 @@ std::shared_ptr<Ctx> makeCtx(const Services &services) {
     ctx->mediaWait = c.mediaWait;
     ctx->maxVideoDim = c.maxVideoDimension;
     ctx->mappings = services.mappings;
+    ctx->cdn = services.cdn;
     return ctx;
 }
 }  // namespace
 
 // eager video / audio results (upload presets, POST /api/v1/images/:id/prepare): the jobs are
 // started, nothing is waited for. Pictures (posters, waveforms) are made on their first request.
-express::Task<express::Json> prepareMedia(const Services &services, metadata::ImageRecord rec, std::vector<std::string> list) {
+express::Task<express::Json> prepareMedia(const Services &services, metadata::ImageRecord rec, std::vector<std::string> list,
+                                          std::string base) {
     express::Json out(::Json::arrayValue);
     auto ctx = makeCtx(services);
-    std::string base = config::get().cdnUrl.empty() ? config::get().publicUrl : config::get().cdnUrl;
     for (const auto &t : list) {
         auto j = express::obj("transformation", t, "url", base + "/img/" + t + "/" + rec.id);
         try {

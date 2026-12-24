@@ -754,13 +754,16 @@ video is stored as shown (`width` / `height` already turned, `media.rotation`). 
 /img/fl_waveform,w_800,h_120,co_4f46e5/<id> # a sound's waveform as a PNG
 /img/sp_hls/<id>                            # adaptive HLS: master playlist (.m3u8), up to 4 sizes ≤ the source
 /img/sp_dash/<id>                           # the same as DASH (.mpd)
+/img/so_10,du_30,sp_hls/l_logo,g_south_east/<id>  # a stream of 0:10-0:40 with a logo (0.21.1)
 /img/w_640,f_mp4/l_logo,g_south_east,w_0.2/<id>   # layers / text on a video (and automatic watermarks)
 ```
 
 Options: `w_ h_ c_ (scale fit fill pad limit) g_ b_` size, `f_ q_ br_ fps_ vc_ (h264 h265 vp9 av1)`
 encoding, `so_ eo_ du_` trim (seconds, 1.5), `a_90/180/270`, `e_grayscale`, `e_volume:-100..400`,
-`ac_none`, `fl_waveform` (+ `co_` `b_`), `sp_hls` / `sp_dash`, `fl_no_watermark` (signed by an admin
-app), and `l_` layers. Results are cached like pictures. Automatic watermarks of a folder / tag are
+`ac_none`, `fl_waveform` (+ `co_` `b_`), `sp_hls` / `sp_dash` (with a trim `so_ eo_ du_` and `l_`
+layers; the server picks the sizes, so `w_`, `f_`, `vc_` … are refused there), `fl_no_watermark` (signed
+by an admin app), and `l_` layers. `g_face` / `g_auto` on a video crop act as `g_center` (no face
+detection on videos). Results are cached like pictures. Automatic watermarks of a folder / tag are
 drawn on every delivery of a video, its original, posters and streams too.
 
 ```mermaid
@@ -812,6 +815,16 @@ Limits: `MAX_MEDIA_SIZE`, `MAX_MEDIA_DURATION`, `MAX_VIDEO_DIMENSION`; each ffmp
 playlists) and is stopped with its children when it takes too long. A sound can't become a picture
 except as `fl_waveform`; AI editing and object removal are for pictures (415).
 
+A job that fails is tried once more 5 s later; until that second try has failed too, requests get
+202 (Processing) and the Video jobs page shows it as waiting. A failed job's error is remembered for
+a minute. Job progress is coarse for now (5 %, 95 %, done), and a preview picture on the player's
+timeline costs one ffmpeg run per new time (both are on the roadmap).
+
+Without local files (`STORAGE_DRIVER=s3`) a video is never read into memory whole: a range bigger
+than `REMOTE_RANGE_SIZE` (8 MB; browsers start a `<video>` with `bytes=0-`) is answered with its
+first 8 MB as 206 and the player asks for the rest, and a download without `Range` goes through a
+temporary file.
+
 ## Scale out: S3, PostgreSQL, CDN, several servers
 
 One small server with a folder and a SQLite file is the default and stays the simplest. When you
@@ -847,8 +860,11 @@ through the database (no extra service): one **leader** (a PostgreSQL advisory l
 that must happen once — sending webhooks, emptying the trash, keeping the cache in size, pruning —
 and another takes over within seconds when it stops. Live events reach every dashboard, and a
 changed watermark or named transformation is used by all servers at once (LISTEN / NOTIFY). Video
-jobs can share one queue with `REDIS_URL`. Resumable uploads keep their pieces in
-`UPLOAD_SESSIONS_DIR`: a shared folder, or sticky sessions at the load balancer. With
+jobs share one queue with `REDIS_URL`: set it on every server (without it each server has its own
+queue, two servers may make the same video at once, and the server says so at start). Resumable
+uploads keep their pieces in `UPLOAD_SESSIONS_DIR`: a shared folder, or sticky sessions at the load
+balancer (one upload's pieces are sent one after another, as tus clients do). Metadata on PostgreSQL
+uses one connection per server. With
 `CLUSTER_BUS=redis` (and `REDIS_URL`) the leader lock (`SET NX PX`, renewed every 3 s) and the
 messages (pub/sub) go through Redis instead of PostgreSQL. On S3, files over 64 MB go up as
 multipart uploads (16 MB parts; a failed upload is aborted, nothing half-written stays).
@@ -856,7 +872,8 @@ multipart uploads (16 MB parts; a failed upload is aborted, nothing half-written
 **CDN mode**: every `/img` answer carries `Cache-Tag: ipp-<id>,ipp-all` and `Surrogate-Key: ipp-<id>
 ipp-all`. When an image changes (new version, deleted, renamed, made private, rejected, its cache
 cleared) imagepp purges its tag at the CDN; watermark / named-transformation / folder changes purge
-`ipp-all`. Purges are gathered for `CDN_PURGE_DELAY` ms and tried 3 times. `CDN_URL` puts the CDN's
+`ipp-all`. An upload mapping's URLs (`/img/…/@shop/products/shoe.jpg`) carry the fetched image's tag
+too, so they are purged with it. Purges are gathered for `CDN_PURGE_DELAY` ms and tried 3 times. `CDN_URL` puts the CDN's
 host in every URL imagepp hands out.
 
 ```bash
@@ -984,8 +1001,11 @@ imagepp.createMediaLibrary({
 }).open();
 ```
 
-The token is a dashboard session for that key (sent as `X-Imagepp-Session`, no cookie); the page may
-be framed only by the `EMBED_ORIGINS` sites (`frame-ancestors`). React: `<MediaLibraryButton>` and
+The token is a session for that key (sent as `X-Imagepp-Session`, no cookie) with only its **read**
+and **upload** permissions, whatever else the key may do (0.21.1: before, an admin key's token could do
+everything an admin can); so a key with only `read` (+ `upload`) is enough. It lasts its `ttl` (no idle
+timeout), and a key's tokens don't count toward its 20 dashboard logins (each key keeps its newest
+1000 tokens). The page may be framed only by the `EMBED_ORIGINS` sites (`frame-ancestors`). React: `<MediaLibraryButton>` and
 `<MediaLibrary getToken>` in `@imagepp/react` 0.13.
 
 Private files come with signed URLs (24 hours). The popup page is the only one without
@@ -1204,6 +1224,7 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `FFMPEG_PATH` · `FFPROBE_PATH` | `ffmpeg` · `ffprobe` | the programs (a name on `PATH` or a full path) |
 | `MAX_MEDIA_SIZE`  | `500mb`              | biggest video / sound (and any resumable upload)  |
 | `UPLOAD_CHUNK_SIZE` | `8mb`              | biggest piece of a resumable upload               |
+| `REMOTE_RANGE_SIZE` | `8mb`              | S3: most bytes one video answer reads into memory (bigger ranges get this much as 206) |
 | `UPLOAD_SESSION_HOURS` | `24`            | unfinished resumable uploads are removed after this |
 | `MAX_VIDEO_DIMENSION` | `4096`           | widest / tallest video accepted                   |
 | `MAX_MEDIA_DURATION` | `3600`            | longest video / sound in seconds                  |

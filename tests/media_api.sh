@@ -29,7 +29,7 @@ probe() { ffprobe -v error -show_entries "$1" -of compact=p=0:nk=1 "$2" | tr '\n
 start() {
     (cd "$WORK" && exec env API_KEY="$KEY" MASTER_SECRET="$SECRET" PORT=$PORT HOST=127.0.0.1 \
         STORAGE_ROOT="$WORK/storage" DB_PATH="$WORK/imagepp.db" TMP_DIR="$WORK/tmp" MAX_UPLOAD_SIZE=1mb UPLOAD_CHUNK_SIZE=64kb \
-        MODERATION=manual MODERATION_FOLDERS=queue "$@" "$BIN" >>"$WORK/log" 2>&1) &
+        REMOTE_RANGE_SIZE=64kb MODERATION=manual MODERATION_FOLDERS=queue "$@" "$BIN" >>"$WORK/log" 2>&1) &
     PID=$!
     for _ in $(seq 1 60); do curl -fs "$B/health" >/dev/null 2>&1 && return; sleep 0.25; done
     fail "server did not start"
@@ -89,6 +89,22 @@ ok "Range: 206 with the right bytes and Content-Range"
 [ "$(code -H 'Range: bytes=-50' "$B/img/clip")" = 206 ] && [ "$(stat -c %s "$O")" = 50 ] || fail "suffix range"
 [ "$(code -H 'Range: bytes=99999999-' "$B/img/clip")" = 416 ] || fail "416"
 ok "suffix range (last 50 bytes) and 416 past the end"
+SZ=$(stat -c %s "$WORK/clip.mp4")
+HL=$(curl -s -I "$B/img/clip" | tr -d '\r' | awk 'tolower($1)=="content-length:"{print $2}' | tail -1)
+[ "$HL" = "$SZ" ] || fail "HEAD content-length $HL, file $SZ"
+if [ "${STORAGE_DRIVER:-local}" = s3 ] && [ "$SZ" -gt 65536 ]; then
+    # S3: a browser's first "bytes=0-" gets the first REMOTE_RANGE_SIZE bytes, not the whole file read into memory
+    R=$(curl -s -D "$WORK/hdr" -o "$O" -w '%{http_code} %{size_download}' -H 'Range: bytes=0-' "$B/img/clip")
+    [ "$R" = "206 65536" ] || fail "S3 open range: $R"
+    tr -d '\r' < "$WORK/hdr" | grep -qi "^content-range: bytes 0-65535/$SZ$" || fail "S3 open range content-range"
+    cmp <(head -c 65536 "$WORK/clip.mp4") "$O" || fail "S3 open range bytes"
+    R=$(curl -s -o "$O" -w '%{http_code} %{size_download}' -H 'Range: bytes=65536-' "$B/img/clip")
+    [ "$R" = "206 $((SZ - 65536))" ] || fail "S3 rest of the file: $R"
+    ok "S3: 'Range: bytes=0-' answers REMOTE_RANGE_SIZE bytes (206), the player asks for the rest; HEAD and a plain GET give the whole size"
+else
+    [ "$(curl -s -o "$O" -w '%{http_code} %{size_download}' -H 'Range: bytes=0-' "$B/img/clip")" = "200 $SZ" ] || fail "open range"
+    ok "'Range: bytes=0-' on a local file: the whole file (200); HEAD gives its size"
+fi
 
 # ---- transcodes
 [ "$(code "$B/img/w_160,so_1,du_1.5,f_mp4/clip")" = 200 ] || { cat "$O"; fail "transcode"; }
@@ -270,6 +286,15 @@ ok "fl_no_watermark: 403 unsigned, clean in an admin-signed URL"
 ffmpeg -v error -y -i "$O" -frames:v 1 "$WORK/f4.png"
 python3 -c "import cv2,numpy as np,sys;a=cv2.imread('$WORK/f4.png').astype(int);b=cv2.imread('$WORK/f0.png').astype(int);sys.exit(0 if np.abs(a[5:40,5:60]-b[5:40,5:60]).mean()>20 else 1)" || fail "url layer pixels"
 ok "a layer in the URL (l_logo, top left) on a video"
+# 0.21.1: a stream may have a trim and layers (what the SDK's streamUrl() and <Video streaming> send)
+TS="so_1,du_1.5,sp_hls/l_logo,g_north_west,w_0.25"
+[ "$(code "$B/img/$TS/clip")" = 200 ] || { cat "$O"; fail "trimmed stream with a layer"; }
+grep -q "#EXT-X-STREAM-INF" "$O" || fail "trimmed stream: master playlist"
+[ "$(grep -v '^#' "$O" | head -1)" != "$(curl -fs "$B/img/sp_hls/clip" | grep -v '^#' | head -1)" ] || fail "trimmed stream shares the untrimmed package"
+python3 -c "import sys;d=float(sys.argv[1]);sys.exit(0 if 1.3<=d<=1.8 else 1)" "$(probe format=duration "$B/img/$TS/clip")" || fail "trimmed stream length"
+[ "$(code "$B/img/du_1,sp_dash/clip")" = 200 ] && grep -q "<BaseURL>" "$O" || fail "trimmed dash"
+[ "$(code "$B/img/w_100,sp_hls/clip")" = 400 ] && [ "$(code "$B/img/du_1,eo_2,sp_hls/clip")" = 400 ] || fail "sp_ with a size or eo_ + du_"
+ok "HLS / DASH with a trim and a layer (1.5 s stream, own package); sizes on sp_ still refused"
 
 # ---- private video: only signed URLs, the stream too
 curl -fs -H "$H" -F file=@$FIX/clip.webm -F id=secret -F access=private -F onDuplicate=allow "$B/api/v1/upload" > /dev/null
@@ -304,11 +329,13 @@ ok "an audio can be replaced by a picture (kind follows the file)"
 curl -fs -X PUT -H "$H" -H "$JS" -d '{"folder":"clips","eager":["w_160,f_mp4","sp_hls"]}' "$B/api/v1/presets/videos" > /dev/null
 curl -fs -H "$H" -F file=@$FIX/clip.mp4 -F preset=videos -F id=eager1 -F onDuplicate=allow "$B/api/v1/upload" > "$O"
 [ "$(J "[e['status'] for e in d['eager']]" < "$O")" = "['queued', 'queued']" ] || { cat "$O"; fail "eager statuses"; }
+[ "$(J "d['eager'][0]['url']" < "$O")" = "$B/img/w_160,f_mp4/eager1" ] || { cat "$O"; fail "eager video url is not absolute (0.21.1)"; }
 for _ in $(seq 1 60); do [ "$(curl -fs -H "$H" "$B/api/v1/media/jobs" | J "d['waiting']+d['active']")" = 0 ] && break; sleep 0.5; done
 curl -s -D - -o /dev/null "$B/img/w_160,f_mp4/eager1" | grep -qi "x-cache: HIT" || fail "eager not ready"
 ok "upload preset with eager video results: made in the background, then served from the cache"
 curl -fs -H "$H" -H "$JS" -d '{"transformations":["h_100,f_webm","f_jpg","w_99999"]}' "$B/api/v1/images/eager1/prepare" > "$O"
 [ "$(J "[e['status'] for e in d['results']]" < "$O")" = "['queued', 'on request', 'failed']" ] || { cat "$O"; fail "prepare"; }
+[ "$(J "d['results'][0]['url']" < "$O")" = "$B/img/h_100,f_webm/eager1" ] || { cat "$O"; fail "prepare url"; }
 ok "POST /images/:id/prepare: queued / on request / failed (with the reason)"
 [ "$(curl -fs -H "$H" "$B/api/v1/media/jobs" | J "d['available'],d['backend']")" = "True memory" ] || fail "jobs"
 curl -fs -H "$H" "$B/api/v1/media/jobs?list=true" > "$O"
@@ -342,6 +369,21 @@ start MEDIA_WAIT=0
 for _ in $(seq 1 60); do [ "$(code "$B/img/w_240,f_webm,q_80/clip")" = 200 ] && break; sleep 0.5; done
 [ "$(probe stream=codec_name "$O")" = "vp9 opus" ] || fail "after 202"
 ok "MEDIA_WAIT=0: 202 Processing (Retry-After) first, the video when it is ready"
+# 0.21.1: a job that fails once is tried again (attempts: 2) and is not shown as failed meanwhile
+if [ "${STORAGE_DRIVER:-local}" != s3 ]; then
+    curl -fs -H "$H" -F file=@$FIX/clip.webm -F id=once -F onDuplicate=allow "$B/api/v1/upload" > /dev/null || fail "upload once"
+    ORIG=$(ls -t "$WORK/storage/originals" | head -1)
+    mv "$WORK/storage/originals/$ORIG" "$WORK/away"  # the first try finds no original and fails
+    [ "$(code "$B/img/w_200,f_mp4/once")" = 202 ] || { cat "$O"; fail "first try queued"; }
+    sleep 1.5
+    [ "$(code "$B/img/w_200,f_mp4/once")" = 202 ] || { cat "$O"; fail "a job waiting for its second try answered as failed"; }
+    [ "$(curl -fs -H "$H" "$B/api/v1/media/jobs?list=true" | J "[j['state'] for j in d['jobs'] if j['imageId']=='once']")" = "['waiting']" ] ||
+        fail "jobs page during the retry: $(curl -fs -H "$H" "$B/api/v1/media/jobs?list=true")"
+    mv "$WORK/away" "$WORK/storage/originals/$ORIG"
+    for _ in $(seq 1 40); do [ "$(code "$B/img/w_200,f_mp4/once")" = 200 ] && break; sleep 0.5; done
+    [ "$(code "$B/img/w_200,f_mp4/once")" = 200 ] || { cat "$O"; fail "second try"; }
+    ok "a job that fails once: 202 and 'waiting' while it waits for its second try (no 422), then the video"
+fi
 
 # ---- delete / rename clear the made files
 curl -fs -X POST -H "$H" -H "$JS" -d '{"id":"renamed"}' "$B/api/v1/images/clip/rename" > /dev/null

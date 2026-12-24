@@ -70,6 +70,11 @@ int main() {
                 std::printf("🎬 Video: %s, audio: %s (up to %s, %d s; %d job(s) at once, queue in %s)\n", c.allowVideo ? "on" : "off",
                             c.allowAudio ? "on" : "off", c.maxMediaSize.c_str(), c.maxMediaDuration, c.mediaWorkers,
                             services.media->backend().c_str());
+                if (c.metadataDriver == "postgres" && c.redisUrl.empty())
+                    std::fprintf(stderr,
+                                 "⚠️  Video jobs: METADATA_DRIVER=postgres (several servers?) but no REDIS_URL: each server has its own "
+                                 "job queue, so two servers may make the same video at once and the jobs page shows only this "
+                                 "server's jobs. Set REDIS_URL on every server.\n");
             } else {
                 std::printf("🎬 Video / audio: OFF (%s)\n", why.c_str());
             }

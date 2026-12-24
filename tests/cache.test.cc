@@ -125,6 +125,39 @@ int main() {
         test::check(c.stats().entries == st.entries, "second sweep under the limit changes nothing");
     }
 
+    // ---- HLS / DASH packages are evicted as a whole (bug fix 0.21.1): a playlist must never outlive its parts
+    test::check(cache::streamFolderOf("derived/DDDDDDDDDDDDDDDD/0123abcd/master.m3u8") == "derived/DDDDDDDDDDDDDDDD/0123abcd",
+                "streamFolderOf: the package folder of a playlist");
+    test::check(cache::streamFolderOf("derived/DDDDDDDDDDDDDDDD/0123abcd/v1/seg0003.ts") == "derived/DDDDDDDDDDDDDDDD/0123abcd",
+                "streamFolderOf: the package folder of a segment");
+    test::check(cache::streamFolderOf("derived/DDDDDDDDDDDDDDDD/" + std::string(32, 'a') + ".png").empty(), "streamFolderOf: a plain result");
+    test::check(cache::streamFolderOf("originals/x/y/z.mp4").empty(), "streamFolderOf: not the cache");
+    {
+        meta->insert(image("DDDDDDDDDDDDDDDD"));
+        cache::TransformCache c(store, meta, {.enabled = true, .maxBytes = 1024 * 1024, .sweepIntervalSeconds = 300});
+        c.purgeAll();  // start from an empty cache
+        std::string seg = PNG + std::string(300 * 1024, 's');
+        std::string pkg = "derived/DDDDDDDDDDDDDDDD/0123abcd";
+        std::vector<std::string> parts = {pkg + "/v0/index.m3u8", pkg + "/v0/seg0000.ts", pkg + "/v0/seg0001.ts", pkg + "/v1/seg0000.ts",
+                                          pkg + "/v1/seg0001.ts"};
+        for (const auto &k : parts) c.store(k, "DDDDDDDDDDDDDDDD", k.size() > 0 && k.back() == '8' ? PNG : seg);
+        std::string plain = cache::TransformCache::keyFor("DDDDDDDDDDDDDDDD", std::string(32, 'p'), "png");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        // the playlist and one plain result are used now; the segments are older
+        c.store(pkg + "/master.m3u8", "DDDDDDDDDDDDDDDD", PNG);
+        c.store(plain, "DDDDDDDDDDDDDDDD", PNG + std::string(100 * 1024, 'p'));
+        test::check(c.stats().bytes > 1024 * 1024, "stream package: over the limit before sweeping");
+        c.sweep();
+        test::check(!store->localPath(pkg + "/master.m3u8"), "stream package: the playlist goes with its old segments");
+        bool anyPart = false;
+        for (const auto &k : parts) anyPart = anyPart || store->localPath(k).has_value();
+        test::check(!anyPart, "stream package: no segment is left behind");
+        test::check(!c.lookupAny(pkg + "/master.m3u8"), "stream package: a later request makes the package again (no hit)");
+        test::check(store->localPath(plain).has_value(), "stream package: the recent plain result is kept");
+        test::check(c.stats().entries == 1, "stream package: its rows are gone from the index (" + std::to_string(c.stats().entries) + ")");
+        test::check(meta->removeDerivedPrefix(pkg + "/") == 0, "removeDerivedPrefix: nothing left to remove");
+    }
+
     // ---- disabled cache does nothing
     {
         cache::TransformCache off(store, meta, {.enabled = false});

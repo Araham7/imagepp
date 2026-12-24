@@ -180,7 +180,20 @@ void Cluster::send(const express::Json &msg) {
         }
         return;
     }
-    if (payload.size() > 7900) return;  // NOTIFY's limit is 8000 bytes; events are far smaller
+    if (payload.size() > 7900) {
+        // NOTIFY's limit is 8000 bytes: an event that big goes with its type and image id only (0.21.1: it
+        // was dropped without a word, so the other servers' dashboards never heard of it)
+        express::Json small = express::obj("from", msg["from"], "kind", msg["kind"]);
+        if (msg["kind"] == "event") {
+            small["type"] = msg["type"];
+            small["data"] = msg["data"].isObject() && msg["data"]["id"].isString() ? express::obj("id", msg["data"]["id"])
+                                                                                     : express::Json(::Json::objectValue);
+        } else if (msg.isMember("what"))
+            small["what"] = msg["what"];
+        payload = express::stringify(small);
+        std::fprintf(stderr, "⚠️  cluster: a message over 7900 bytes was cut to its type and id (NOTIFY's limit)\n");
+        if (payload.size() > 7900) return;
+    }
     std::lock_guard<std::mutex> g(sendMutex_);
     for (int attempt = 0; attempt < 2; attempt++) {
         if (!sendConn_ || PQstatus(sendConn_) != CONNECTION_OK) {

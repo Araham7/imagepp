@@ -36,6 +36,7 @@ struct SessionOptions {
     int loginLimit = 5;             // failed logins per IP ...
     int loginWindowSeconds = 15 * 60;  // ... in this window
     int maxPerActor = 20;
+    int maxEmbedPerActor = 1000;  // Media Library widget tokens of one key (apart from the 20 logins)
 };
 
 struct NewSession {
@@ -51,6 +52,7 @@ struct ActiveSession {
     std::string csrf;
     std::int64_t createdAt = 0, expiresAt = 0;
     std::int64_t idleExpiresAt = 0;  // last request + idle timeout (never after expiresAt)
+    bool embed = false;              // a Media Library widget token (read + upload only)
 };
 
 class Sessions {
@@ -65,9 +67,14 @@ class Sessions {
     NewSession login(const std::string &key, const std::string &ip, const std::string &userAgent);
     // nullopt: unknown, expired, idle too long, or its app was revoked / rotated. Counts as activity.
     std::optional<ActiveSession> check(const std::string &token);
-    // a session for a key that already proved itself (the Media Library widget's iframe token): any
-    // permissions, at most maxSeconds (and SESSION_MAX_HOURS)
-    NewSession issue(const Principal &p, const std::string &ip, const std::string &userAgent, int maxSeconds);
+    // a session for a key that already proved itself, at most maxSeconds (and SESSION_MAX_HOURS).
+    // kind "embed" (the Media Library widget's iframe token, 0.21.1): its own limit of tokens per key, so
+    // many page views never end the key's dashboard logins; no idle timeout (it lasts its ttl); and only
+    // the key's read + upload permissions, whatever else the key may do
+    NewSession issue(const Principal &p, const std::string &ip, const std::string &userAgent, int maxSeconds,
+                     const std::string &kind = "login");
+    // what an embed token may do with a key of these permissions
+    static unsigned embedPermissions(unsigned keyPerms);
     void logout(const std::string &token);
     std::int64_t endAllOf(const std::string &actor);  // every session of a key (after rotate / revoke)
     std::int64_t prune();                             // forget expired sessions (janitor)

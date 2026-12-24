@@ -182,6 +182,22 @@ async def run(p, view):
     await expect(page.locator('.job[data-state=done]').first).to_be_visible()
     ok(f'{w}px: Video jobs page lists the HLS job as done')
 
+    # a running job, in the server's own words (MediaJobs::list says "active"): badge + progress bar
+    async def running_job(route):
+        now = int(__import__('time').time() * 1000)
+        await route.fulfill(status=200, content_type='application/json', body=json.dumps({
+            'available': True, 'backend': 'memory', 'waiting': 0, 'active': 1, 'failed': 0,
+            'jobs': [{'key': 'derived/x/running.mp4', 'imageId': vid, 'transformation': 'w_640,f_mp4', 'state': 'active',
+                      'error': '', 'progress': 40, 'queuedAt': now - 3000, 'startedAt': now - 2000, 'finishedAt': 0}]}))
+    await page.route('**/api/v1/media/jobs?list=true', running_job)
+    await page.goto(f'{BASE}/admin/video-jobs')
+    job = page.locator('.job[data-state=active]')
+    await expect(job.locator('.job-progress')).to_be_visible()
+    await expect(job).to_contain_text('running')
+    await expect(job.locator('.job-meta')).to_contain_text('40%')
+    await page.unroute('**/api/v1/media/jobs?list=true')
+    ok(f'{w}px: Video jobs page shows a running ("active") job with its progress bar')
+
     # ---- the sound's page: waveform + audio player
     await page.goto(f'{BASE}/admin/images/{aud}')
     wave = page.locator('.preview img[alt=Waveform]')

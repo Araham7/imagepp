@@ -93,8 +93,9 @@ void storeTree(cache::TransformCache &cache, const std::string &dir, const std::
     }
 }
 
-void package(const JobSpec &s, const Probe &p, const std::string &in, cache::TransformCache &cache, const std::string &mode,
+void package(const JobSpec &s, const Probe &p, const VideoTransform &t, const std::string &in, cache::TransformCache &cache,
              const std::string &overlay) {
+    const std::string &mode = t.streaming;
     TempDir dir;
     auto rungs = ladder(p);
     // watermarks / layers: laid over the full-size picture once, then every size is made from it
@@ -109,8 +110,17 @@ void package(const JobSpec &s, const Probe &p, const std::string &in, cache::Tra
                  (mode == "dash" && p.width > 0 && p.height > 0 ? ",setdar=" + std::to_string(p.width) + "/" + std::to_string(p.height)
                                                                   : ",setsar=1") +
                  ",format=yuv420p[o" + std::to_string(i) + "]";
-    std::vector<std::string> a = {"-protocol_whitelist", "file", "-f", p.demuxer, "-i", in};
+    std::vector<std::string> a = {"-protocol_whitelist", "file"};
+    auto secs = [](std::int64_t ms) {
+        char b[32];
+        std::snprintf(b, sizeof b, "%.3f", ms / 1000.0);
+        return std::string(b);
+    };
+    if (t.startMs > 0) a.insert(a.end(), {"-ss", secs(t.startMs)});  // a trim (0.21.1), like a transcode
+    a.insert(a.end(), {"-f", p.demuxer, "-i", in});
     if (!overlay.empty()) a.insert(a.end(), {"-protocol_whitelist", "file", "-f", "png_pipe", "-i", overlay});
+    std::int64_t len = t.durationMs > 0 ? t.durationMs : t.endMs > 0 ? t.endMs - std::max<std::int64_t>(0, t.startMs) : -1;
+    if (len > 0) a.insert(a.end(), {"-t", secs(len)});
     a.insert(a.end(), {"-filter_complex", split});
     for (std::size_t i = 0; i < rungs.size(); i++) {
         auto n = std::to_string(i);
@@ -213,6 +223,19 @@ MediaJobs::MediaJobs(std::shared_ptr<storage::Storage> storage, std::shared_ptr<
     worker_->on("failed", [this](const bullmq::Job &job) {
         std::lock_guard<std::mutex> lk(m_);
         std::string key = job.data["key"].asString();
+        if (job.state != "failed") {
+            // bullmqpp says "failed" after every failed attempt; this one will be tried again (attempts: 2,
+            // 5 s later), so it is still pending: no 422, and the jobs page shows it waiting
+            known_[key] = {State::Pending, "", 0, std::chrono::steady_clock::now()};
+            if (auto it = running_.find(key); it != running_.end()) {
+                it->second.state = "waiting";
+                it->second.progress = 0;
+                it->second.error = job.failedReason;
+            }
+            std::fprintf(stderr, "⚠️  video job %s failed (attempt %d of %d, trying again): %s\n", key.c_str(), job.attemptsMade,
+                         job.opts.attempts, job.failedReason.c_str());
+            return;
+        }
         known_[key] = {State::Failed, job.failedReason, 0, std::chrono::steady_clock::now()};
         Entry e;
         auto it = running_.find(key);
@@ -251,7 +274,7 @@ void MediaJobs::process(const JobSpec &s, const std::function<void(int)> &progre
         writeFile(overlay->path(), *o);
     }
     if (t.isStreaming()) {
-        package(s, probe, src.path, *cache_, t.streaming, overlay ? overlay->path() : "");
+        package(s, probe, t, src.path, *cache_, overlay ? overlay->path() : "");
         return;
     }
     auto out = outputOf(t, probe);
@@ -272,15 +295,46 @@ MediaJobs::Status MediaJobs::status(const std::string &key) {
 
 MediaJobs::Status MediaJobs::request(const JobSpec &spec) {
     if (cache_->lookupAny(spec.key)) return {State::Done, "", 100};
+    bool recheck = false;
     {
         std::lock_guard<std::mutex> lk(m_);
         auto it = known_.find(spec.key);
         auto age = it == known_.end() ? std::chrono::hours(1) : std::chrono::steady_clock::now() - it->second.at;
         if (it != known_.end() && it->second.state == State::Failed && age < std::chrono::seconds(60))
             return {State::Failed, it->second.error, 0};
-        if (it != known_.end() && it->second.state == State::Pending && age < std::chrono::hours(2)) return {State::Pending, "", it->second.progress};
-        if (it != known_.end() && it->second.state == State::Done) known_.erase(it);  // evicted from the cache since
-        known_[spec.key] = {State::Pending, "", 0, std::chrono::steady_clock::now()};
+        if (it != known_.end() && it->second.state == State::Pending && age < std::chrono::hours(2)) {
+            if (age < std::chrono::seconds(60)) return {State::Pending, "", it->second.progress};
+            recheck = true;  // a minute on: is the job really still in the queue?
+        } else {
+            if (it != known_.end() && it->second.state == State::Done) known_.erase(it);  // evicted from the cache since
+            known_[spec.key] = {State::Pending, "", 0, std::chrono::steady_clock::now()};
+        }
+    }
+    if (recheck) {
+        // several servers share a Redis queue, but each one only hears of its own jobs: a job that failed on
+        // another server is gone from the queue while this one still thinks it is pending (0.21.1). Look
+        // at most once a minute per key, and add it again when it is gone.
+        std::optional<bullmq::Job> j;
+        try {
+            j = queue_->getJob(spec.key);
+        } catch (const std::exception &) {
+            std::lock_guard<std::mutex> lk(m_);
+            return {State::Pending, "", known_[spec.key].progress};
+        }
+        bool queued = j && j->state != "completed" && j->state != "failed";
+        bool done = !queued && cache_->lookupAny(spec.key);  // finished on another server meanwhile
+        std::lock_guard<std::mutex> lk(m_);
+        auto &k = known_[spec.key];
+        auto now = std::chrono::steady_clock::now();
+        if (queued) {
+            k.at = now;
+            return {State::Pending, "", k.progress};
+        }
+        if (done) {
+            k = {State::Done, "", 100, now};
+            return {State::Done, "", 100};
+        }
+        k = {State::Pending, "", 0, now};
     }
     bullmq::JobOptions o;
     o.jobId = spec.key;

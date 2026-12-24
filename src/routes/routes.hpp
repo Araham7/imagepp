@@ -45,7 +45,9 @@ std::string encodePath(const std::string &path);
 void aiRoutes(express::Router &r, const Services &services);
 void uploadRoutes(express::Router &r, const Services &services);  // resumable uploads (Stage 11)
 // start the jobs for these video / audio transformations of `rec` (Stage 11); one result per entry
-express::Task<express::Json> prepareMedia(const Services &services, metadata::ImageRecord rec, std::vector<std::string> list);
+// base: the start of the result URLs (deliveryBase(req): CDN_URL, PUBLIC_URL or the request's own host)
+express::Task<express::Json> prepareMedia(const Services &services, metadata::ImageRecord rec, std::vector<std::string> list,
+                                          std::string base);
 // a new version of an existing image, with its moderation and analysis (api.routes.cc).
 // expectVersion > 0: only if that is still the current version (409 otherwise)
 express::Task<metadata::ImageRecord> replaceImage(const Services &S, express::Req req, const std::string &id,

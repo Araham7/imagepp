@@ -8,7 +8,9 @@ import { useSession } from '../session.jsx';
 import { Badge, Button, Card, Empty, ErrorBox, PageHead, Spinner, Stat, useLoad, useToast } from '../ui.jsx';
 import { number } from '../util.js';
 
-const TONE = { waiting: 'plain', running: 'accent', done: 'ok', failed: 'danger', cancelled: 'warn' };
+// the server's job states: waiting | active | done | failed (a cancelled job leaves the list)
+const TONE = { waiting: 'plain', active: 'accent', done: 'ok', failed: 'danger' };
+const LABEL = { active: 'running' };
 
 function when(ms) {
   if (!ms) return '';
@@ -83,22 +85,22 @@ export default function VideoJobs() {
                 {jobs.map((j) => (
                   <div className="job" key={j.key + (j.queuedAt || '')} data-state={j.state}>
                     <div className="job-main">
-                      <Badge tone={TONE[j.state] || 'plain'}>{j.state}</Badge>
+                      <Badge tone={TONE[j.state] || 'plain'}>{LABEL[j.state] || j.state}</Badge>
                       <Link to={`/images/${encodeURIComponent(j.imageId)}`} className="job-id">
                         {j.imageId}
                       </Link>
                       <code className="job-tx">{j.transformation || 'original'}</code>
                     </div>
-                    {j.state === 'running' && (
+                    {j.state === 'active' && (
                       <div className="job-progress" aria-label={`${j.progress || 0}%`}>
                         <span style={{ width: `${j.progress || 0}%` }} />
                       </div>
                     )}
                     {j.error && <div className="job-error">{j.error}</div>}
                     <div className="job-meta muted">
-                      {j.state === 'running' ? `started ${when(j.startedAt)}, ${j.progress || 0}%` : j.finishedAt ? `${when(j.finishedAt)} · took ${took(j)}` : `queued ${when(j.queuedAt)}`}
+                      {j.state === 'active' ? `started ${when(j.startedAt)}, ${j.progress || 0}%` : j.finishedAt ? `${when(j.finishedAt)} · took ${took(j)}` : `queued ${when(j.queuedAt)}`}
                     </div>
-                    {can('write') && (j.state === 'failed' || j.state === 'cancelled' || j.state === 'waiting') && (
+                    {can('write') && (j.state === 'failed' || j.state === 'waiting') && (
                       <div className="job-actions">
                         {j.state !== 'waiting' && (
                           <Button small icon={RotateCcw} onClick={() => act('retry', j.key)}>

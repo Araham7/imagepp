@@ -355,6 +355,28 @@ std::string rejectReason(const images::AnalysisResult &r) {
     std::snprintf(buf, sizeof buf, "AI moderation: score %.2f", r.score);
     return buf;
 }
+
+// MODERATION=auto on a video or a sound, the same for an upload and a new version (0.21.1):
+// a video: AI_MODERATION_FRAMES frames spread over the whole video, the worst one decides (a frame
+// without a score keeps it pending). A sound has no pictures: AI_MODERATION_AUDIO says whether it waits
+// for a person (default) or goes out unchecked (`unchecked` true, no verdict).
+struct MediaVerdict {
+    std::optional<images::AnalysisResult> worst;
+    bool unchecked = false;
+};
+MediaVerdict moderateMedia(const images::Analyzer *analyzer, const std::string &path, const video::Probe &probe, int version) {
+    MediaVerdict out;
+    auto rank = [](const std::string &d) { return d == "rejected" ? 2 : d == "pending" ? 1 : 0; };
+    if (probe.kind == "video")
+        for (const auto &f : video::sampleFrames(path, probe, config::get().aiModerationFrames)) {
+            auto v = autoModerate(analyzer, f, version);
+            if (!out.worst || rank(v.decision) > rank(out.worst->decision) ||
+                (rank(v.decision) == rank(out.worst->decision) && v.score > out.worst->score))
+                out.worst = v;
+        }
+    if (!out.worst && probe.kind == "audio" && config::get().aiModerationAudio == "approve") out.unchecked = true;
+    return out;
+}
 }  // namespace
 
 // a new version of an existing image (PUT /images/:id and signed "replace" uploads)
@@ -373,7 +395,8 @@ express::Task<metadata::ImageRecord> replaceImage(const Services &S, express::Re
                 throw express::HttpError(409, "The image changed since you opened it (now version " + std::to_string(now->version) +
                                                   ", you edited version " + std::to_string(expectVersion) + ")");
         }
-        std::string visual;  // what the AI moderation looks at
+        std::string visual;  // what the AI moderation looks at (a picture)
+        std::optional<MediaVerdict> media;  // a video / sound under MODERATION=auto: judged like an upload
         if (v->isMedia()) {
             std::ifstream in(v->path, std::ios::binary);
             std::string head(64, '\0');
@@ -383,6 +406,9 @@ express::Task<metadata::ImageRecord> replaceImage(const Services &S, express::Re
             if (!s) throw express::HttpError(415, "Unsupported file");
             if (!video::available()) throw express::HttpError(415, "Video and audio need ffmpeg on the server (not found)");
             ingestVersion(*v, *s);
+            auto cur = meta->find(id);
+            if (mod && cur && mod->mode(cur->folder, "") == "auto")  // without the model every frame stays "pending"
+                media = moderateMedia(analyzer.get(), v->path, video::Probe::fromJson(v->media, v->info.name), cur->version + 1);
             visual = v->poster;
         } else {
             probe(*v);
@@ -392,9 +418,15 @@ express::Task<metadata::ImageRecord> replaceImage(const Services &S, express::Re
         auto r = svc->replace(id, *v);
         // new bytes in a moderated folder: someone (or the AI, MODERATION=auto) has to look again
         std::string how = mod ? mod->mode(r.folder, "") : "";
-        if (how == "auto") {
-            auto verdict = visual.empty() ? images::AnalysisResult{} : autoModerate(analyzer.get(), visual, r.version);
-            if (visual.empty()) verdict.decision = "pending";
+        if (how == "auto" && media && media->unchecked) {
+            mod->markPending(id);  // also drops cached copies of the old version
+            meta->setModeration(id, "approved", "ai", nowSeconds(), "sound: not checked (AI_MODERATION_AUDIO=approve)");
+        } else if (how == "auto") {
+            images::AnalysisResult verdict;
+            if (media && media->worst) verdict = *media->worst;  // every frame, not just the poster
+            else if (!media && !visual.empty()) verdict = autoModerate(analyzer.get(), visual, r.version);
+            if (media ? !media->worst : visual.empty()) verdict.decision = "pending";
+            verdict.version = r.version;
             mod->markPending(id);  // also drops cached copies of the old version
             if (verdict.decision != "pending")
                 meta->setModeration(id, verdict.decision, "ai", nowSeconds(), verdict.decision == "rejected" ? rejectReason(verdict) : "");
@@ -735,20 +767,9 @@ express::Router api(const Services &services) {
                 rec.media = in.probe.json();
                 if (pending) rec.moderation = "pending";
                 if (modMode == "auto") {
-                    // video: AI_MODERATION_FRAMES frames spread over the whole video, the worst one decides (a
-                    // frame without a score keeps it pending). Sound has no pictures: AI_MODERATION_AUDIO says
-                    // whether it waits for a person (default) or goes out unchecked.
-                    auto rank = [](const std::string &d) { return d == "rejected" ? 2 : d == "pending" ? 1 : 0; };
-                    std::optional<images::AnalysisResult> worst;
-                    int frames = config::get().aiModerationFrames;
-                    if (in.probe.kind == "video")
-                        for (const auto &f : video::sampleFrames(in.path, in.probe, frames)) {
-                            auto v = autoModerate(analyzer.get(), f, 1);
-                            if (!worst || rank(v.decision) > rank(worst->decision) ||
-                                (rank(v.decision) == rank(worst->decision) && v.score > worst->score))
-                                worst = v;
-                        }
-                    if (!worst && in.probe.kind == "audio" && config::get().aiModerationAudio == "approve") {
+                    auto mv = moderateMedia(analyzer.get(), in.path, in.probe, 1);
+                    auto &worst = mv.worst;
+                    if (mv.unchecked) {
                         rec.moderation = "approved";
                         rec.moderatedBy = "ai";
                         rec.moderatedAt = nowSeconds();
@@ -880,7 +901,7 @@ express::Router api(const Services &services) {
             j["duplicateOf"] = d;
         }
         if (!eagerList.empty() && out.rec.isMedia()) {
-            auto prepared = co_await prepareMedia(S, out.rec, eagerList);
+            auto prepared = co_await prepareMedia(S, out.rec, eagerList, deliveryBase(req));  // like picture eager URLs
             j["eager"] = prepared;
         } else if (!eagerList.empty()) {
             eager->enqueue(out.rec, eagerList);
@@ -1127,8 +1148,7 @@ express::Router api(const Services &services) {
         auto rec = co_await express::offload([meta, id] { return meta->find(id); });
         if (!rec) throw express::HttpError(404, "Image not found");
         if (!rec->isMedia()) throw express::HttpError(400, "prepare is for videos and audio (images are made on request, or with eager)");
-        auto out = co_await prepareMedia(S, *rec, list);
-        for (auto &e : out) e["url"] = baseUrl(req) + "/img/" + e["transformation"].asString() + "/" + rec->id;
+        auto out = co_await prepareMedia(S, *rec, list, deliveryBase(req));
         res.json(express::obj("id", rec->id, "results", out));
     });
     r.get("/media/jobs", need(Read), [S](express::Req req, express::Res res) -> express::Task<> {

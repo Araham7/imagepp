@@ -291,22 +291,45 @@ export default function VideoPlayer({ image, urlFor, poster }) {
     }
   }, [say]);
 
+  // a video from another address (CDN_URL) can't be read from a canvas: then the server makes the
+  // still (so_<time>,f_png) and it opens in a new tab
+  const serverStill = async (t, name) => {
+    try {
+      const url = await urlFor(`so_${Number(t.toFixed(2))},f_png`);
+      const a = document.createElement('a');
+      a.href = url;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.download = name;
+      a.click();
+      say('Still opened in a new tab');
+    } catch {
+      say('This still cannot be saved');
+    }
+  };
+
   const snapshot = () => {
     const v = video.current;
     if (!v || !v.videoWidth) return;
+    const t = v.currentTime;
+    const name = `${image.id}-${clock(t).replace(/:/g, '-')}.png`;
     const c = document.createElement('canvas');
     c.width = v.videoWidth;
     c.height = v.videoHeight;
-    c.getContext('2d').drawImage(v, 0, 0);
-    c.toBlob((b) => {
-      if (!b) return;
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(b);
-      a.download = `${image.id}-${clock(v.currentTime).replace(/:/g, '-')}.png`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-      say('Still saved');
-    }, 'image/png');
+    try {
+      c.getContext('2d').drawImage(v, 0, 0);
+      c.toBlob((b) => {
+        if (!b) return serverStill(t, name);
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(b);
+        a.download = name;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        say('Still saved');
+      }, 'image/png');
+    } catch {
+      serverStill(t, name);  // SecurityError: the canvas is "tainted" by a cross-origin video
+    }
   };
 
   // ---- controls show / hide

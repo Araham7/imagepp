@@ -247,18 +247,29 @@ VideoTransform parseVideoTransform(const std::string &text, const Probe &src, in
     }
 
     // video / sound out
+    // a layer component has an "l_..." part (not just "l_" somewhere: fl_no_watermark is no layer)
+    auto isLayer = [&](const std::string &comp) {
+        for (const auto &p : split(comp, ','))
+            if (p.rfind("l_", 0) == 0) return true;
+        return false;
+    };
     for (const auto &comp : comps)
         for (const auto &p : split(comp, ','))
-            if (comp.find("l_") == std::string::npos &&
+            if (!isLayer(comp) &&
                 (p.rfind("r_", 0) == 0 || p.rfind("bo_", 0) == 0 || p.rfind("d_", 0) == 0 || p.rfind("dpr_", 0) == 0 ||
                  (p.rfind("e_", 0) == 0 && p.rfind("e_grayscale", 0) != 0 && p.rfind("e_greyscale", 0) != 0 && p.rfind("e_volume", 0) != 0) ||
                  p.rfind("co_", 0) == 0 || p.rfind("x_", 0) == 0 || p.rfind("y_", 0) == 0 || p.rfind("o_", 0) == 0))
                 throw VideoTransformError("'" + p + "' works on pictures only (add f_jpg for a poster)");
     if (t.isStreaming()) {
+        // 0.21.1: a trim (so_, eo_, du_) and layers (l_...) work on streams too; sizes, codecs and the
+        // rest are the server's choice
         if (src.kind != "video") throw VideoTransformError("sp_ is for videos");
-        if (t.width || t.height || !t.format.empty() || t.startMs >= 0 || t.endMs >= 0 || t.durationMs >= 0 || t.fps || t.bitrate ||
-            !t.videoCodec.empty() || t.angle || t.grayscale || t.volume || t.mute || !t.layerComponents.empty())
-            throw VideoTransformError("sp_ takes no other options (the server picks the sizes)");
+        if (t.width || t.height || !t.format.empty() || t.fps || t.bitrate || !t.videoCodec.empty() || t.angle || t.grayscale ||
+            t.volume || t.mute)
+            throw VideoTransformError("sp_ takes only a trim (so_, eo_, du_), layers (l_) and fl_no_watermark (the server picks the sizes)");
+        if (t.endMs >= 0 && t.durationMs >= 0) throw VideoTransformError("give eo_ or du_, not both");
+        if (t.endMs >= 0 && t.endMs <= std::max<std::int64_t>(0, t.startMs)) throw VideoTransformError("eo_ must be after so_");
+        if (t.startMs >= src.durationMs) throw VideoTransformError("so_ is after the end (the file is " + std::to_string(src.durationMs / 1000.0).substr(0, 6) + " s)");
         t.format = t.streaming;
         return t;
     }

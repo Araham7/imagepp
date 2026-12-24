@@ -5,7 +5,9 @@
 
 #include <cstdlib>
 #include <ctime>
+#include <mutex>
 #include <regex>
+#include <unordered_map>
 
 #include <algorithm>
 #include <chrono>
@@ -47,7 +49,8 @@ std::string pgSql(const std::string &in) {
     replaceAll("group_concat(tag, ',')", "string_agg(tag, ',' ORDER BY tag)");
     replaceAll(" LIKE ", " ILIKE ");
     replaceAll("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY");
-    s = std::regex_replace(s, std::regex("\\bINTEGER\\b"), "BIGINT");
+    static const std::regex integer("\\bINTEGER\\b");
+    s = std::regex_replace(s, integer, "BIGINT");
     // tables that SQLite gives a hidden rowid: an explicit one
     for (const char *t : {"webhook_attempts", "sessions"}) {
         std::string head = std::string("CREATE TABLE IF NOT EXISTS ") + t + " (";
@@ -63,6 +66,23 @@ std::string pgSql(const std::string &in) {
         if (c == '?' && !quoted) out += "$" + std::to_string(++n);
         else out += c;
     }
+    return out;
+}
+
+// the translation of a statement, made once (0.21.1: was a regex run on every statement)
+std::string pgSqlCached(const char *in) {
+    static std::mutex m;
+    static std::unordered_map<std::string, std::string> done;
+    std::string key(in);
+    {
+        std::lock_guard<std::mutex> lk(m);
+        auto it = done.find(key);
+        if (it != done.end()) return it->second;
+    }
+    std::string out = pgSql(key);
+    std::lock_guard<std::mutex> lk(m);
+    if (done.size() >= 4096) done.clear();  // statements built with values in them can't grow it forever
+    done.emplace(std::move(key), out);
     return out;
 }
 
@@ -94,7 +114,7 @@ class Stmt {
   public:
     Stmt(Db *db, const char *sql) : db_(db) {
         if (isPg(db)) {
-            sql_ = pgSql(sql);
+            sql_ = pgSqlCached(sql);
             return;
         }
         if (sqlite3_prepare_v2(db->lite, sql, -1, &s_, nullptr) != SQLITE_OK)
@@ -455,6 +475,8 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) : db_(new Db) 
          "  ip TEXT NOT NULL DEFAULT '', user_agent TEXT NOT NULL DEFAULT '',"
          "  created_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)");
     exec("CREATE INDEX IF NOT EXISTS sessions_actor ON sessions(actor, created_at)");
+    // 0.21.1: Media Library widget tokens apart from dashboard logins (own limit, no idle timeout)
+    if (!hasColumn("sessions", "kind")) exec("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'login'");
     exec("CREATE TABLE IF NOT EXISTS usage_daily ("
          "  day TEXT NOT NULL, actor TEXT NOT NULL,"
          "  api_calls INTEGER NOT NULL DEFAULT 0, uploads INTEGER NOT NULL DEFAULT 0, upload_bytes INTEGER NOT NULL DEFAULT 0,"
@@ -722,6 +744,22 @@ std::int64_t SqliteMetadataStore::removeDerivedOf(const std::string &imageId) {
     s.bind(1, imageId);
     s.step();
     return changes(db_);
+}
+
+std::int64_t SqliteMetadataStore::removeDerivedPrefix(const std::string &prefix) {
+    if (prefix.empty()) return 0;
+    std::lock_guard<std::mutex> lk(m_);
+    // substr (not LIKE): ids and tokens may hold '_', which LIKE reads as a wildcard
+    std::int64_t bytes = 0;
+    {
+        Stmt s(db_, "SELECT COALESCE(SUM(bytes), 0) FROM derived WHERE substr(key, 1, ?) = ?");
+        s.bind(1, static_cast<std::int64_t>(prefix.size())).bind(2, prefix);
+        if (s.step()) bytes = s.int64(0);
+    }
+    Stmt s(db_, "DELETE FROM derived WHERE substr(key, 1, ?) = ?");
+    s.bind(1, static_cast<std::int64_t>(prefix.size())).bind(2, prefix);
+    s.step();
+    return bytes;
 }
 
 std::int64_t SqliteMetadataStore::removeAllDerived() {
@@ -1456,7 +1494,7 @@ std::int64_t SqliteMetadataStore::pruneDeliveries(std::int64_t before) {
 // ---- Stage 9: dashboard
 
 namespace {
-const char *SCOLUMNS = "token_hash, actor, salt, csrf, ip, user_agent, created_at, last_seen_at, expires_at";
+const char *SCOLUMNS = "token_hash, actor, salt, csrf, ip, user_agent, created_at, last_seen_at, expires_at, kind";
 SessionRecord readSession(const Stmt &s) {
     SessionRecord r;
     r.tokenHash = s.text(0);
@@ -1468,15 +1506,17 @@ SessionRecord readSession(const Stmt &s) {
     r.createdAt = s.int64(6);
     r.lastSeenAt = s.int64(7);
     r.expiresAt = s.int64(8);
+    r.kind = s.text(9);
+    if (r.kind.empty()) r.kind = "login";
     return r;
 }
 }  // namespace
 
 void SqliteMetadataStore::insertSession(const SessionRecord &r) {
     std::lock_guard<std::mutex> lk(m_);
-    Stmt s(db_, (std::string("INSERT INTO sessions (") + SCOLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").c_str());
+    Stmt s(db_, (std::string("INSERT INTO sessions (") + SCOLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").c_str());
     s.bind(1, r.tokenHash).bind(2, r.actor).bind(3, r.salt).bind(4, r.csrf).bind(5, r.ip).bind(6, r.userAgent);
-    s.bind(7, r.createdAt).bind(8, r.lastSeenAt).bind(9, r.expiresAt);
+    s.bind(7, r.createdAt).bind(8, r.lastSeenAt).bind(9, r.expiresAt).bind(10, r.kind.empty() ? std::string("login") : r.kind);
     s.step();
 }
 
@@ -1513,18 +1553,18 @@ std::int64_t SqliteMetadataStore::removeSessionsOf(const std::string &actor) {
 
 std::int64_t SqliteMetadataStore::pruneSessions(std::int64_t now, std::int64_t idleBefore) {
     std::lock_guard<std::mutex> lk(m_);
-    Stmt s(db_, "DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at < ?");
+    Stmt s(db_, "DELETE FROM sessions WHERE expires_at <= ? OR (kind = 'login' AND last_seen_at < ?)");
     s.bind(1, now).bind(2, idleBefore);
     s.step();
     return changes(db_);
 }
 
-void SqliteMetadataStore::trimSessions(const std::string &actor, int keep) {
+void SqliteMetadataStore::trimSessions(const std::string &actor, int keep, const std::string &kind) {
     std::lock_guard<std::mutex> lk(m_);
     Stmt s(db_,
-           "DELETE FROM sessions WHERE actor = ? AND token_hash NOT IN "
-           "(SELECT token_hash FROM sessions WHERE actor = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)");
-    s.bind(1, actor).bind(2, actor).bind(3, std::int64_t{keep});
+           "DELETE FROM sessions WHERE actor = ? AND kind = ? AND token_hash NOT IN "
+           "(SELECT token_hash FROM sessions WHERE actor = ? AND kind = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)");
+    s.bind(1, actor).bind(2, kind).bind(3, actor).bind(4, kind).bind(5, std::int64_t{keep});
     s.step();
 }
 

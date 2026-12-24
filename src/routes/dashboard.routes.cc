@@ -277,7 +277,7 @@ void dashboardRoutes(express::Router &r, const Services &services) {
         security::Principal who = p;
         auto ip = req.ip();
         auto ua = req.header("user-agent");
-        auto made = co_await express::offload([sessions, who, ip, ua, ttl] { return sessions->issue(who, ip, ua, ttl); });
+        auto made = co_await express::offload([sessions, who, ip, ua, ttl] { return sessions->issue(who, ip, ua, ttl, "embed"); });
         if (S.audit) S.audit->record(who.actor, "embed.token", "", ip, origin);
         std::string url = baseUrl(req) + "/admin/embed?mode=inline&origin=" + express::detail::uriEncode(origin) + "#token=" + made.token;
         res.set("Cache-Control", "no-store");

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <vector>
 
 namespace imagepp::cache {
@@ -26,6 +27,16 @@ std::string readHead(const std::string &path, std::size_t n) {
 }
 
 }  // namespace
+
+std::string streamFolderOf(const std::string &key) {
+    // "derived/<id>/<token>/..." -> "derived/<id>/<token>"; plain results ("derived/<id>/<fp>.<ext>") -> ""
+    if (key.rfind("derived/", 0) != 0) return "";
+    auto idEnd = key.find('/', 8);
+    if (idEnd == std::string::npos) return "";
+    auto tokenEnd = key.find('/', idEnd + 1);
+    if (tokenEnd == std::string::npos || tokenEnd == idEnd + 1) return "";
+    return key.substr(0, tokenEnd);
+}
 
 bool looksLike(const std::string &format, std::string_view h) {
     auto starts = [&](std::string_view p) { return h.size() >= p.size() && h.substr(0, p.size()) == p; };
@@ -200,8 +211,21 @@ void TransformCache::sweep() {
         auto oldest = meta_->leastRecentlyUsed(200);
         if (oldest.empty()) break;
         std::vector<std::string> keys;
+        std::set<std::string> folders;  // HLS / DASH packages done in this batch
         for (const auto &d : oldest) {
             if (bytes <= target) break;
+            // a part of a stream package goes with its whole package (playlist + every segment): a playlist
+            // whose segments are gone would be served as a hit, and the stream would break for good
+            if (auto folder = streamFolderOf(d.key); !folder.empty()) {
+                if (!folders.insert(folder).second) continue;
+                try {
+                    storage_->removePrefix(folder);
+                } catch (const std::exception &) {
+                }
+                bytes -= meta_->removeDerivedPrefix(folder + "/");
+                removed++;
+                continue;
+            }
             try {
                 storage_->remove(d.key);
             } catch (const std::exception &) {

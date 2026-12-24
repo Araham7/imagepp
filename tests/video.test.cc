@@ -83,6 +83,14 @@ int main() {
     check(mp3.isAudioOut() && mp3.bitrate == 96000, "the sound of a video, 96k");
     auto hls = parseVideoTransform("sp_hls", clip(), 4096);
     check(hls.isStreaming() && hls.streaming == "hls", "sp_hls");
+    auto trimmed = parseVideoTransform("so_1,du_1.5,sp_hls/l_logo,g_south_east", clip(), 4096);
+    check(trimmed.isStreaming() && trimmed.startMs == 1000 && trimmed.durationMs == 1500 && trimmed.layerComponents.size() == 1,
+          "sp_ with a trim and a layer (0.21.1)");
+    check(trimmed.canonical() != hls.canonical(), "a trimmed stream is another package");
+    check(refused([&] { parseVideoTransform("sp_hls,w_320", clip(), 4096); }), "sp_ refuses a size");
+    check(refused([&] { parseVideoTransform("sp_hls,so_99", clip(), 4096); }), "sp_ refuses so_ after the end");
+    check(refused([&] { parseVideoTransform("r_20,fl_no_watermark,f_mp4", clip(), 4096); }),
+          "fl_ is no layer: r_ with fl_no_watermark on a video is refused, not ignored");
     auto l = parseVideoTransform("w_320,f_mp4/l_logo,g_north_west,w_0.25", clip(), 4096);
     check(l.layerComponents.size() == 1 && l.layerComponents[0].rfind("l_logo", 0) == 0, "a layer component");
     check(parseVideoTransform("a_90,e_grayscale,ac_none,fps_15,e_volume:50,f_mp4", clip(), 4096).angle == 90, "turn, grey, mute, fps, volume");

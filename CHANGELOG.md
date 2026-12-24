@@ -6,6 +6,57 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-24 — Bug fixes for video, streams, embed tokens and scale out
+
+### Fixed
+- **Video jobs page**: a running job never showed its progress bar or "started …" line (the page
+  looked for the state `running`, the server sends `active`). It now shows as "running" with its bar.
+- **HLS / DASH and a full cache**: the cache sweep could delete some segments of a stream package and
+  keep its playlist, which then answered as a hit while the parts were 404 (the stream broke for
+  good). A package is now evicted as a whole.
+- **Videos on S3 read whole into memory**: a range bigger than `REMOTE_RANGE_SIZE` (new, 8 MB;
+  browsers start a `<video>` with `bytes=0-`) is answered with its first 8 MB as 206, and a request
+  without `Range` goes through a temporary file (also `HEAD` reads nothing). Local storage is unchanged.
+- **Embed tokens** (`POST /api/v1/embed/token`): each token counted as one of the key's 20 dashboard
+  sessions, so a shop page asking for a token per page view logged out that key's dashboard logins.
+  Tokens now have their own limit (1000 per key), last their `ttl` (no 30-minute idle timeout), and
+  may only **read** and **upload**, whatever else the key may do (an admin key's token could do every
+  admin call). A key with only `read` (+ `upload`) now gets a working token (it was refused at once).
+- **Streams with a trim or layers**: `sp_hls` / `sp_dash` refused every other option, while the SDK
+  (`streamUrl()`, `<Video streaming>`) sends a trim and overlays. `so_ eo_ du_` and `l_` layers now
+  work on streams (a trimmed or layered stream is its own package); sizes and codecs are still refused.
+- **A job that fails once** was shown as failed (422, "failed" on the jobs page) for a minute although
+  it was tried again 5 s later and could work: it now stays pending (202, "waiting") until its second
+  try is over.
+- **Several servers sharing a Redis queue**: a job that failed on another server stayed "pending" on
+  this one for up to 2 hours. A minute on, the server checks whether the job is still in the queue
+  and adds it again if it is gone. A server on PostgreSQL without `REDIS_URL` now warns at start that
+  each server has its own job queue.
+- **CDN tags on upload mapping URLs** (`/img/…/@shop/products/shoe.jpg`): they carried only
+  `ipp-all`, so purging the image left its mapping URLs at the CDN. They now carry the image's tag.
+- **New versions of videos and sounds under `MODERATION=auto`** were judged on the poster only (a
+  sound always waited): they are now judged like an upload (`AI_MODERATION_FRAMES` frames over the
+  whole video, `AI_MODERATION_AUDIO` for sounds).
+- **Eager video URLs** in an upload answer were relative (`/img/…`) without `PUBLIC_URL`; they now
+  start like picture eager URLs (`CDN_URL`, `PUBLIC_URL` or the request's host). `/prepare` uses
+  `CDN_URL` too now, like every other URL imagepp hands out.
+- A video URL with a picture-only option next to `fl_no_watermark` (`r_20,fl_no_watermark,f_mp4`)
+  ignored the option (`fl_` was taken for a layer `l_`); it is now refused (400) like without the flag.
+- "Save frame" in the dashboard player failed when the video came from `CDN_URL` (a cross-origin
+  canvas): the server makes the still then (`so_<time>,f_png`, opens in a new tab).
+- PostgreSQL: each statement was translated (with a regex) every time it ran; translations are kept now.
+- Cluster messages over PostgreSQL's 8000-byte NOTIFY limit were dropped silently; they now go with
+  their type and image id, and the server logs it.
+
+### Removed
+- 20 Python wheel files (`*.whl`, 32 MB, test tools) that were committed at the repository's root by
+  mistake in 0.19. They stay in the git history.
+
+### Docs
+- README: what `sp_` takes, the retry of failed jobs, coarse job progress, `REMOTE_RANGE_SIZE`,
+  `REDIS_URL` on every server, one PostgreSQL connection per server, sequential pieces of one resumable
+  upload, `g_face` on a video acting as center, embed token permissions.
+
 ## [0.21.0] - 2026-12-24 — Video player, video jobs, Media Library inline, Redis bus
 
 ### Added

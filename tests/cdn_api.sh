@@ -101,6 +101,15 @@ AK="Authorization: Bearer $(echo "$APP" | J "d['id']+':'+d['secret']")"
 SURL=$(curl -fs -H "$AK" -H "$JS" -d '{"id":"cdnpic2","transformation":"w_20"}' "$B/api/v1/sign/url" | J "d['url']")
 case "$SURL" in https://cdn.example.com/img/s--*) ;; *) fail "signed url host: $SURL" ;; esac
 ok "GET /api/v1/cdn status; bad body 400; only admin keys purge (403); signed URLs on the CDN host"
+# 0.21.1: an upload mapping's URLs carry the fetched image's tag (the origin is this server itself)
+curl -fs -H "$H" -F file=@"$FIX/photo.png" -F id=mapsrc "$B/api/v1/upload" >/dev/null
+curl -fs -X PUT -H "$H" -H "$JS" -d "{\"origin\":\"http://127.0.0.1:$PORT/img/\",\"allowPrivate\":true}" "$B/api/v1/mappings/self" >/dev/null ||
+    fail "mapping"
+HD=$(curl -fs -D - -o /dev/null "$B/img/w_20/@self/mapsrc") || fail "mapped image"
+MID=$(curl -fs -H "$H" "$B/api/v1/images?folder=self" | J "d['images'][0]['id']")
+echo "$HD" | grep -qi "^cache-tag: ipp-$MID,ipp-all" && echo "$HD" | grep -qi "^surrogate-key: ipp-$MID ipp-all" || fail "mapping tags ($MID): $HD"
+curl -fs -D - -o /dev/null "$B/img/@self/mapsrc" | grep -qi "^cache-tag: ipp-$MID,ipp-all" || fail "mapping tags, cached original"
+ok "upload mapping URLs (/img/w_20/@self/...) carry the image's own tag, so purging the image purges them"
 stop
 
 # ---- Fastly, and a CDN that fails

@@ -114,6 +114,19 @@ curl -fs -H "$H" "$B/api/v1/moderation?status=pending" | J "[i['id'] for i in d[
 R=$(curl -fs -H "$H" -X PUT -F "file=@$FIX/coffee.jpg" "$B/api/v1/images/$(curl -fs -H "$H" "$B/api/v1/images?folder=ugc&sort=created_at&order=asc&limit=1" | J "d['images'][0]['id']")")
 echo "$R" | J "d['version']==2 and d['moderation']['status']=='rejected' and d['analysis']['version']==2" | grep -q True \
     && ok "auto: a replace is scored again" || fail "auto replace: $R"
+# 0.21.1: a new version of a video is judged on frames over its whole length, like an upload (was: the poster only)
+if grep -q "🎬 Video: on" "$WORK"/*.log 2>/dev/null || command -v ffmpeg >/dev/null; then
+    ffmpeg -v error -y -loop 1 -t 3 -i "$FIX/cat.jpg" -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p" -r 10 -c:v libx264 -preset ultrafast "$WORK/cat.mp4"
+    ffmpeg -v error -y -loop 1 -t 1 -i "$FIX/cat.jpg" -loop 1 -t 3 -i "$FIX/coffee.jpg" -filter_complex \
+        "[0:v]scale=640:480,setsar=1[a];[1:v]scale=640:480,setsar=1[b];[a][b]concat=n=2:v=1:a=0,format=yuv420p" -r 10 -c:v libx264 -preset ultrafast "$WORK/mixed.mp4"
+    VU=$(curl -fs -H "$H" -F "file=@$WORK/mixed.mp4" -F folder=ugc "$B/api/v1/upload") || fail "video upload"
+    UP=$(echo "$VU" | J "d['moderation']['status']")
+    [ "$UP" != approved ] || fail "the test video should not pass: $VU"
+    VID=$(curl -fs -H "$H" -F "file=@$WORK/cat.mp4" -F folder=ugc "$B/api/v1/upload" | J "d['id']")
+    R=$(curl -fs -H "$H" -X PUT -F "file=@$WORK/mixed.mp4" "$B/api/v1/images/$VID")
+    [ "$(echo "$R" | J "d['version'],d['moderation']['status']")" = "2 $UP" ] || fail "video replace judged on the poster only: $R (upload: $UP)"
+    ok "auto: a replaced video is judged on frames over its whole length, like an upload ($UP)"
+fi
 # a preset can ask for auto moderation outside the folders
 curl -fs -H "$H" -H "$JS" -d '{"moderation":"auto"}' -X PUT "$B/api/v1/presets/scored" >/dev/null
 U=$(curl -fs -H "$H" -F "file=@$FIX/coffee.jpg" -F preset=scored "$B/api/v1/upload")

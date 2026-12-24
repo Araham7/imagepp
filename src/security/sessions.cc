@@ -101,7 +101,14 @@ NewSession Sessions::login(const std::string &rawKey, const std::string &ip, con
     return out;
 }
 
-NewSession Sessions::issue(const Principal &principal, const std::string &ip, const std::string &userAgent, int maxSeconds) {
+unsigned Sessions::embedPermissions(unsigned keyPerms) {
+    if (keyPerms & Admin) return Read | Upload;
+    return keyPerms & (Read | Upload);
+}
+
+NewSession Sessions::issue(const Principal &principal, const std::string &ip, const std::string &userAgent, int maxSeconds,
+                           const std::string &kind) {
+    const bool embed = kind == "embed";
     const Principal *p = &principal;
     std::string salt = auth_->sessionSalt(p->actor);
     if (salt.empty()) throw express::HttpError(401, "Wrong key: use API_KEY or an app's appId:secret");
@@ -109,6 +116,7 @@ NewSession Sessions::issue(const Principal &principal, const std::string &ip, co
     out.token = crypto::randomBytes(32).toString("base64url");
     out.csrf = crypto::randomBytes(24).toString("base64url");
     out.principal = *p;
+    if (embed) out.principal.perms = embedPermissions(p->perms);
     auto t = now();
     out.expiresAt = t + std::min(maxSeconds, opt_.maxSeconds);
 
@@ -121,8 +129,9 @@ NewSession Sessions::issue(const Principal &principal, const std::string &ip, co
     rec.userAgent = printable(userAgent, 300);
     rec.createdAt = rec.lastSeenAt = t;
     rec.expiresAt = out.expiresAt;
+    rec.kind = embed ? "embed" : "login";
     meta_->insertSession(rec);
-    meta_->trimSessions(p->actor, opt_.maxPerActor);
+    meta_->trimSessions(p->actor, embed ? opt_.maxEmbedPerActor : opt_.maxPerActor, rec.kind);
     {
         std::lock_guard<std::mutex> lk(m_);
         if (cache_.size() > 10000) cache_.clear();
@@ -154,10 +163,15 @@ std::optional<ActiveSession> Sessions::check(const std::string &token) {
         meta_->removeSession(h);
         return std::nullopt;
     };
-    if (t >= c->rec.expiresAt || t - c->rec.lastSeenAt >= opt_.idleSeconds) return drop();
+    const bool embed = c->rec.kind == "embed";
+    if (t >= c->rec.expiresAt || (!embed && t - c->rec.lastSeenAt >= opt_.idleSeconds)) return drop();
     auto p = auth_->current(c->rec.actor, c->rec.salt);
     if (!p) return drop();
-    if (!(p->perms & (Admin | Moderate))) return drop();  // its permissions were cut since the login
+    if (embed) {
+        p->perms = embedPermissions(p->perms);
+        if (!(p->perms & Read)) return drop();  // the key lost "read" since the token was made
+    } else if (!(p->perms & (Admin | Moderate)))
+        return drop();  // its permissions were cut since the login
 
     c->rec.lastSeenAt = t;
     bool write = t - c->lastWrite >= 60;
@@ -180,7 +194,8 @@ std::optional<ActiveSession> Sessions::check(const std::string &token) {
     s.csrf = c->rec.csrf;
     s.createdAt = c->rec.createdAt;
     s.expiresAt = c->rec.expiresAt;
-    s.idleExpiresAt = std::min(c->rec.expiresAt, t + opt_.idleSeconds);
+    s.idleExpiresAt = embed ? c->rec.expiresAt : std::min(c->rec.expiresAt, t + opt_.idleSeconds);
+    s.embed = embed;
     return s;
 }
 
@@ -209,7 +224,7 @@ std::int64_t Sessions::prune() {
         std::lock_guard<std::mutex> lk(m_);
         for (auto it = cache_.begin(); it != cache_.end();) {
             const auto &r = it->second.rec;
-            it = (t >= r.expiresAt || t - r.lastSeenAt >= opt_.idleSeconds) ? cache_.erase(it) : std::next(it);
+            it = (t >= r.expiresAt || (r.kind != "embed" && t - r.lastSeenAt >= opt_.idleSeconds)) ? cache_.erase(it) : std::next(it);
         }
         auto cutoff = t - opt_.loginWindowSeconds;
         for (auto it = fails_.begin(); it != fails_.end();)

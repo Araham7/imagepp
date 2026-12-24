@@ -58,6 +58,15 @@ for _ in $(seq 1 40); do [ "$(cat "$WORK/a.log" "$WORK/b.log" | grep -c "👑")"
 [ "$(cat "$WORK/a.log" "$WORK/b.log" | grep -c "👑")" = 1 ] || fail "leaders: $(grep -h "👑" "$WORK"/*.log)"
 LEADER=$(grep -l "👑" "$WORK/a.log" >/dev/null && echo A || echo B)
 ok "two servers on one database: exactly one leader ($LEADER)"
+if grep -q "🎬 Video: on" "$WORK/a.log"; then
+    if [ -z "${REDIS_URL:-}" ]; then
+        grep -q "Video jobs: METADATA_DRIVER=postgres (several servers?) but no REDIS_URL" "$WORK/a.log" || fail "no warning about the job queue"
+        ok "video jobs without REDIS_URL on a shared database: the server warns (each server has its own queue)"
+    else
+        ! grep -q "but no REDIS_URL" "$WORK/a.log" || fail "warning with REDIS_URL set"
+        ok "video jobs with REDIS_URL: one shared queue, no warning"
+    fi
+fi
 
 # ---- the same library from both
 ID=$(curl -fs -H "$H" -F file=@"$FIX/scene.jpg" -F folder=shop "$A/api/v1/upload" | J "d['id']")
