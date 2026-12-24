@@ -20,6 +20,7 @@ are inside the image under `/usr/share/doc/<package>/copyright`.
 | [WordNet 3.0](https://wordnet.princeton.edu/) (Princeton) | the tag groups in `src/ai/imagenet_tags.inc` (generated) | WordNet License (BSD-style) |
 | [FFmpeg](https://ffmpeg.org/) (`ffmpeg`, `ffprobe` programs, Ubuntu build) with x264, x265, libvpx, libopus, libvorbis, libmp3lame, libdav1d, libaom … | video and sound: probing, metadata removal, transcodes, posters, waveforms, HLS / DASH (Stage 11) | GPL-2.0-or-later as built by Ubuntu (FFmpeg itself LGPL-2.1-or-later; x264 / x265 GPL-2.0-or-later) |
 | [bullmqpp](https://github.com/Araham7/bullmqpp) + [hiredis](https://github.com/redis/hiredis) | the video job queue (memory or Redis) | MIT / BSD-3-Clause |
+| [libpq](https://www.postgresql.org/) (PostgreSQL client library) | `METADATA_DRIVER=postgres`, clusters (Stage 8b) | PostgreSQL License (MIT-style) |
 | [qpdf](https://qpdf.sourceforge.io/) | removing PDF scripts, attachments and metadata | Apache-2.0 |
 | [libcurl](https://curl.se/) | uploads from a URL, webhooks | curl license (MIT-style) |
 | [SQLite](https://sqlite.org/) + `sqlite3` tool | metadata database, backup snapshots | public domain |

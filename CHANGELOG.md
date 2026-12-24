@@ -6,6 +6,32 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-24 — Scale out (Stage 8b)
+
+### Added
+- **S3-compatible storage** (`STORAGE_DRIVER=s3`, `S3_*`): AWS S3, MinIO, Cloudflare R2, Backblaze B2 …
+  AWS Signature V4 over libcurl + OpenSSL (checked against AWS's published example), files streamed
+  up and down, ranged reads for video seeking, batch deletes, retries on network errors and 5xx.
+- **PostgreSQL metadata** (`METADATA_DRIVER=postgres`, `DATABASE_URL`): the same SQL as SQLite,
+  translated (parameters, upserts, case-insensitive search, JSON context search); the tables are made
+  at the first start under an advisory lock.
+- **Several servers** on one PostgreSQL: a leader (advisory lock) runs webhook sending, trash and
+  rejected-image clean-up, the cache size limit and pruning; another server takes over when it stops.
+  Live events and watermark / named-transformation changes reach every server (LISTEN / NOTIFY).
+  `UPLOAD_SESSIONS_DIR` for resumable uploads on a shared folder.
+- **CDN mode**: `Cache-Tag` / `Surrogate-Key` on `/img`; changed images are purged by tag at
+  Cloudflare, Fastly or a signed webhook (`CDN_PROVIDER`, `CDN_*`); `CDN_URL` in every URL handed out;
+  `GET /api/v1/cdn`, `POST /api/v1/cdn/purge`.
+- **Upload mappings**: `/img/[tx/]@<mapping>/<path>` fetches a picture from the mapping's origin the
+  first time (SSRF-safe, cleaned, moderated, one fetch for many requests, misses remembered 60 s);
+  `GET/PUT/DELETE /api/v1/mappings`.
+- Tests: `cdn_api.sh`, `mappings_api.sh`, `cluster_api.sh` (two servers), and CI runs the API tests
+  again on PostgreSQL and on S3 (moto).
+
+### Changed
+- Watermarks and named transformations can be read again at run time (`reload()`).
+- The Docker image has `libpq5`.
+
 ## [0.19.0] - 2026-12-24 — Video and sound (Stage 11)
 
 Needs `ffmpeg` (+ `ffprobe`) on the server for videos and sounds (the Docker image has it), and

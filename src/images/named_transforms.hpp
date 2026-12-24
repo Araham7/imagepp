@@ -32,6 +32,7 @@ class NamedTransforms {
     // validate + save (throws std::invalid_argument / image::TransformError)
     metadata::NamedTransformRecord save(const std::string &name, const std::string &transformation, bool allowUnsigned);
     bool remove(const std::string &name);
+    void reload();  // read them again from the database (another imagepp server changed them)
     std::vector<metadata::NamedTransformRecord> list() const;
 
   private:

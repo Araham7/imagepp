@@ -6,6 +6,7 @@
 
 #include "cache/transform_cache.hpp"
 #include "cdn/cdn.hpp"
+#include "cluster/cluster.hpp"
 #include "images/analysis.hpp"
 #include "images/eager.hpp"
 #include "images/image_service.hpp"
@@ -45,6 +46,7 @@ struct Services {
     std::shared_ptr<images::Analyzer> analyzer;         // AI tags / text / moderation score (Stage 10d)
     std::shared_ptr<cdn::Cdn> cdn;                      // CDN tags + purges (Stage 8b)
     std::shared_ptr<images::Mappings> mappings;         // fetch from an origin on first request (Stage 8b)
+    std::shared_ptr<cluster::Cluster> cluster;          // several servers: leader + messages (Stage 8b; postgres only)
 };
 
 void buildApp(express::App &app, const Services &services);  // config::load() must have run

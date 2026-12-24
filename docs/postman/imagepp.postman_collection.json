@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "44d3b9d3-8514-527a-bd6a-b1a8607fc4d8",
     "name": "imagepp API",
-    "description": "Every imagepp route (v0.19.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\nKey requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).",
+    "description": "Every imagepp route (v0.20.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\nKey requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -3592,6 +3592,163 @@
             "auth": {
               "type": "noauth"
             }
+          }
+        }
+      ]
+    },
+    {
+      "name": "12c \u00b7 Scale out: CDN + upload mappings (0.20)",
+      "description": "Stage 8b. CDN purges need CDN_PROVIDER; mappings need nothing else.",
+      "item": [
+        {
+          "name": "CDN status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/cdn",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "cdn"
+              ]
+            },
+            "description": "Provider, purges sent / failed, the last error (admin)."
+          }
+        },
+        {
+          "name": "Purge images at the CDN now",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/cdn/purge",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "cdn",
+                "purge"
+              ]
+            },
+            "description": "{\"all\": true} purges the ipp-all tag. Without wait: queued (202).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ids\": [\n    \"{{imageId}}\"\n  ],\n  \"wait\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Create / change an upload mapping",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/mappings/old-site",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "mappings",
+                "old-site"
+              ]
+            },
+            "description": "/img/[tx/]@old-site/<path> fetches <origin><path> the first time, then serves it like an upload.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"origin\": \"https://upload.wikimedia.org/wikipedia/commons/\",\n  \"folder\": \"old-site\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Upload mappings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/mappings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "mappings"
+              ]
+            },
+            "description": ""
+          }
+        },
+        {
+          "name": "A picture through the mapping (fetched once)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/w_400,f_auto/@old-site/a/a9/Example.jpg",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "w_400,f_auto",
+                "@old-site",
+                "a",
+                "a9",
+                "Example.jpg"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Delete the mapping (fetched pictures stay)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/mappings/old-site",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "mappings",
+                "old-site"
+              ]
+            },
+            "description": ""
           }
         }
       ]

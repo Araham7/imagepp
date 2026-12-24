@@ -1,3 +1,4 @@
+#include "cluster/cluster.hpp"
 #include "images/moderation.hpp"
 
 #include <express/express.hpp>
@@ -81,7 +82,7 @@ void Moderation::markPending(const std::string &id) {
 
 std::vector<metadata::ImageRecord> Moderation::sweepRejected() {
     std::vector<metadata::ImageRecord> out;
-    if (opt_.rejectedTrashDays <= 0 || !images_) return out;
+    if (opt_.rejectedTrashDays <= 0 || !images_ || !cluster::isLeader()) return out;
     auto before = nowSeconds() - static_cast<std::int64_t>(opt_.rejectedTrashDays) * 86400;
     for (int round = 0; round < 50; round++) {
         auto batch = meta_->moderatedBefore("rejected", before, 100);

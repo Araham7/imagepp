@@ -40,6 +40,7 @@ const Config &load(const std::string &envFile) {
     c.tmpDir = env::get("TMP_DIR", "./data/tmp");
     c.metadataDriver = env::get("METADATA_DRIVER", "sqlite");
     c.dbPath = env::get("DB_PATH", "./data/imagepp.db");
+    c.databaseUrl = env::get("DATABASE_URL");
     c.maxUploadSize = env::get("MAX_UPLOAD_SIZE", "5mb");
     c.maxDimension = static_cast<int>(env::getInt("MAX_DIMENSION", 8000));
     c.maxTransformDimension = static_cast<int>(env::getInt("MAX_TRANSFORM_DIMENSION", 2500));
@@ -132,6 +133,7 @@ const Config &load(const std::string &envFile) {
     c.maxMediaSize = env::get("MAX_MEDIA_SIZE", "500mb");
     c.uploadChunkSize = env::get("UPLOAD_CHUNK_SIZE", "8mb");
     c.uploadSessionHours = static_cast<int>(env::getInt("UPLOAD_SESSION_HOURS", 24));
+    c.uploadSessionsDir = env::get("UPLOAD_SESSIONS_DIR");
     c.maxVideoDimension = static_cast<int>(env::getInt("MAX_VIDEO_DIMENSION", 4096));
     c.maxMediaDuration = static_cast<int>(env::getInt("MAX_MEDIA_DURATION", 3600));
     c.mediaTimeout = static_cast<int>(env::getInt("MEDIA_TIMEOUT", 600));
@@ -244,8 +246,10 @@ const Config &load(const std::string &envFile) {
             throw std::runtime_error("S3_ENDPOINT must start with https:// or http://");
         if (!c.s3Prefix.empty()) storage::validateKey(c.s3Prefix);
     }
-    if (c.metadataDriver != "sqlite")
-        throw std::runtime_error("METADATA_DRIVER '" + c.metadataDriver + "' is not supported yet (only 'sqlite')");
+    if (c.metadataDriver != "sqlite" && c.metadataDriver != "postgres")
+        throw std::runtime_error("METADATA_DRIVER must be sqlite or postgres (not '" + c.metadataDriver + "')");
+    if (c.metadataDriver == "postgres" && c.databaseUrl.rfind("postgres://", 0) != 0 && c.databaseUrl.rfind("postgresql://", 0) != 0)
+        throw std::runtime_error("METADATA_DRIVER=postgres needs DATABASE_URL=postgres://user:password@host:5432/database");
     try {
         if (express::parseBytes(c.maxUploadSize) == 0) throw std::invalid_argument("zero");
     } catch (const std::exception &) {

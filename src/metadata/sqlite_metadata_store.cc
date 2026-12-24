@@ -1,6 +1,11 @@
 #include "metadata/sqlite_metadata_store.hpp"
 
+#include <libpq-fe.h>
 #include <sqlite3.h>
+
+#include <cstdlib>
+#include <ctime>
+#include <regex>
 
 #include <algorithm>
 #include <chrono>
@@ -12,42 +17,157 @@ namespace imagepp::metadata {
 
 namespace {
 
-// RAII prepared statement
+// ---- one connection: SQLite (a file) or PostgreSQL (Stage 8b). The SQL below is written once, for
+// SQLite; pgSql() turns it into PostgreSQL ( ? -> $n, INSERT OR IGNORE -> ON CONFLICT DO NOTHING,
+// LIKE -> ILIKE (SQLite's LIKE ignores case), group_concat -> string_agg, INTEGER -> BIGINT ...).
+}  // namespace
+
+struct Db {
+    sqlite3 *lite = nullptr;
+    PGconn *pg = nullptr;
+    std::int64_t changes = 0;  // rows the last statement changed
+    std::string url;
+};
+
+namespace {
+
+bool isPg(const Db *db) { return db->pg != nullptr; }
+
+std::string pgSql(const std::string &in) {
+    std::string s = in;
+    auto replaceAll = [&](const std::string &from, const std::string &to) {
+        std::size_t p = 0;
+        while ((p = s.find(from, p)) != std::string::npos) {
+            s.replace(p, from.size(), to);
+            p += to.size();
+        }
+    };
+    bool ignore = s.find("INSERT OR IGNORE INTO") != std::string::npos;
+    replaceAll("INSERT OR IGNORE INTO", "INSERT INTO");
+    replaceAll("group_concat(tag, ',')", "string_agg(tag, ',' ORDER BY tag)");
+    replaceAll(" LIKE ", " ILIKE ");
+    replaceAll("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY");
+    s = std::regex_replace(s, std::regex("\\bINTEGER\\b"), "BIGINT");
+    // tables that SQLite gives a hidden rowid: an explicit one
+    for (const char *t : {"webhook_attempts", "sessions"}) {
+        std::string head = std::string("CREATE TABLE IF NOT EXISTS ") + t + " (";
+        if (s.rfind(head, 0) == 0) s.insert(head.size(), "rowid BIGSERIAL, ");
+    }
+    if (ignore) s += " ON CONFLICT DO NOTHING";
+    // ? -> $1, $2 ... (outside quotes)
+    std::string out;
+    int n = 0;
+    bool quoted = false;
+    for (char c : s) {
+        if (c == '\'') quoted = !quoted;
+        if (c == '?' && !quoted) out += "$" + std::to_string(++n);
+        else out += c;
+    }
+    return out;
+}
+
+void pgCheck(Db *db) {
+    if (PQstatus(db->pg) != CONNECTION_OK) {
+        PQreset(db->pg);
+        if (PQstatus(db->pg) != CONNECTION_OK) throw MetadataError(std::string("postgres: ") + PQerrorMessage(db->pg));
+    }
+}
+
+PGresult *pgRun(Db *db, const std::string &sql, const std::vector<std::string> &params) {
+    pgCheck(db);
+    std::vector<const char *> values;
+    for (const auto &p : params) values.push_back(p.c_str());
+    PGresult *r = PQexecParams(db->pg, sql.c_str(), static_cast<int>(values.size()), nullptr, values.data(), nullptr, nullptr, 0);
+    auto st = PQresultStatus(r);
+    if (st != PGRES_COMMAND_OK && st != PGRES_TUPLES_OK) {
+        std::string msg = PQresultErrorMessage(r);
+        PQclear(r);
+        throw MetadataError("postgres: " + msg);
+    }
+    const char *ct = PQcmdTuples(r);
+    db->changes = ct && *ct ? std::strtoll(ct, nullptr, 10) : 0;
+    return r;
+}
+
+// a prepared statement (SQLite) / a query with parameters (PostgreSQL)
 class Stmt {
   public:
-    Stmt(sqlite3 *db, const char *sql) : db_(db) {
-        if (sqlite3_prepare_v2(db, sql, -1, &s_, nullptr) != SQLITE_OK)
-            throw MetadataError(std::string("sqlite prepare failed: ") + sqlite3_errmsg(db));
+    Stmt(Db *db, const char *sql) : db_(db) {
+        if (isPg(db)) {
+            sql_ = pgSql(sql);
+            return;
+        }
+        if (sqlite3_prepare_v2(db->lite, sql, -1, &s_, nullptr) != SQLITE_OK)
+            throw MetadataError(std::string("sqlite prepare failed: ") + sqlite3_errmsg(db->lite));
     }
-    ~Stmt() { sqlite3_finalize(s_); }
+    ~Stmt() {
+        if (s_) sqlite3_finalize(s_);
+        if (res_) PQclear(res_);
+    }
     Stmt(const Stmt &) = delete;
     Stmt &operator=(const Stmt &) = delete;
 
     Stmt &bind(int i, const std::string &v) {
-        sqlite3_bind_text(s_, i, v.data(), static_cast<int>(v.size()), SQLITE_TRANSIENT);
+        if (!s_) {
+            if (params_.size() < static_cast<std::size_t>(i)) params_.resize(i);
+            params_[i - 1] = v;
+        } else
+            sqlite3_bind_text(s_, i, v.data(), static_cast<int>(v.size()), SQLITE_TRANSIENT);
         return *this;
     }
     Stmt &bind(int i, std::int64_t v) {
+        if (!s_) return bind(i, std::to_string(v));
         sqlite3_bind_int64(s_, i, v);
         return *this;
     }
     bool step() {  // true: a row is ready
+        if (!s_) {
+            if (!res_) {
+                res_ = pgRun(db_, sql_, params_);
+                row_ = 0;
+            } else
+                row_++;
+            return row_ < PQntuples(res_);
+        }
         int rc = sqlite3_step(s_);
         if (rc == SQLITE_ROW) return true;
-        if (rc == SQLITE_DONE) return false;
-        throw MetadataError(std::string("sqlite: ") + sqlite3_errmsg(db_));
+        if (rc == SQLITE_DONE) {
+            db_->changes = sqlite3_changes(db_->lite);
+            return false;
+        }
+        throw MetadataError(std::string("sqlite: ") + sqlite3_errmsg(db_->lite));
+    }
+    void reset() {  // run again with new bindings
+        if (s_) sqlite3_reset(s_);
+        if (res_) PQclear(res_);
+        res_ = nullptr;
     }
     std::string text(int col) const {
+        if (!s_) return PQgetisnull(res_, row_, col) ? std::string() : std::string(PQgetvalue(res_, row_, col), PQgetlength(res_, row_, col));
         auto *p = sqlite3_column_text(s_, col);
         return p ? std::string(reinterpret_cast<const char *>(p), sqlite3_column_bytes(s_, col)) : std::string();
     }
-    std::int64_t int64(int col) const { return sqlite3_column_int64(s_, col); }
-    sqlite3_stmt *raw() { return s_; }
+    std::int64_t int64(int col) const {
+        if (!s_) {
+            if (PQgetisnull(res_, row_, col)) return 0;
+            const char *v = PQgetvalue(res_, row_, col);
+            if (v[0] == 't' && v[1] == 0) return 1;  // a boolean
+            if (v[0] == 'f' && v[1] == 0) return 0;
+            return static_cast<std::int64_t>(std::strtod(v, nullptr));  // integers, and numeric sums
+        }
+        return sqlite3_column_int64(s_, col);
+    }
 
   private:
-    sqlite3 *db_;
+    Db *db_;
     sqlite3_stmt *s_ = nullptr;
+    std::string sql_;
+    std::vector<std::string> params_;
+    PGresult *res_ = nullptr;
+    int row_ = 0;
 };
+
+std::int64_t changes(Db *db) { return db->changes; }
 
 const char *COLUMNS =
     "id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, updated_at, deleted_at, "
@@ -135,48 +255,76 @@ VersionRecord readVersion(const Stmt &s) {
     return v;
 }
 
-// BEGIN IMMEDIATE ... COMMIT, rolled back if anything throws
+void rawExec(Db *db, const std::string &sql) {
+    if (isPg(db)) {
+        PQclear(pgRun(db, pgSql(sql), {}));
+        return;
+    }
+    char *err = nullptr;
+    if (sqlite3_exec(db->lite, sql.c_str(), nullptr, nullptr, &err) != SQLITE_OK) {
+        std::string msg = err ? err : "unknown error";
+        sqlite3_free(err);
+        throw MetadataError("sqlite: " + msg);
+    }
+}
+
+// BEGIN IMMEDIATE ... COMMIT (PostgreSQL: BEGIN), rolled back if anything throws
 template <class F>
-void transaction(sqlite3 *db, F &&f) {
-    auto run = [db](const char *sql) {
-        char *err = nullptr;
-        if (sqlite3_exec(db, sql, nullptr, nullptr, &err) != SQLITE_OK) {
-            std::string msg = err ? err : "unknown error";
-            sqlite3_free(err);
-            throw MetadataError("sqlite: " + msg);
-        }
-    };
-    run("BEGIN IMMEDIATE");
+void transaction(Db *db, F &&f) {
+    rawExec(db, isPg(db) ? "BEGIN" : "BEGIN IMMEDIATE");
     try {
         f();
-        run("COMMIT");
+        rawExec(db, "COMMIT");
     } catch (...) {
-        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        try {
+            rawExec(db, "ROLLBACK");
+        } catch (...) {
+        }
         throw;
     }
 }
 
 }  // namespace
 
-SqliteMetadataStore::SqliteMetadataStore(const std::string &path) {
-    namespace fs = std::filesystem;
-    fs::path p(path);
-    if (p.has_parent_path()) {
-        std::error_code ec;
-        fs::create_directories(p.parent_path(), ec);
-        if (ec) throw MetadataError("cannot create folder for " + path + ": " + ec.message());
+SqliteMetadataStore::SqliteMetadataStore(const std::string &path) : db_(new Db) {
+    if (path.rfind("postgres://", 0) == 0 || path.rfind("postgresql://", 0) == 0) {
+        db_->url = path;
+        db_->pg = PQconnectdb(path.c_str());
+        if (PQstatus(db_->pg) != CONNECTION_OK) {
+            std::string msg = PQerrorMessage(db_->pg);
+            PQfinish(db_->pg);
+            delete db_;
+            db_ = nullptr;
+            throw MetadataError("cannot connect to PostgreSQL: " + msg);
+        }
+        exec("SET client_min_messages = warning");
+        // one server makes the tables at a time (several imagepp servers may start together)
+        exec("SELECT pg_advisory_lock(728374)");
+    } else {
+        namespace fs = std::filesystem;
+        fs::path p(path);
+        if (p.has_parent_path()) {
+            std::error_code ec;
+            fs::create_directories(p.parent_path(), ec);
+            if (ec) {
+                delete db_;
+                db_ = nullptr;
+                throw MetadataError("cannot create folder for " + path + ": " + ec.message());
+            }
+        }
+        if (sqlite3_open_v2(path.c_str(), &db_->lite, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr) !=
+            SQLITE_OK) {
+            std::string msg = db_->lite ? sqlite3_errmsg(db_->lite) : "out of memory";
+            sqlite3_close(db_->lite);
+            delete db_;
+            db_ = nullptr;
+            throw MetadataError("cannot open database " + path + ": " + msg);
+        }
+        sqlite3_busy_timeout(db_->lite, 5000);
+        exec("PRAGMA journal_mode=WAL");   // readers don't block the writer
+        exec("PRAGMA synchronous=NORMAL");  // safe with WAL, much faster than FULL
+        exec("PRAGMA foreign_keys=ON");
     }
-    if (sqlite3_open_v2(path.c_str(), &db_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr) !=
-        SQLITE_OK) {
-        std::string msg = db_ ? sqlite3_errmsg(db_) : "out of memory";
-        sqlite3_close(db_);
-        db_ = nullptr;
-        throw MetadataError("cannot open database " + path + ": " + msg);
-    }
-    sqlite3_busy_timeout(db_, 5000);
-    exec("PRAGMA journal_mode=WAL");   // readers don't block the writer
-    exec("PRAGMA synchronous=NORMAL");  // safe with WAL, much faster than FULL
-    exec("PRAGMA foreign_keys=ON");
     exec("CREATE TABLE IF NOT EXISTS images ("
          "  id            TEXT PRIMARY KEY,"
          "  format        TEXT NOT NULL,"
@@ -312,26 +460,30 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) {
          "  api_calls INTEGER NOT NULL DEFAULT 0, uploads INTEGER NOT NULL DEFAULT 0, upload_bytes INTEGER NOT NULL DEFAULT 0,"
          "  deliveries INTEGER NOT NULL DEFAULT 0, renders INTEGER NOT NULL DEFAULT 0, cache_hits INTEGER NOT NULL DEFAULT 0,"
          "  bytes_served INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, actor))");
+    if (isPg(db_)) exec("SELECT pg_advisory_unlock(728374)");
 }
 
+std::string SqliteMetadataStore::driver() const { return isPg(db_) ? "postgres" : "sqlite"; }
+
 bool SqliteMetadataStore::hasColumn(const char *table, const char *column) const {
+    if (isPg(db_)) {
+        Stmt s(db_, "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?");
+        s.bind(1, std::string(table)).bind(2, std::string(column));
+        return s.step();
+    }
     Stmt s(db_, (std::string("SELECT 1 FROM pragma_table_info('") + table + "') WHERE name = ?").c_str());
     s.bind(1, std::string(column));
     return s.step();
 }
 
 SqliteMetadataStore::~SqliteMetadataStore() {
-    if (db_) sqlite3_close(db_);
+    if (!db_) return;
+    if (db_->lite) sqlite3_close(db_->lite);
+    if (db_->pg) PQfinish(db_->pg);
+    delete db_;
 }
 
-void SqliteMetadataStore::exec(const char *sql) const {
-    char *err = nullptr;
-    if (sqlite3_exec(db_, sql, nullptr, nullptr, &err) != SQLITE_OK) {
-        std::string msg = err ? err : "unknown error";
-        sqlite3_free(err);
-        throw MetadataError("sqlite: " + msg);
-    }
-}
+void SqliteMetadataStore::exec(const char *sql) const { rawExec(db_, sql); }
 
 void SqliteMetadataStore::insert(const ImageRecord &r) {
     std::lock_guard<std::mutex> lk(m_);
@@ -377,7 +529,7 @@ bool SqliteMetadataStore::remove(const std::string &id) {
     Stmt s(db_, "DELETE FROM images WHERE id = ?");
     s.bind(1, id);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 std::vector<ImageRecord> SqliteMetadataStore::list(int limit, int offset) const {
@@ -401,7 +553,7 @@ bool SqliteMetadataStore::setDeleted(const std::string &id, std::int64_t when) {
     Stmt s(db_, "UPDATE images SET deleted_at = ? WHERE id = ?");
     s.bind(1, when).bind(2, id);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 std::vector<ImageRecord> SqliteMetadataStore::listTrash(int limit, int offset) const {
@@ -452,7 +604,7 @@ void SqliteMetadataStore::replaceCurrent(const ImageRecord &c, const VersionReco
         u.bind(12, std::int64_t{std::max(1, c.pages)}).bind(13, c.durationMs).bind(14, std::int64_t{c.loop});
         u.bind(15, c.analysis).bind(16, c.ocrText).bind(17, c.media).bind(18, c.id);
         u.step();
-        if (sqlite3_changes(db_) == 0) throw MetadataError("replace: image " + c.id + " does not exist");
+        if (changes(db_) == 0) throw MetadataError("replace: image " + c.id + " does not exist");
     });
 }
 
@@ -478,7 +630,7 @@ bool SqliteMetadataStore::removeVersion(const std::string &id, int version) {
     Stmt s(db_, "DELETE FROM image_versions WHERE image_id = ? AND version = ?");
     s.bind(1, id).bind(2, std::int64_t{version});
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 bool SqliteMetadataStore::rename(const std::string &from, const std::string &to) {
@@ -497,7 +649,7 @@ bool SqliteMetadataStore::rename(const std::string &from, const std::string &to)
         } catch (const MetadataError &) {
             throw MetadataError("an image with id '" + to + "' already exists");
         }
-        changed = sqlite3_changes(db_) > 0;
+        changed = changes(db_) > 0;
     });
     return changed;
 }
@@ -518,7 +670,7 @@ void SqliteMetadataStore::touchDerived(const std::vector<std::string> &keys, std
     try {
         Stmt s(db_, "UPDATE derived SET last_access = ? WHERE key = ?");
         for (const auto &k : keys) {
-            sqlite3_reset(s.raw());
+            s.reset();
             s.bind(1, when).bind(2, k);
             s.step();
         }
@@ -553,7 +705,7 @@ void SqliteMetadataStore::removeDerived(const std::vector<std::string> &keys) {
     try {
         Stmt s(db_, "DELETE FROM derived WHERE key = ?");
         for (const auto &k : keys) {
-            sqlite3_reset(s.raw());
+            s.reset();
             s.bind(1, k);
             s.step();
         }
@@ -569,14 +721,14 @@ std::int64_t SqliteMetadataStore::removeDerivedOf(const std::string &imageId) {
     Stmt s(db_, "DELETE FROM derived WHERE image_id = ?");
     s.bind(1, imageId);
     s.step();
-    return sqlite3_changes(db_);
+    return changes(db_);
 }
 
 std::int64_t SqliteMetadataStore::removeAllDerived() {
     std::lock_guard<std::mutex> lk(m_);
     Stmt s(db_, "DELETE FROM derived");
     s.step();
-    return sqlite3_changes(db_);
+    return changes(db_);
 }
 
 void SqliteMetadataStore::healthCheck() const {
@@ -587,6 +739,7 @@ void SqliteMetadataStore::healthCheck() const {
 
 std::shared_ptr<MetadataStore> make(const config::Config &c) {
     if (c.metadataDriver == "sqlite") return std::make_shared<SqliteMetadataStore>(c.dbPath);
+    if (c.metadataDriver == "postgres") return std::make_shared<SqliteMetadataStore>(c.databaseUrl);
     throw MetadataError("unknown metadata driver '" + c.metadataDriver + "'");
 }
 
@@ -595,7 +748,7 @@ bool SqliteMetadataStore::setAccess(const std::string &id, const std::string &ac
     Stmt s(db_, "UPDATE images SET access = ? WHERE id = ?");
     s.bind(1, access).bind(2, id);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 void SqliteMetadataStore::insertApp(const AppRecord &a) {
@@ -627,7 +780,7 @@ bool SqliteMetadataStore::updateApp(const AppRecord &a) {
     Stmt s(db_, "UPDATE apps SET name = ?, permissions = ?, salt = ?, revoked_at = ? WHERE id = ?");
     s.bind(1, a.name).bind(2, a.permissions).bind(3, a.salt).bind(4, a.revokedAt).bind(5, a.id);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 void SqliteMetadataStore::touchApp(const std::string &id, std::int64_t when) {
@@ -699,7 +852,7 @@ std::int64_t SqliteMetadataStore::pruneAudit(std::int64_t before) {
     Stmt s(db_, "DELETE FROM audit_log WHERE at < ?");
     s.bind(1, before);
     s.step();
-    return sqlite3_changes(db_);
+    return changes(db_);
 }
 
 // ---------------------------------------------------------------- Stage 5
@@ -742,7 +895,7 @@ struct Where {
     }
 };
 
-Where searchWhere(const SearchQuery &q) {
+Where searchWhere(const SearchQuery &q, bool pg) {
     Where w;
     w.sql = " WHERE deleted_at = 0";
     if (q.folder) {
@@ -767,10 +920,11 @@ Where searchWhere(const SearchQuery &q) {
     if (!q.moderation.empty()) w.text(" AND moderation = ?", q.moderation);
     if (!q.contentHash.empty()) w.text(" AND content_hash = ?", q.contentHash);
     if (!q.contextKey.empty()) {
-        std::string path = "$.\"" + q.contextKey + "\"";
-        if (q.contextValue.empty()) w.text(" AND context != '' AND json_extract(context, ?) IS NOT NULL", path);
+        std::string path = pg ? q.contextKey : "$.\"" + q.contextKey + "\"";
+        const char *field = pg ? "(context::jsonb ->> ?)" : "json_extract(context, ?)";
+        if (q.contextValue.empty()) w.text((std::string(" AND context != '' AND ") + field + " IS NOT NULL").c_str(), path);
         else {
-            w.text(" AND context != '' AND json_extract(context, ?) = ?", path);
+            w.text((std::string(" AND context != '' AND ") + field + " = ?").c_str(), path);
             w.texts.push_back(q.contextValue);
             w.kinds.push_back('t');
         }
@@ -804,7 +958,7 @@ std::vector<ImageRecord> SqliteMetadataStore::search(const SearchQuery &q) const
     for (const char *c : sorts)
         if (q.sort == c) sort = c;
     std::lock_guard<std::mutex> lk(m_);
-    Where w = searchWhere(q);
+    Where w = searchWhere(q, isPg(db_));
     std::string dir = q.ascending ? " ASC" : " DESC";
     Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images" + w.sql + " ORDER BY " + sort + dir + ", id" + dir +
                  " LIMIT ? OFFSET ?")
@@ -818,7 +972,7 @@ std::vector<ImageRecord> SqliteMetadataStore::search(const SearchQuery &q) const
 
 std::int64_t SqliteMetadataStore::countSearch(const SearchQuery &q) const {
     std::lock_guard<std::mutex> lk(m_);
-    Where w = searchWhere(q);
+    Where w = searchWhere(q, isPg(db_));
     Stmt s(db_, ("SELECT COUNT(*) FROM images" + w.sql).c_str());
     w.bind(s);
     s.step();
@@ -830,7 +984,7 @@ bool SqliteMetadataStore::setFolder(const std::string &id, const std::string &fo
     Stmt s(db_, "UPDATE images SET folder = ? WHERE id = ?");
     s.bind(1, folder).bind(2, id);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 std::int64_t SqliteMetadataStore::moveFolder(const std::string &from, const std::string &to) {
@@ -840,13 +994,13 @@ std::int64_t SqliteMetadataStore::moveFolder(const std::string &from, const std:
         Stmt a(db_, "UPDATE images SET folder = ? WHERE folder = ?");
         a.bind(1, to).bind(2, from);
         a.step();
-        n += sqlite3_changes(db_);
+        n += changes(db_);
         if (!from.empty()) {
             // sub-folders: "from/x/y" -> "to/x/y"
             Stmt b(db_, "UPDATE images SET folder = ? || substr(folder, ?) WHERE folder LIKE ? ESCAPE '\\'");
             b.bind(1, to).bind(2, static_cast<std::int64_t>(from.size() + 1)).bind(3, likeEscape(from) + "/%");
             b.step();
-            n += sqlite3_changes(db_);
+            n += changes(db_);
         }
     });
     return n;
@@ -910,7 +1064,7 @@ bool SqliteMetadataStore::setContext(const std::string &id, const std::string &j
     Stmt s(db_, "UPDATE images SET context = ? WHERE id = ?");
     s.bind(1, json).bind(2, id);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 bool SqliteMetadataStore::setPlaceholder(const std::string &id, const std::string &dataUri) {
@@ -918,7 +1072,7 @@ bool SqliteMetadataStore::setPlaceholder(const std::string &id, const std::strin
     Stmt s(db_, "UPDATE images SET placeholder = ? WHERE id = ?");
     s.bind(1, dataUri).bind(2, id);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 std::vector<ImageRecord> SqliteMetadataStore::findByHash(const std::string &hash) const {
@@ -986,7 +1140,7 @@ bool SqliteMetadataStore::removeMapping(const std::string &name) {
     Stmt s(db_, "DELETE FROM mappings WHERE name = ?");
     s.bind(1, name);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 bool SqliteMetadataStore::removePreset(const std::string &name) {
@@ -994,7 +1148,7 @@ bool SqliteMetadataStore::removePreset(const std::string &name) {
     Stmt s(db_, "DELETE FROM presets WHERE name = ?");
     s.bind(1, name);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 void SqliteMetadataStore::upsertNamedTransform(const NamedTransformRecord &n) {
@@ -1028,7 +1182,7 @@ bool SqliteMetadataStore::removeNamedTransform(const std::string &name) {
     Stmt s(db_, "DELETE FROM named_transforms WHERE name = ?");
     s.bind(1, name);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 void SqliteMetadataStore::upsertWatermark(const WatermarkRecord &w) {
@@ -1053,7 +1207,7 @@ bool SqliteMetadataStore::removeWatermark(const std::string &name) {
     Stmt s(db_, "DELETE FROM watermarks WHERE name = ?");
     s.bind(1, name);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 // ---------------------------------------------------------------- AI analysis (Stage 10d)
@@ -1063,7 +1217,7 @@ bool SqliteMetadataStore::setAnalysis(const std::string &id, int version, const 
     Stmt s(db_, "UPDATE images SET analysis = ?, ocr_text = ? WHERE id = ? AND version = ?");
     s.bind(1, analysis).bind(2, ocrText).bind(3, id).bind(4, std::int64_t{version});
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 // ---------------------------------------------------------------- moderation (Stage 10c)
@@ -1074,7 +1228,7 @@ bool SqliteMetadataStore::setModeration(const std::string &id, const std::string
     Stmt s(db_, "UPDATE images SET moderation = ?, moderated_by = ?, moderated_at = ?, moderation_reason = ? WHERE id = ?");
     s.bind(1, status).bind(2, by).bind(3, at).bind(4, reason).bind(5, id);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 std::vector<ImageRecord> SqliteMetadataStore::moderatedBefore(const std::string &status, std::int64_t before, int limit) const {
@@ -1173,7 +1327,7 @@ bool SqliteMetadataStore::removeWebhook(const std::string &id) {
         Stmt w(db_, "DELETE FROM webhooks WHERE id = ?");
         w.bind(1, id);
         w.step();
-        changed = sqlite3_changes(db_) > 0;
+        changed = changes(db_) > 0;
     });
     return changed;
 }
@@ -1188,8 +1342,16 @@ void SqliteMetadataStore::insertDeliveries(std::vector<WebhookDelivery> &deliver
                    "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
             s.bind(1, d.webhookId).bind(2, d.eventId).bind(3, d.type).bind(4, d.payload).bind(5, d.status);
             s.bind(6, std::int64_t{d.attempts}).bind(7, d.nextAttemptAt).bind(8, d.createdAt);
-            s.step();
-            d.id = sqlite3_last_insert_rowid(db_);
+            if (isPg(db_)) {
+                // PostgreSQL: the new id comes back with RETURNING
+                Stmt r(db_, "SELECT currval(pg_get_serial_sequence('webhook_deliveries', 'id'))");
+                s.step();
+                r.step();
+                d.id = r.int64(0);
+            } else {
+                s.step();
+                d.id = sqlite3_last_insert_rowid(db_->lite);
+            }
         }
     });
 }
@@ -1269,7 +1431,7 @@ bool SqliteMetadataStore::resetDelivery(std::int64_t id, std::int64_t when) {
     Stmt s(db_, "UPDATE webhook_deliveries SET status = 'pending', next_attempt_at = ?, attempts = 0 WHERE id = ?");
     s.bind(1, when).bind(2, id);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 std::int64_t SqliteMetadataStore::pruneDeliveries(std::int64_t before) {
@@ -1286,7 +1448,7 @@ std::int64_t SqliteMetadataStore::pruneDeliveries(std::int64_t before) {
         Stmt d(db_, "DELETE FROM webhook_deliveries WHERE status != 'pending' AND created_at < ?");
         d.bind(1, before);
         d.step();
-        removed = sqlite3_changes(db_);
+        removed = changes(db_);
     });
     return removed;
 }
@@ -1338,7 +1500,7 @@ bool SqliteMetadataStore::removeSession(const std::string &tokenHash) {
     Stmt s(db_, "DELETE FROM sessions WHERE token_hash = ?");
     s.bind(1, tokenHash);
     s.step();
-    return sqlite3_changes(db_) > 0;
+    return changes(db_) > 0;
 }
 
 std::int64_t SqliteMetadataStore::removeSessionsOf(const std::string &actor) {
@@ -1346,7 +1508,7 @@ std::int64_t SqliteMetadataStore::removeSessionsOf(const std::string &actor) {
     Stmt s(db_, "DELETE FROM sessions WHERE actor = ?");
     s.bind(1, actor);
     s.step();
-    return sqlite3_changes(db_);
+    return changes(db_);
 }
 
 std::int64_t SqliteMetadataStore::pruneSessions(std::int64_t now, std::int64_t idleBefore) {
@@ -1354,7 +1516,7 @@ std::int64_t SqliteMetadataStore::pruneSessions(std::int64_t now, std::int64_t i
     Stmt s(db_, "DELETE FROM sessions WHERE expires_at <= ? OR last_seen_at < ?");
     s.bind(1, now).bind(2, idleBefore);
     s.step();
-    return sqlite3_changes(db_);
+    return changes(db_);
 }
 
 void SqliteMetadataStore::trimSessions(const std::string &actor, int keep) {
@@ -1371,8 +1533,8 @@ LibraryStats SqliteMetadataStore::libraryStats(std::int64_t since) const {
     LibraryStats st;
     {
         Stmt s(db_,
-               "SELECT count(*), coalesce(sum(bytes), 0), coalesce(sum(access = 'private'), 0), "
-               "coalesce(sum(moderation = 'pending'), 0), coalesce(sum(moderation = 'rejected'), 0) "
+               "SELECT count(*), coalesce(sum(bytes), 0), coalesce(sum(CASE WHEN access = 'private' THEN 1 ELSE 0 END), 0), "
+               "coalesce(sum(CASE WHEN moderation = 'pending' THEN 1 ELSE 0 END), 0), coalesce(sum(CASE WHEN moderation = 'rejected' THEN 1 ELSE 0 END), 0) "
                "FROM images WHERE deleted_at = 0");
         s.step();
         st.images = s.int64(0);
@@ -1411,10 +1573,17 @@ LibraryStats SqliteMetadataStore::libraryStats(std::int64_t since) const {
     }
     {
         Stmt s(db_,
-               "SELECT date(created_at, 'unixepoch') AS d, count(*) FROM images WHERE created_at >= ? "
-               "GROUP BY d ORDER BY d");
+               "SELECT created_at / 86400 AS d, count(*) FROM images WHERE created_at >= ? "
+               "GROUP BY created_at / 86400 ORDER BY d");
         s.bind(1, since);
-        while (s.step()) st.uploadsPerDay.emplace_back(s.text(0), s.int64(1));
+        while (s.step()) {  // days since 1970 -> "YYYY-MM-DD" (UTC), the same in SQLite and PostgreSQL
+            std::time_t t = static_cast<std::time_t>(s.int64(0) * 86400);
+            std::tm tm{};
+            gmtime_r(&t, &tm);
+            char buf[16];
+            std::strftime(buf, sizeof buf, "%Y-%m-%d", &tm);
+            st.uploadsPerDay.emplace_back(buf, s.int64(1));
+        }
     }
     return st;
 }
@@ -1465,10 +1634,10 @@ void SqliteMetadataStore::addUsage(const std::vector<UsageRow> &rows) {
             Stmt s(db_,
                    "INSERT INTO usage_daily (day, actor, api_calls, uploads, upload_bytes, deliveries, renders, cache_hits, bytes_served) "
                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(day, actor) DO UPDATE SET "
-                   "api_calls = api_calls + excluded.api_calls, uploads = uploads + excluded.uploads, "
-                   "upload_bytes = upload_bytes + excluded.upload_bytes, deliveries = deliveries + excluded.deliveries, "
-                   "renders = renders + excluded.renders, cache_hits = cache_hits + excluded.cache_hits, "
-                   "bytes_served = bytes_served + excluded.bytes_served");
+                   "api_calls = usage_daily.api_calls + excluded.api_calls, uploads = usage_daily.uploads + excluded.uploads, "
+                   "upload_bytes = usage_daily.upload_bytes + excluded.upload_bytes, deliveries = usage_daily.deliveries + excluded.deliveries, "
+                   "renders = usage_daily.renders + excluded.renders, cache_hits = usage_daily.cache_hits + excluded.cache_hits, "
+                   "bytes_served = usage_daily.bytes_served + excluded.bytes_served");
             s.bind(1, r.day).bind(2, r.actor).bind(3, r.apiCalls).bind(4, r.uploads).bind(5, r.uploadBytes);
             s.bind(6, r.deliveries).bind(7, r.renders).bind(8, r.cacheHits).bind(9, r.bytesServed);
             s.step();
@@ -1504,7 +1673,7 @@ std::int64_t SqliteMetadataStore::pruneUsage(const std::string &beforeDay) {
     Stmt s(db_, "DELETE FROM usage_daily WHERE day < ?");
     s.bind(1, beforeDay);
     s.step();
-    return sqlite3_changes(db_);
+    return changes(db_);
 }
 
 }  // namespace imagepp::metadata

@@ -1,3 +1,4 @@
+#include <map>
 #include "images/named_transforms.hpp"
 
 #include <stdexcept>
@@ -13,7 +14,15 @@ bool isTransformName(const std::string &n) {
 
 NamedTransforms::NamedTransforms(std::shared_ptr<metadata::MetadataStore> meta, int maxDimension)
     : meta_(std::move(meta)), maxDimension_(maxDimension) {
-    for (auto &n : meta_->listNamedTransforms()) byName_[n.name] = n;
+    reload();
+}
+
+void NamedTransforms::reload() {
+    std::map<std::string, metadata::NamedTransformRecord> fresh;
+    for (auto &n : meta_->listNamedTransforms()) fresh[n.name] = n;
+    std::lock_guard<std::mutex> lk(m_);
+    byName_.clear();
+    for (auto &[k, v] : fresh) byName_[k] = v;
 }
 
 std::optional<std::string> NamedTransforms::lookup(const std::string &name) const {

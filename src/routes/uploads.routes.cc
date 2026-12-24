@@ -37,7 +37,12 @@ std::int64_t now() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-std::string dir() { return config::get().tmpDir + "/uploads"; }
+// UPLOAD_SESSIONS_DIR: several servers behind a load balancer share one folder (NFS ...), or the
+// balancer keeps a client on one server (sticky sessions)
+std::string dir() {
+    const auto &c = config::get();
+    return c.uploadSessionsDir.empty() ? c.tmpDir + "/uploads" : c.uploadSessionsDir;
+}
 
 bool validSid(const std::string &s) {
     static const std::regex re("^[A-Za-z0-9]{32}$");

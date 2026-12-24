@@ -81,7 +81,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libqpdf29t64 libcurl4t64 libsqlite3-0 libuuid1 zlib1g \
       libopencv-objdetect406t64 libopencv-imgproc406t64 libopencv-core406t64 opencv-data \
       libopencv-dnn406t64 libopencv-photo406t64 libtesseract5 tesseract-ocr-eng \
-      ffmpeg libhiredis1.1.0 \
+      ffmpeg libhiredis1.1.0 libpq5 \
       fonts-dejavu-core fontconfig \
       sqlite3 rclone \
     && rm -rf /var/lib/apt/lists/* \

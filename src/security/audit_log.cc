@@ -1,3 +1,4 @@
+#include "cluster/cluster.hpp"
 #include "security/audit_log.hpp"
 
 #include <chrono>
@@ -58,7 +59,7 @@ void AuditLog::loop() {
             cv_.wait_for(lk, std::chrono::seconds(1), [this] { return stopping_ || queue_.size() >= 100; });
         }
         flush();
-        if (retentionDays_ > 0 && std::chrono::steady_clock::now() - lastPrune > std::chrono::hours(1)) {
+        if (retentionDays_ > 0 && cluster::isLeader() && std::chrono::steady_clock::now() - lastPrune > std::chrono::hours(1)) {
             lastPrune = std::chrono::steady_clock::now();
             try {
                 meta_->pruneAudit(nowSeconds() - static_cast<std::int64_t>(retentionDays_) * 86400);

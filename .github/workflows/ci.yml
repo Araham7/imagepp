@@ -81,6 +81,15 @@ jobs:
           tests/cdn_api.sh build/imagepp
           tests/mappings_api.sh build/imagepp
 
+      - name: PostgreSQL metadata + two servers in a cluster - the API tests again with METADATA_DRIVER=postgres
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -c "CREATE USER imagepp PASSWORD 'imagepp' SUPERUSER;"
+          for t in dashboard media replace cdn mappings cluster; do
+            sudo -u postgres createdb -O imagepp "t_$t"
+            METADATA_DRIVER=postgres DATABASE_URL="postgres://imagepp:imagepp@127.0.0.1:5432/t_$t" tests/${t}_api.sh build/imagepp
+          done
+
       - name: S3 storage (moto) - the API tests again with STORAGE_DRIVER=s3
         run: |
           pip install --break-system-packages "moto[server]==5.2.*" boto3 || pip install "moto[server]==5.2.*" boto3

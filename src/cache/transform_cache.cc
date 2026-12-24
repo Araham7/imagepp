@@ -1,3 +1,4 @@
+#include "cluster/cluster.hpp"
 #include "cache/transform_cache.hpp"
 
 #include <express/crypto.hpp>
@@ -190,6 +191,7 @@ void TransformCache::sweep() {
     if (!opt_.enabled) return;
     std::lock_guard<std::mutex> lk(sweepMutex_);
     flushAccess();
+    if (!cluster::isLeader()) return;  // several servers share the cache: the leader keeps it in size
     auto s = meta_->derivedStats();
     if (static_cast<std::uint64_t>(s.bytes) <= opt_.maxBytes) return;
     auto target = static_cast<std::int64_t>(opt_.maxBytes / 10 * 9);

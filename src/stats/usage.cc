@@ -1,3 +1,4 @@
+#include "cluster/cluster.hpp"
 #include "stats/usage.hpp"
 
 #include <chrono>
@@ -97,7 +98,7 @@ void Usage::flush() {
         }
         throw;
     }
-    if (retentionDays_ > 0) {
+    if (retentionDays_ > 0 && cluster::isLeader()) {
         std::string today = dayOf(nowSeconds());
         if (today != prunedDay_) {
             meta_->pruneUsage(dayOf(nowSeconds() - static_cast<std::int64_t>(retentionDays_) * 86400));

@@ -7,7 +7,8 @@
 Self-hosted image and video service in C++20 — Cloudinary-style uploads and URL transforms, built on
 [Express++](https://github.com/Araham7/expresspp) (Drogon underneath).
 
-> Status: **0.19 — video and sound** (resumable uploads, ffmpeg transcodes, trims, posters, waveforms,
+> Status: **0.20 — scale out**: S3 / MinIO / R2 storage, PostgreSQL, several servers, CDN purges and
+> upload mappings ([details](#scale-out-s3-postgresql-cdn-several-servers)), after **0.19 — video and sound** (resumable uploads, ffmpeg transcodes, trims, posters, waveforms,
 > HLS / DASH, watermarks on video, a job queue; [details](#video-and-sound)) and an embeddable
 > [Media Library widget](#media-library-widget), on top of **AI on the CPU** (auto-tags, OCR search, auto moderation, background removal,
 > auto-enhance, object removal; [details](#ai-on-the-cpu)), the dashboard at `/admin`,
@@ -806,6 +807,75 @@ Limits: `MAX_MEDIA_SIZE`, `MAX_MEDIA_DURATION`, `MAX_VIDEO_DIMENSION`; each ffmp
 playlists) and is stopped with its children when it takes too long. A sound can't become a picture
 except as `fl_waveform`; AI editing and object removal are for pictures (415).
 
+## Scale out: S3, PostgreSQL, CDN, several servers
+
+One small server with a folder and a SQLite file is the default and stays the simplest. When you
+outgrow it, each part can be swapped with settings only:
+
+```mermaid
+flowchart LR
+  user[visitors] --> cdn[CDN: Cloudflare / Fastly]
+  cdn --> lb[load balancer]
+  lb --> a[imagepp A - leader]
+  lb --> b[imagepp B]
+  a & b --> pg[(PostgreSQL: metadata)]
+  a & b --> s3[(S3 / MinIO / R2: files)]
+  a & b -. "LISTEN / NOTIFY" .- pg
+  a -. "purge by tag" .-> cdn
+```
+
+**S3-compatible storage** (`STORAGE_DRIVER=s3`): AWS S3, MinIO, Cloudflare R2, Backblaze B2, Wasabi …
+Requests are signed with AWS Signature V4 (no SDK); big files go up and down streamed from disk,
+video seeking uses ranged reads, a folder is deleted in batches. Objects stay private: imagepp
+delivers them.
+
+```bash
+STORAGE_DRIVER=s3 S3_BUCKET=imagepp S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com S3_REGION=auto \
+S3_ACCESS_KEY_ID=... S3_SECRET_ACCESS_KEY=... S3_PREFIX=prod   # S3_ENDPOINT empty = AWS (bucket.s3.<region>.amazonaws.com)
+```
+
+**PostgreSQL** (`METADATA_DRIVER=postgres DATABASE_URL=postgres://user:pass@host:5432/imagepp`): the
+same tables and queries as SQLite; the tables are made at the first start (one server at a time).
+
+**Several servers**: point them at the same PostgreSQL and the same bucket. They find each other
+through the database (no extra service): one **leader** (a PostgreSQL advisory lock) does the work
+that must happen once — sending webhooks, emptying the trash, keeping the cache in size, pruning —
+and another takes over within seconds when it stops. Live events reach every dashboard, and a
+changed watermark or named transformation is used by all servers at once (LISTEN / NOTIFY). Video
+jobs can share one queue with `REDIS_URL`. Resumable uploads keep their pieces in
+`UPLOAD_SESSIONS_DIR`: a shared folder, or sticky sessions at the load balancer.
+
+**CDN mode**: every `/img` answer carries `Cache-Tag: ipp-<id>,ipp-all` and `Surrogate-Key: ipp-<id>
+ipp-all`. When an image changes (new version, deleted, renamed, made private, rejected, its cache
+cleared) imagepp purges its tag at the CDN; watermark / named-transformation / folder changes purge
+`ipp-all`. Purges are gathered for `CDN_PURGE_DELAY` ms and tried 3 times. `CDN_URL` puts the CDN's
+host in every URL imagepp hands out.
+
+```bash
+CDN_PROVIDER=cloudflare CDN_ZONE_ID=... CDN_API_TOKEN=...      # a token with "Cache Purge"
+CDN_PROVIDER=fastly CDN_SERVICE_ID=... CDN_API_TOKEN=...
+CDN_PROVIDER=webhook CDN_PURGE_URL=https://... CDN_API_TOKEN=<16+ chars>   # {"tags", "ids", "all"}, X-Imagepp-Signature: sha256=<HMAC>
+CDN_URL=https://cdn.example.com
+GET  /api/v1/cdn                                # provider, purges sent / failed, last error
+POST /api/v1/cdn/purge {"ids": ["abc"]} | {"all": true}, "wait": true   # by hand
+```
+
+### Upload mappings
+
+Moving from another image host or an old site? Let imagepp fetch each picture the first time it is
+asked for, then keep it:
+
+```bash
+PUT /api/v1/mappings/shop {"origin": "https://old-shop.example.com/media/", "folder": "shop"}
+GET /img/w_400,f_auto/@shop/products/shoe-12.jpg
+#   first time: fetches https://old-shop.example.com/media/products/shoe-12.jpg, stores it as image
+#   shop-<16 hex> in folder "shop" (context.source = that URL), then serves it like any upload
+```
+
+The fetch is SSRF-safe (private addresses only with `"allowPrivate": true`), at most `MAX_UPLOAD_SIZE`,
+cleaned of GPS / EXIF and moderated like an upload; many requests at once make one fetch; a missing
+file (404) or an origin error is remembered for 60 s. Deleting a mapping keeps what it fetched.
+
 ## Dashboard (Stage 9)
 
 Open **`https://<your server>/admin`** and log in with `API_KEY` (or an app key with `admin` or
@@ -940,6 +1010,9 @@ A Postman collection with every route is in [`docs/postman/`](docs/postman/).
 | `POST /api/v1/uploads` · `HEAD/PATCH/DELETE /api/v1/uploads/:sid` | resumable upload in pieces (tus 1.0); finish with `POST /api/v1/upload` + `upload=<sid>` | 201 · 204 · 400 · 401 · 403 · 404 · 409 · 413 · 415 · 507 |
 | `POST /api/v1/images/:id/prepare` 🔑 | queue video results ahead `{"transformations": [...]}` | 200 · 400 · 401 · 403 · 404 |
 | `GET /api/v1/media/jobs` 🔑    | the video job queue: waiting, active, failed  | 200 · 401                         |
+| `GET /api/v1/cdn` · `POST /api/v1/cdn/purge` 🔑 | CDN status · purge `{"ids"}` / `{"all": true}` (admin) | 200 · 202 · 400 · 401 · 403 · 501 · 502 |
+| `GET/PUT/DELETE /api/v1/mappings[/:name]` 🔑 | upload mappings (PUT/DELETE: admin) | 200 · 204 · 400 · 401 · 403 · 404 |
+| `GET /img/[tx/]@<mapping>/<path>` | a picture from a mapping's origin (fetched once) | 200 · 304 · 404 · 413 · 415 · 422 · 502 |
 | `GET /api/v1/search` 🔑       | same as `GET /api/v1/images` (filters above)   | 200 · 400 · 401                   |
 | `GET /api/v1/folders` · `POST /api/v1/folders/move` 🔑 | list / move folders   | 200 · 400 · 401 · 403             |
 | `GET /api/v1/tags` 🔑         | tags with counts                               | 200 · 401                         |
@@ -1011,10 +1084,14 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `NODE_ENV`        | `development`        | `production` hides internal error details         |
 | `CLIENT_URL`      | `*`                  | CORS origin of the website using imagepp          |
 | `BEHIND_PROXY`    | `false`              | trust `X-Forwarded-*` (Nginx / Cloudflare)        |
-| `STORAGE_DRIVER`  | `local`              | only `local` for now (`s3` in Stage 7)            |
+| `STORAGE_DRIVER`  | `local`              | `local` (a folder) or `s3` (S3, MinIO, R2, B2 …)  |
+| `S3_BUCKET` · `S3_ENDPOINT` · `S3_REGION` | — · AWS · `us-east-1` | the bucket, `https://…` of an S3-compatible service (empty = AWS), its region |
+| `S3_ACCESS_KEY_ID` · `S3_SECRET_ACCESS_KEY` | (or `AWS_*`) | the bucket's keys                    |
+| `S3_PREFIX` · `S3_PATH_STYLE` | — · `true` with an endpoint | a folder in the bucket · bucket in the path (MinIO, R2) instead of the host name |
 | `STORAGE_ROOT`    | `./data/storage`     | folder for image files (local driver)             |
 | `TMP_DIR`         | `./data/tmp`         | Drogon's temp files for big request bodies        |
-| `METADATA_DRIVER` | `sqlite`             | only `sqlite` for now                             |
+| `METADATA_DRIVER` | `sqlite`             | `sqlite` or `postgres` (needed for several servers) |
+| `DATABASE_URL`    | *(empty)*            | `postgres://user:password@host:5432/imagepp`      |
 | `DB_PATH`         | `./data/imagepp.db`  | SQLite file (WAL mode)                            |
 | `MAX_UPLOAD_SIZE` | `5mb`                | biggest upload                                    |
 | `MAX_DIMENSION`   | `8000`               | biggest width / height in pixels                  |
@@ -1084,6 +1161,12 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `MEDIA_WAIT`      | `20`                 | seconds a request waits for a job, then 202 Processing |
 | `REDIS_URL`       | *(empty)*            | `redis://host:6379/0`: the job queue in Redis (shared by several servers); empty = in memory |
 | `EMBED_ORIGINS`   | *(empty)*            | sites that may use the Media Library widget (`https://shop.example.com,…`) |
+| `UPLOAD_SESSIONS_DIR` | `TMP_DIR/uploads` | unfinished resumable uploads (several servers: a shared folder) |
+| `CDN_PROVIDER`    | `none`               | `cloudflare` · `fastly` · `webhook`: purge changed images |
+| `CDN_URL`         | *(empty)*            | the CDN's base for URLs in answers (`https://cdn.example.com`) |
+| `CDN_TAGS`        | `true` with a provider | send `Cache-Tag` / `Surrogate-Key`               |
+| `CDN_ZONE_ID` · `CDN_SERVICE_ID` · `CDN_API_TOKEN` · `CDN_PURGE_URL` | *(empty)* | Cloudflare zone · Fastly service · the token · the webhook URL |
+| `CDN_PURGE_DELAY` | `1000`               | ms purges are gathered before they are sent       |
 | `ADMIN_ENABLED`   | `true`               | serve the dashboard at `/admin`                   |
 | `ADMIN_DIR`       | `./admin` (Docker: `/opt/imagepp/admin`) | the dashboard's files (`index.html`, `assets/`) |
 | `SESSION_IDLE_MINUTES` | `30`            | a dashboard login ends after this long without a request (1–1440) |
@@ -1101,6 +1184,10 @@ src/
   config/                        typed settings from .env
   storage/storage.hpp            Storage interface + key rules (swap disk for S3 later)
   storage/local_storage.*        files under STORAGE_ROOT, atomic writes
+  storage/s3_storage.*           S3 / MinIO / R2: AWS Signature V4 over libcurl, streamed, ranged reads, batch deletes
+  cdn/cdn.*                      Cache-Tag / Surrogate-Key, purges to Cloudflare / Fastly / a webhook
+  cluster/cluster.*              several servers on one PostgreSQL: leader lock, LISTEN / NOTIFY
+  images/mappings.*              upload mappings: fetch from an origin on first request
   cache/transform_cache.*        derived results: lookup / store / LRU sweep / purge
   cache/single_flight.hpp        identical concurrent requests share one render (coroutines, no blocking)
   images/image_service.*         trash, restore, versions, rename, expired-trash janitor
@@ -1121,7 +1208,7 @@ src/
   routes/uploads.routes.cc       /api/v1/uploads: resumable uploads (tus 1.0)
   webhooks/webhooks.*            webhook endpoints, signatures, SQLite queue, background sender
   metadata/metadata_store.hpp    MetadataStore interface (swap SQLite for another DB later)
-  metadata/sqlite_metadata_store.*
+  metadata/sqlite_metadata_store.*   SQLite or PostgreSQL (the same SQL, translated)
   image/image_info.*             magic bytes + width/height from JPEG / PNG / WebP / GIF headers, PDF magic
   image/transform.*              parse w_/h_/c_/f_/q_ URL transformations
   image/render.*                 transform pipeline, layers, initials avatars, placeholders
@@ -1153,14 +1240,14 @@ docs/postman/                    Postman collection + environment for every rout
 deploy/                          docker-compose.yml, Caddyfile, install / update / restore / backup scripts
 docs/deploy/                     Oracle Cloud, local / Raspberry Pi, backups
 tests/docker/                    container smoke test, deploy + backup / restore end-to-end test
-tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark, media, webhooks, moderation, dashboard, ai  (+ fixtures/); dashboard_api.sh: the dashboard API end to end; dashboard_e2e.py: the dashboard in a browser; ai_api.sh / dashboard_ai_e2e.py: the AI parts; media_api.sh / dashboard_media_e2e.py: video, sound, the Media Library widget
+tests/                           cdn_api.sh / mappings_api.sh / cluster_api.sh: Stage 8b; storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark, media, webhooks, moderation, dashboard, ai  (+ fixtures/); dashboard_api.sh: the dashboard API end to end; dashboard_e2e.py: the dashboard in a browser; ai_api.sh / dashboard_ai_e2e.py: the AI parts; media_api.sh / dashboard_media_e2e.py: video, sound, the Media Library widget
 tools/                           fetch-models.sh (AI models, SHA-256 checked), gen_imagenet_tags.py, make_postman.py
 ```
 
 ### Two interfaces, swappable backends
 
-- **`Storage`** holds the bytes (`put/get/stat/remove`). Today: local disk.
-- **`MetadataStore`** holds what we know about each image. Today: SQLite.
+- **`Storage`** holds the bytes (`put/get/stat/remove`): local disk or S3-compatible.
+- **`MetadataStore`** holds what we know about each image: SQLite or PostgreSQL.
 
 Routes only use these interfaces, so S3, MySQL, MongoDB (nevla) or a home-made database can be
 added as one more driver without touching the API. Upload order is bytes first, then the row (and
@@ -1180,7 +1267,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
 5. **Organize** ✅ folders + move, tags, context, search, bulk edits, duplicates, presets (unsigned too), named + eager transforms, upload from URL
 6. **Avatars** ✅ g_face (OpenCV), c_thumb zoom, r_ / bo_ / b_ / c_pad / c_crop / gravity, e_blur / e_grayscale, dpr + client hints, d_ fallbacks, initials avatars, placeholders
 7. **SDKs** ✅ [imagepp-sdk](https://github.com/Araham7/imagepp-sdk): `@imagepp/js`, `node`, `react`, `cli`, C++ client (upload widget: 7b)
-8. Deploy: **Docker image (amd64 + arm64), one-line installer, Caddy HTTPS, R2 backups + restore** ✅ (8a); S3 / MinIO storage, own-DB driver, CDN + invalidation
+8. Deploy: **Docker image (amd64 + arm64), one-line installer, Caddy HTTPS, R2 backups + restore** ✅ (8a); **S3 / MinIO / R2 storage, PostgreSQL, several servers, CDN purges, upload mappings** ✅ (8b, 0.20)
    - **3.6 Edit an uploaded image** ✅ `?ifVersion` (409 instead of overwriting), signed replace uploads, dashboard **Edit image**, `<ImageEditor>` (0.17)
 9. Dashboard ✅ backend (cookie logins + CSRF, stats, usage, live events, thumbnails, tag + bulk tools) and the app at `/admin`: 9a home, library, image page, upload · 9b folders, tags, bulk, trash, versions, playground · 9c moderation, watermarks, webhooks, keys, presets, usage, audit, settings
 10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a), **animated GIF / WebP, PDF pages** ✅ (10b), **webhooks + manual moderation** ✅ (10c), **AI on the CPU: auto-tagging, OCR, auto moderation, background removal, auto-enhance, object removal** ✅ (10d, 0.18)

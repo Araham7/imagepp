@@ -5,18 +5,18 @@
 
 #include "metadata/metadata_store.hpp"
 
-struct sqlite3;
-
 namespace imagepp::metadata {
+
+struct Db;  // a SQLite or PostgreSQL connection
 
 class SqliteMetadataStore : public MetadataStore {
   public:
-    explicit SqliteMetadataStore(const std::string &path);  // creates the file, folder and table
+    explicit SqliteMetadataStore(const std::string &path);  // a file (SQLite) or postgres://... ; creates the tables
     ~SqliteMetadataStore() override;
     SqliteMetadataStore(const SqliteMetadataStore &) = delete;
     SqliteMetadataStore &operator=(const SqliteMetadataStore &) = delete;
 
-    std::string driver() const override { return "sqlite"; }
+    std::string driver() const override;  // "sqlite" | "postgres"
     void insert(const ImageRecord &r) override;
     std::optional<ImageRecord> find(const std::string &id) const override;
     bool remove(const std::string &id) override;
@@ -114,7 +114,7 @@ class SqliteMetadataStore : public MetadataStore {
     void exec(const char *sql) const;
     bool hasColumn(const char *table, const char *column) const;
     std::optional<ImageRecord> findWhere(const std::string &id, const char *extra) const;
-    sqlite3 *db_ = nullptr;
+    Db *db_ = nullptr;
     mutable std::mutex m_;
 };
 

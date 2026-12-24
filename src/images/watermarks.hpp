@@ -58,6 +58,7 @@ class Watermarks {
     // the layers to draw on this image (enabled + matching), in name order, at most MAX_AUTO_WATERMARKS
     std::vector<image::Layer> layersFor(const metadata::ImageRecord &r) const;
     bool any() const;  // at least one enabled watermark exists
+    void reload();     // read them again from the database (another imagepp server changed them)
 
     // validate + save; throws std::invalid_argument or image::TransformError (bad layer).
     // A logo (l_<id>) must be a live image.

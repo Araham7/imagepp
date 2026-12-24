@@ -281,6 +281,18 @@ items.append(folder("12b · Video and sound (0.19)", [
     req("Logo on the video", "GET", "/img/w_640,f_mp4/l_{{imageId}},g_south_east,w_0.2/{{videoId}}", auth="none"),
 ], "Stage 11: needs ffmpeg on the server. Big files go up in pieces (resumable, tus 1.0); slow results come from a job queue."))
 
+items.append(folder("12c · Scale out: CDN + upload mappings (0.20)", [
+    req("CDN status", "GET", "/api/v1/cdn", desc="Provider, purges sent / failed, the last error (admin)."),
+    req("Purge images at the CDN now", "POST", "/api/v1/cdn/purge", body={"ids": ["{{imageId}}"], "wait": True},
+        desc="{\"all\": true} purges the ipp-all tag. Without wait: queued (202)."),
+    req("Create / change an upload mapping", "PUT", "/api/v1/mappings/old-site",
+        body={"origin": "https://upload.wikimedia.org/wikipedia/commons/", "folder": "old-site"},
+        desc="/img/[tx/]@old-site/<path> fetches <origin><path> the first time, then serves it like an upload."),
+    req("Upload mappings", "GET", "/api/v1/mappings"),
+    req("A picture through the mapping (fetched once)", "GET", "/img/w_400,f_auto/@old-site/a/a9/Example.jpg", auth="none"),
+    req("Delete the mapping (fetched pictures stay)", "DELETE", "/api/v1/mappings/old-site"),
+], "Stage 8b. CDN purges need CDN_PROVIDER; mappings need nothing else."))
+
 items.append(folder("13 · Clean up", [
     req("Delete the demo image for good", "DELETE", "/api/v1/images/{{imageId}}", [("permanent", "true")]),
     req("Delete the URL upload for good", "DELETE", "/api/v1/images/{{urlImageId}}", [("permanent", "true")]),
@@ -291,7 +303,7 @@ collection = {
     "info": {
         "_postman_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "github.com/Araham7/imagepp/postman")),
         "name": "imagepp API",
-        "description": "Every imagepp route (v0.19.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\n"
+        "description": "Every imagepp route (v0.20.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\n"
                        "Key requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses "
                        "only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).",
         "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",

@@ -1,3 +1,4 @@
+#include "cluster/cluster.hpp"
 #include "webhooks/webhooks.hpp"
 
 #include <express/crypto.hpp>
@@ -409,6 +410,7 @@ void Webhooks::deliver(metadata::WebhookDelivery d) {
 }
 
 void Webhooks::sendDue() {
+    if (!cluster::isLeader()) return;  // several servers: only the leader sends (no double deliveries)
     for (int round = 0; round < 50; round++) {
         auto due = meta_->dueDeliveries(nowSeconds(), 20);
         if (due.empty()) return;
@@ -440,7 +442,7 @@ void Webhooks::runOnce() {
     auto now = nowSeconds();
     if (opt_.logDays > 0 && now - lastPrune_ > 3600) {
         lastPrune_ = now;
-        meta_->pruneDeliveries(now - static_cast<std::int64_t>(opt_.logDays) * 86400);
+        if (cluster::isLeader()) meta_->pruneDeliveries(now - static_cast<std::int64_t>(opt_.logDays) * 86400);
     }
 }
 

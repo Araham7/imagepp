@@ -1,3 +1,4 @@
+#include "cluster/cluster.hpp"
 #include "images/image_service.hpp"
 #include "video/ingest.hpp"
 
@@ -150,7 +151,7 @@ void ImageService::startJanitor(int intervalSeconds) {
     janitor_ = std::thread([this, intervalSeconds] {
         for (;;) {
             try {
-                purgeExpiredTrash();
+                if (cluster::isLeader()) purgeExpiredTrash();
             } catch (const std::exception &e) {
                 std::fprintf(stderr, "⚠️  trash cleanup failed: %s\n", e.what());
             }

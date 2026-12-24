@@ -26,8 +26,9 @@ struct Config {
     std::string tmpDir = "./data/tmp";           // Drogon's temp files for big request bodies
 
     // metadata: what we know about each image
-    std::string metadataDriver = "sqlite";       // "sqlite" now; more drivers later
+    std::string metadataDriver = "sqlite";       // "sqlite" | "postgres" (several imagepp servers share one)
     std::string dbPath = "./data/imagepp.db";    // sqlite driver: database file
+    std::string databaseUrl;                     // postgres driver: DATABASE_URL=postgres://user:pass@host:5432/imagepp
 
     // uploads
     std::string maxUploadSize = "5mb";           // biggest file POST /api/v1/upload accepts
@@ -109,7 +110,8 @@ struct Config {
     std::string ffmpegPath = "ffmpeg", ffprobePath = "ffprobe";
     std::string maxMediaSize = "500mb";  // biggest video / audio (resumable uploads); multipart stays MAX_UPLOAD_SIZE
     std::string uploadChunkSize = "8mb"; // biggest piece of a resumable upload
-    int uploadSessionHours = 24;         // unfinished resumable uploads are removed after this
+    int uploadSessionHours = 24;
+    std::string uploadSessionsDir;       // UPLOAD_SESSIONS_DIR: unfinished resumable uploads ("" = TMP_DIR/uploads)         // unfinished resumable uploads are removed after this
     int maxVideoDimension = 4096;        // width / height of an uploaded video
     int maxMediaDuration = 3600;         // seconds
     int mediaTimeout = 600;              // seconds one ffmpeg run may take

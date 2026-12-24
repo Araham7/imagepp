@@ -310,6 +310,7 @@ void audit(const Services &s, const express::Req &req, const std::string &action
            const std::string &detail) {
     if (s.audit) s.audit->record(actorOf(req), action, target, req.ip(), detail);
     if (s.cdn) s.cdn->onAction(action, target, detail);  // Stage 8b: purge what changed at the CDN
+    if (s.cluster) s.cluster->onAction(action);           // ... and tell the other servers
     if (!s.webhooks || target.empty()) return;
     std::string type = eventFor(action);
     if (type.empty()) return;

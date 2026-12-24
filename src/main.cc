@@ -8,6 +8,7 @@
 #include "image/faces.hpp"
 
 #include <cstdio>
+#include <regex>
 #include <exception>
 
 #include "app.hpp"
@@ -23,6 +24,7 @@ int main() {
         const auto &c = imagepp::config::load();
 
         imagepp::Services services;
+        if (c.metadataDriver == "postgres") imagepp::cluster::expectCluster();  // Stage 8b: wait for the leader lock
         services.storage = imagepp::storage::make(c);
         services.storage->healthCheck();  // fail fast: no point starting if we cannot store images
         std::printf("🗄️  Storage: %s (%s)\n", services.storage->driver().c_str(),
@@ -30,7 +32,9 @@ int main() {
                                                (c.s3Endpoint.empty() ? "" : " at " + c.s3Endpoint)).c_str()
                                             : c.storageRoot.c_str());
         services.metadata = imagepp::metadata::make(c);
-        std::printf("📇 Metadata: %s (%s)\n", services.metadata->driver().c_str(), c.dbPath.c_str());
+        std::printf("📇 Metadata: %s (%s)\n", services.metadata->driver().c_str(),
+                    c.metadataDriver == "postgres" ? std::regex_replace(c.databaseUrl, std::regex(":[^:@/]*@"), ":***@").c_str()
+                                                   : c.dbPath.c_str());
 
         imagepp::image::setMediaOptions({.allowPdf = c.allowPdf,
                                          .maxFrames = c.maxFrames,
@@ -244,9 +248,37 @@ int main() {
         {
             std::weak_ptr<imagepp::events::EventBus> bus = services.events;
             std::weak_ptr<imagepp::cdn::Cdn> cdnWeak = services.cdn;
+            if (c.metadataDriver == "postgres") {
+                // several imagepp servers may share this database: one leader, messages between them
+                std::weak_ptr<imagepp::events::EventBus> busW = services.events;
+                std::weak_ptr<imagepp::images::Watermarks> wmW = services.watermarks;
+                std::weak_ptr<imagepp::images::NamedTransforms> namedW = services.named;
+                services.cluster = std::make_shared<imagepp::cluster::Cluster>(
+                    c.databaseUrl,
+                    imagepp::cluster::Cluster::Handlers{
+                        .onEvent = [busW](const std::string &type, const express::Json &data) {
+                            if (auto b = busW.lock()) b->publish(type, data);
+                        },
+                        .onReload = [wmW, namedW](const std::string &what) {
+                            try {
+                                if (what == "watermarks") {
+                                    if (auto w = wmW.lock()) w->reload();
+                                } else if (what == "transforms") {
+                                    if (auto n = namedW.lock()) n->reload();
+                                }
+                            } catch (const std::exception &e) {
+                                std::fprintf(stderr, "⚠️  cluster: reload %s failed: %s\n", what.c_str(), e.what());
+                            }
+                        },
+                        .onLeader = {}});
+                services.cluster->start();
+                std::printf("🧩 Cluster: PostgreSQL shared; server id %s (the leader runs the background work)\n",
+                            services.cluster->instanceId().c_str());
+            }
+            std::weak_ptr<imagepp::cluster::Cluster> clusterW = services.cluster;
             services.webhooks->setObserver(imagepp::webhooks::Webhooks::Observer{
                 .onEvent =
-                    [bus, cdnWeak](const std::string &type, const std::string &id, const imagepp::metadata::ImageRecord *rec) {
+                    [bus, cdnWeak, clusterW](const std::string &type, const std::string &id, const imagepp::metadata::ImageRecord *rec) {
                         if (auto cd = cdnWeak.lock()) cd->onEvent(type, rec ? rec->id : id);
                         auto b = bus.lock();
                         if (!b) return;
@@ -260,6 +292,7 @@ int main() {
                             d["moderation"] = rec->moderation.empty() ? "approved" : rec->moderation;
                         }
                         b->publish(type, d);
+                        if (auto cl = clusterW.lock()) cl->publishEvent(type, d);  // the other servers' dashboards
                     },
                 .onDelivery =
                     [bus](const imagepp::metadata::WebhookDelivery &dl) {
@@ -276,7 +309,7 @@ int main() {
             drogon::app().getLoop()->runEvery(3600.0, [weak] {
                 if (auto s = weak.lock()) {
                     try {
-                        s->prune();
+                        if (imagepp::cluster::isLeader()) s->prune();
                     } catch (const std::exception &e) {
                         std::fprintf(stderr, "sessions: %s\n", e.what());
                     }

@@ -36,17 +36,24 @@ std::string Watermark::settingsJson() const {
 
 Watermarks::Watermarks(std::shared_ptr<metadata::MetadataStore> meta, int maxDimension)
     : meta_(std::move(meta)), maxDimension_(maxDimension) {
+    reload();
+}
+
+void Watermarks::reload() {
+    std::vector<Watermark> fresh;
     for (const auto &rec : meta_->listWatermarks()) {
         try {
             auto w = fromJson(rec.name, express::parseJson(rec.settings));
             w.createdAt = rec.createdAt;
             w.updatedAt = rec.updatedAt;
-            all_.push_back(std::move(w));
+            fresh.push_back(std::move(w));
         } catch (const std::exception &e) {
             // never silently drop protection: a broken stored watermark is reported loudly
             std::fprintf(stderr, "⚠️  watermark %s could not be read: %s\n", rec.name.c_str(), e.what());
         }
     }
+    std::lock_guard<std::mutex> lk(m_);
+    all_ = std::move(fresh);
 }
 
 Watermark Watermarks::fromJson(const std::string &name, const express::Json &j) const {
