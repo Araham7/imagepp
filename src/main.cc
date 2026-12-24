@@ -11,6 +11,8 @@
 #include <exception>
 
 #include "app.hpp"
+#include "video/ffmpeg.hpp"
+#include "video/jobs.hpp"
 #include "routes/routes.hpp"
 #include "image/media.hpp"
 #include "config/config.hpp"
@@ -42,6 +44,31 @@ int main() {
                                          .maxBytes = express::parseBytes(c.cacheMaxSize),
                                          .sweepIntervalSeconds = c.cacheSweepInterval});
         services.cache->startSweeper();
+        // ---- Stage 11: video and audio (ffmpeg)
+        imagepp::video::setOptions({.allowVideo = c.allowVideo,
+                                    .allowAudio = c.allowAudio,
+                                    .ffmpeg = c.ffmpegPath,
+                                    .ffprobe = c.ffprobePath,
+                                    .maxDimension = c.maxVideoDimension,
+                                    .maxDurationMs = static_cast<std::int64_t>(c.maxMediaDuration) * 1000,
+                                    .timeoutMs = c.mediaTimeout * 1000,
+                                    .memoryBytes = express::parseBytes(c.ffmpegMemory),
+                                    .threads = c.ffmpegThreads});
+        imagepp::video::setTempRoot(c.tmpDir);
+        if (c.allowVideo || c.allowAudio) {
+            std::string why = imagepp::video::checkTools();
+            if (why.empty()) {
+                services.media = std::make_shared<imagepp::video::MediaJobs>(services.storage, services.cache, c.redisUrl, c.mediaWorkers,
+                                                                             c.maxVideoDimension);
+                std::printf("🎬 Video: %s, audio: %s (up to %s, %d s; %d job(s) at once, queue in %s)\n", c.allowVideo ? "on" : "off",
+                            c.allowAudio ? "on" : "off", c.maxMediaSize.c_str(), c.maxMediaDuration, c.mediaWorkers,
+                            services.media->backend().c_str());
+            } else {
+                std::printf("🎬 Video / audio: OFF (%s)\n", why.c_str());
+            }
+        } else {
+            std::printf("🎬 Video / audio: OFF (ALLOW_VIDEO=false, ALLOW_AUDIO=false)\n");
+        }
         services.images = std::make_shared<imagepp::images::ImageService>(
             services.storage, services.metadata, services.cache,
             imagepp::images::Options{.trashRetentionDays = c.trashRetentionDays, .maxVersions = c.maxVersions});

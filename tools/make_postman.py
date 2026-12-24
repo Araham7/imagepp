@@ -12,7 +12,7 @@ def u(path, query=None):
         url["raw"] += "?" + "&".join(f"{k}={v}" for k, v in query)
     return url
 
-def req(name, method, path, query=None, body=None, form=None, desc="", tests=None, auth=None, headers=None, csrf=False, bearer=None):
+def req(name, method, path, query=None, body=None, form=None, desc="", tests=None, auth=None, headers=None, csrf=False, bearer=None, binary=False):
     h = []
     if body is not None:
         h.append({"key": "Content-Type", "value": "application/json"})
@@ -25,6 +25,8 @@ def req(name, method, path, query=None, body=None, form=None, desc="", tests=Non
         r["body"] = {"mode": "raw", "raw": json.dumps(body, indent=2), "options": {"raw": {"language": "json"}}}
     if form is not None:
         r["body"] = {"mode": "formdata", "formdata": form}
+    if binary:
+        r["body"] = {"mode": "file", "file": {"src": ""}}
     if auth == "none":
         r["auth"] = {"type": "noauth"}
     if bearer:
@@ -238,16 +240,58 @@ items.append(folder("12 · AI (CPU, no outside service)", [
         desc="501 when the server has no background model."),
 ], "Stage 10d: AI on the CPU. Needs the models (tools/fetch-models.sh); auto-tags / OCR / auto moderation are switched on with AI_TAGGING, AI_OCR, MODERATION=auto."))
 
+save_video = ["const d = pm.response.json();", "if (d.id) pm.environment.set('videoId', d.id);",
+              "pm.test('created', () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));"]
+items.append(folder("12b · Video and sound (0.19)", [
+    req("Upload a video (multipart, up to MAX_UPLOAD_SIZE)", "POST", "/api/v1/upload",
+        form=[{"key": "file", "type": "file", "src": [], "description": "MP4 / MOV / WebM / MKV, or a sound: MP3 / M4A / WAV / Ogg / FLAC"},
+              {"key": "folder", "value": "videos", "type": "text"}],
+        desc="Saves the id as {{videoId}}. The answer has kind, duration (ms) and media (codecs ...).", tests=save_video),
+    req("Resumable 1: start (Upload-Length = the file's size in bytes)", "POST", "/api/v1/uploads",
+        headers=[("Tus-Resumable", "1.0.0"), ("Upload-Length", "{{uploadLength}}"), ("Upload-Metadata", "filename aG9saWRheS5tcDQ=")],
+        desc="tus 1.0. Set uploadLength to the size of the file you will send. Saves the upload's id as {{uploadId}}.",
+        tests=["const loc = pm.response.headers.get('Location') || '';", "pm.environment.set('uploadId', loc.split('/').pop());",
+               "pm.test('201', () => pm.expect(pm.response.code).to.eql(201));"]),
+    req("Resumable 2: send a piece (Body: binary, pick the file)", "PATCH", "/api/v1/uploads/{{uploadId}}",
+        headers=[("Tus-Resumable", "1.0.0"), ("Upload-Offset", "0"), ("Content-Type", "application/offset+octet-stream")], binary=True,
+        desc="Up to UPLOAD_CHUNK_SIZE per piece; Upload-Offset = bytes already sent. 409 with the server's offset if it does not match.",
+        tests=status_ok([204, 409])),
+    req("Resumable: how much arrived", "HEAD", "/api/v1/uploads/{{uploadId}}", headers=[("Tus-Resumable", "1.0.0")],
+        desc="Upload-Offset (and Upload-Length) headers: go on from there after a dropped connection."),
+    req("Resumable 3: finish (like any upload)", "POST", "/api/v1/upload",
+        form=[{"key": "upload", "value": "{{uploadId}}", "type": "text"}, {"key": "folder", "value": "videos", "type": "text"},
+              {"key": "tags", "value": "big", "type": "text", "disabled": True}],
+        desc="Every usual upload field works here (id, folder, tags, access, preset, eager ...).", tests=save_video),
+    req("Resumable: give up", "DELETE", "/api/v1/uploads/{{uploadId}}", headers=[("Tus-Resumable", "1.0.0")], tests=status_ok([204, 404])),
+    req("Videos only", "GET", "/api/v1/images", [("kind", "video"), ("thumb", "w_320,h_320,c_fill")],
+        desc="kind=image | video | audio. Thumbnails of videos are posters, of sounds waveforms."),
+    req("Make results ahead (queued)", "POST", "/api/v1/images/{{videoId}}/prepare",
+        body={"transformations": ["h_720,c_limit,f_mp4", "sp_hls", "so_2,w_800,f_jpg"]},
+        desc="queued (in the job queue), done (already cached), on request (pictures), failed (+ error)."),
+    req("Job queue", "GET", "/api/v1/media/jobs"),
+    req("Original (Range: first 1 KB)", "GET", "/img/{{videoId}}", auth="none", headers=[("Range", "bytes=0-1023")]),
+    req("640 px H.264, 10 s from 0:05", "GET", "/img/w_640,c_limit,so_5,du_10,f_mp4/{{videoId}}", auth="none",
+        desc="202 + Retry-After while a long job runs (MEDIA_WAIT); ask again."),
+    req("WebM (VP9 + Opus)", "GET", "/img/h_360,f_webm,q_60/{{videoId}}", auth="none"),
+    req("Poster at 0:02", "GET", "/img/so_2,w_800,f_jpg/{{videoId}}", auth="none"),
+    req("Sound only (MP3)", "GET", "/img/f_mp3,br_128k/{{videoId}}", auth="none"),
+    req("Waveform picture", "GET", "/img/fl_waveform,w_800,h_120,co_4f46e5/{{videoId}}", auth="none"),
+    req("HLS stream (master playlist)", "GET", "/img/sp_hls/{{videoId}}", auth="none"),
+    req("DASH stream (manifest)", "GET", "/img/sp_dash/{{videoId}}", auth="none"),
+    req("Logo on the video", "GET", "/img/w_640,f_mp4/l_{{imageId}},g_south_east,w_0.2/{{videoId}}", auth="none"),
+], "Stage 11: needs ffmpeg on the server. Big files go up in pieces (resumable, tus 1.0); slow results come from a job queue."))
+
 items.append(folder("13 · Clean up", [
     req("Delete the demo image for good", "DELETE", "/api/v1/images/{{imageId}}", [("permanent", "true")]),
     req("Delete the URL upload for good", "DELETE", "/api/v1/images/{{urlImageId}}", [("permanent", "true")]),
+    req("Delete the video for good", "DELETE", "/api/v1/images/{{videoId}}", [("permanent", "true")]),
 ], "Removes what the requests above made."))
 
 collection = {
     "info": {
         "_postman_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "github.com/Araham7/imagepp/postman")),
         "name": "imagepp API",
-        "description": "Every imagepp route (v0.18.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\n"
+        "description": "Every imagepp route (v0.19.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\n"
                        "Key requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses "
                        "only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).",
         "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
@@ -271,6 +315,9 @@ env = {
         {"key": "lastEventId", "value": "0", "type": "default", "enabled": True},
         {"key": "urlImageId", "value": "", "type": "default", "enabled": True},
         {"key": "imageVersion", "value": "1", "type": "default", "enabled": True},
+        {"key": "videoId", "value": "", "type": "default", "enabled": True},
+        {"key": "uploadId", "value": "", "type": "default", "enabled": True},
+        {"key": "uploadLength", "value": "0", "type": "default", "enabled": True},
     ],
     "_postman_variable_scope": "environment",
 }

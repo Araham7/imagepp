@@ -68,10 +68,15 @@ class TransformCache {
     struct Hit {
         std::optional<std::string> path;  // local file (send with sendFile), or ...
         std::string bytes;                // ... the bytes, for storage without local files
+        bool remote = false;              // lookupAny on a driver without files: read with getRange
+        std::uint64_t size = 0;
     };
     // nullopt = not cached (or the cached file was broken and has been removed)
     std::optional<Hit> lookup(const std::string &key, const std::string &format);
     void store(const std::string &key, const std::string &imageId, const std::string &bytes);
+    // Stage 11: a result that is a file (videos); kept even with CACHE_ENABLED=false (jobs need a place)
+    void storeFile(const std::string &key, const std::string &imageId, const std::string &path);
+    std::optional<Hit> lookupAny(const std::string &key);  // no format check (videos, playlists)
 
     std::int64_t purgeImage(const std::string &imageId);  // files removed
     std::int64_t purgeAll();

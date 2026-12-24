@@ -27,6 +27,8 @@
 #include <cstdio>
 #include <cctype>
 #include <map>
+#include <filesystem>
+#include <fstream>
 #include <chrono>
 
 #include "config/config.hpp"
@@ -41,6 +43,8 @@
 #include "middlewares/auth.middleware.hpp"
 #include "images/layers.hpp"
 #include "images/analysis.hpp"
+#include "routes/uploads.hpp"
+#include "video/ingest.hpp"
 #include "routes/routes.hpp"
 
 namespace imagepp::routes {
@@ -66,12 +70,43 @@ std::string checkedId(const express::Req &req) {
     return id;
 }
 
+// a video / audio as a new version: checked, cleaned, hashed (blocking: call inside offload)
+void ingestVersion(images::NewVersion &v, const video::Sniff &s) {
+    video::Ingested in;
+    try {
+        in = video::ingest(v.path, std::static_pointer_cast<video::TempFile>(v.keep), s, config::get().stripMetadata);
+    } catch (const video::MediaError &e) {
+        throw express::HttpError(e.status(), e.what());
+    }
+    v.info.name = in.probe.format;
+    v.info.mime = in.probe.mime;
+    v.info.ext = in.probe.ext;
+    v.info.width = in.probe.width;
+    v.info.height = in.probe.height;
+    v.path = in.path;
+    v.keep = in.file;
+    v.media = in.probe.json();
+    v.hash = in.hash;
+    v.size = in.size;
+    v.poster = in.poster;
+    v.durationMs = in.probe.durationMs;
+}
+
 // the uploaded file, checked like a new upload
 images::NewVersion readUpload(const express::Req &req, int maxDim) {
     const express::UploadedFile *f = express::file(req, "file");
     if (!f) throw express::HttpError(400, "Send the image as multipart/form-data in the 'file' field");
     // trust the bytes, not the file name or Content-Type
     auto info = image::detect(f->buffer);
+    if (!info && video::sniff(std::string_view(f->buffer).substr(0, 64))) {  // Stage 11: video / audio
+        images::NewVersion v;
+        auto tmp = std::make_shared<video::TempFile>("upload");
+        video::writeFile(tmp->path(), f->buffer);
+        v.path = tmp->path();
+        v.keep = tmp;
+        v.media = "pending";  // filled by ingestVersion() in the worker
+        return v;
+    }
     if (!info) throw express::HttpError(415, "Unsupported file: only JPEG, PNG, WebP and GIF images (and PDFs when ALLOW_PDF is on) are accepted");
     if (info->width > maxDim || info->height > maxDim)
         throw express::HttpError(422, "Image is " + std::to_string(info->width) + "x" + std::to_string(info->height) +
@@ -136,6 +171,9 @@ metadata::SearchQuery searchQuery(const express::Req &req) {
     q.format = req.query("format") == "jpg" ? "jpeg" : req.query("format");
     q.access = req.query("access");
     if (!q.access.empty() && q.access != "public" && q.access != "private") throw express::HttpError(400, "access: public or private");
+    q.kind = req.query("kind");
+    if (!q.kind.empty() && q.kind != "image" && q.kind != "video" && q.kind != "audio")
+        throw express::HttpError(400, "kind: image, video or audio");
     q.moderation = req.query("moderation");
     if (!q.moderation.empty() && !images::validStatus(q.moderation))
         throw express::HttpError(400, "moderation: approved, pending or rejected");
@@ -219,6 +257,20 @@ express::Json imageJsonAt(const metadata::ImageRecord &r, const std::string &bas
         if (r.moderatedAt) m["at"] = static_cast<int64_t>(r.moderatedAt);
         if (!r.moderationReason.empty()) m["reason"] = r.moderationReason;
         j["moderation"] = m;
+    }
+    if (r.isMedia()) {  // Stage 11
+        j["kind"] = r.kind();
+        try {
+            auto m = express::parseJson(r.media);
+            if (m.isObject()) {
+                m.removeMember("kind");
+                j["media"] = m;
+            }
+        } catch (const std::exception &) {
+        }
+        j["duration"] = static_cast<::Json::Int64>(r.durationMs);
+    } else {
+        j["kind"] = "image";
     }
     if (!r.analysis.empty()) {  // Stage 10d: what the AI found for this version
         try {
@@ -313,13 +365,28 @@ express::Task<metadata::ImageRecord> replaceImage(const Services &S, express::Re
                 throw express::HttpError(409, "The image changed since you opened it (now version " + std::to_string(now->version) +
                                                   ", you edited version " + std::to_string(expectVersion) + ")");
         }
-        probe(*v);
-        clean(*v);
+        std::string visual;  // what the AI moderation looks at
+        if (v->isMedia()) {
+            std::ifstream in(v->path, std::ios::binary);
+            std::string head(64, '\0');
+            in.read(head.data(), 64);
+            head.resize(static_cast<std::size_t>(in.gcount()));
+            auto s = video::sniff(head);
+            if (!s) throw express::HttpError(415, "Unsupported file");
+            if (!video::available()) throw express::HttpError(415, "Video and audio need ffmpeg on the server (not found)");
+            ingestVersion(*v, *s);
+            visual = v->poster;
+        } else {
+            probe(*v);
+            clean(*v);
+            visual = v->bytes;
+        }
         auto r = svc->replace(id, *v);
         // new bytes in a moderated folder: someone (or the AI, MODERATION=auto) has to look again
         std::string how = mod ? mod->mode(r.folder, "") : "";
         if (how == "auto") {
-            auto verdict = autoModerate(analyzer.get(), v->bytes, r.version);
+            auto verdict = visual.empty() ? images::AnalysisResult{} : autoModerate(analyzer.get(), visual, r.version);
+            if (visual.empty()) verdict.decision = "pending";
             mod->markPending(id);  // also drops cached copies of the old version
             if (verdict.decision != "pending")
                 meta->setModeration(id, verdict.decision, "ai", nowSeconds(), verdict.decision == "rejected" ? rejectReason(verdict) : "");
@@ -382,6 +449,7 @@ express::Router api(const Services &services) {
             if (req.method() != "OPTIONS") usage->apiCall(actorOf(req));
             next();
         });
+    uploadRoutes(r, services);  // resumable uploads (Stage 11): /api/v1/uploads
     auto uploadLimit = express::rateLimit(
         {.windowMs = fifteenMinutes, .limit = c.uploadRateLimit, .message = "Too many uploads, try again later"});
 
@@ -406,6 +474,31 @@ express::Router api(const Services &services) {
             auto it = fields.find(k);
             return it == fields.end() ? std::string() : it->second;
         };
+
+        // ---- Stage 11: the end of a resumable upload (upload=<session id>): its fields and its uploader
+        std::optional<UploadSession> session;
+        if (!field("upload").empty()) {
+            std::string sid = field("upload");
+            session = co_await express::offload([sid] { return loadUploadSession(sid); });
+            if (!session) throw express::HttpError(404, "Upload session not found (finished, cancelled or expired)");
+            if (!session->complete())
+                throw express::HttpError(409, "The upload is not complete: " + std::to_string(session->offset) + " of " +
+                                                  std::to_string(session->length) + " bytes arrived");
+            if (express::file(req, "file") || fields.count("url")) throw express::HttpError(400, "Send 'upload' alone, not with 'file' or 'url'");
+            if (session->isSigned)
+                for (const auto &[k, v] : fields)
+                    if (k != "upload")
+                        throw express::HttpError(400, "A signed resumable upload takes its fields from the signature; field '" + k + "' given");
+            std::map<std::string, std::string> merged = session->fields;
+            for (const auto &[k, v] : fields)
+                if (k != "upload") merged[k] = v;
+            merged.erase("key");
+            merged.erase("signature");
+            merged.erase("timestamp");
+            fields = merged;
+            if (!middlewares::principal(req))
+                req.set("principal", security::Principal{session->actor, session->actorName, session->perms});
+        }
 
         // ---- preset (needed first: it may allow unsigned uploads)
         std::optional<images::Preset> preset;
@@ -463,6 +556,7 @@ express::Router api(const Services &services) {
         std::vector<std::string> eagerList;
         std::string onDuplicate = cfg.onDuplicate;
         std::string incoming;
+        std::string eagerError;
         try {
             if (preset) {
                 if (preset->folder) rec.folder = *preset->folder;
@@ -486,7 +580,13 @@ express::Router api(const Services &services) {
                 eagerList.insert(eagerList.end(), extra.begin(), extra.end());
             }
             if (eagerList.size() > 10) throw std::invalid_argument("eager: at most 10 transformations");
-            for (const auto &e : eagerList) eager->validate(e);
+            for (const auto &e : eagerList) {
+                try {
+                    eager->validate(e);
+                } catch (const image::TransformError &err) {
+                    eagerError = "Bad transformation: " + std::string(err.what());  // fine if the upload is a video
+                }
+            }
             if (fields.count("onDuplicate")) {
                 onDuplicate = field("onDuplicate");
                 if (onDuplicate != "allow" && onDuplicate != "reject" && onDuplicate != "reuse")
@@ -508,7 +608,26 @@ express::Router api(const Services &services) {
         if (file && !url.empty()) throw express::HttpError(400, "Send a 'file' or a 'url', not both");
         std::uint64_t limit = express::parseBytes(cfg.maxUploadSize);
         if (preset && preset->maxBytes) limit = std::min<std::uint64_t>(limit, preset->maxBytes);
-        if (file) {
+        std::string mediaPath;                     // Stage 11: a video / audio upload, as a file
+        std::shared_ptr<video::TempFile> mediaTmp;
+        std::optional<video::Sniff> sniff;
+        if (session) {
+            rec.originalName = cleanName(session->name);
+            std::string partPath = session->path;
+            std::string head = co_await express::offload([partPath] {
+                std::ifstream in(partPath, std::ios::binary);
+                std::string h(64, '\0');
+                in.read(h.data(), 64);
+                h.resize(static_cast<std::size_t>(in.gcount()));
+                return h;
+            });
+            sniff = video::sniff(head);
+            if (sniff) mediaPath = partPath;
+            else {
+                if (session->length > limit) throw express::HttpError(413, "Image is larger than " + std::to_string(limit) + " bytes");
+                *bytes = co_await express::offload([partPath] { return video::readFile(partPath); });
+            }
+        } else if (file) {
             *bytes = file->buffer;
             rec.originalName = cleanName(file->originalname);
         } else if (!url.empty()) {
@@ -527,15 +646,39 @@ express::Router api(const Services &services) {
         } else {
             throw express::HttpError(400, "Send the image as multipart/form-data in the 'file' field (or a 'url')");
         }
+        std::optional<image::Info> info;
+        if (mediaPath.empty()) {
+            info = image::detect(*bytes);
+            if (!info) {
+                sniff = video::sniff(std::string_view(*bytes).substr(0, 64));
+                if (sniff) {  // a video / audio: ffmpeg works on files
+                    mediaTmp = std::make_shared<video::TempFile>("upload");
+                    auto tmpPath = mediaTmp->path();
+                    co_await express::offload([tmpPath, bytes] { video::writeFile(tmpPath, *bytes); });
+                    mediaPath = tmpPath;
+                    bytes->clear();
+                    bytes->shrink_to_fit();
+                }
+            }
+        }
+        if (!mediaPath.empty()) {
+            if (!S.media) throw express::HttpError(415, "Video and audio need ffmpeg on the server (not found)");
+            std::uint64_t mlimit = express::parseBytes(cfg.maxMediaSize);
+            if (preset && preset->maxBytes) mlimit = std::min<std::uint64_t>(mlimit, preset->maxBytes);
+            std::error_code ec;
+            if (std::filesystem::file_size(mediaPath, ec) > mlimit)
+                throw express::HttpError(413, "The file is larger than " + std::to_string(mlimit) + " bytes");
+        } else {
+        if (!eagerError.empty()) throw express::HttpError(400, eagerError);
         if (bytes->size() > limit) throw express::HttpError(413, "Image is larger than " + std::to_string(limit) + " bytes");
-        auto info = image::detect(*bytes);
-        if (!info) throw express::HttpError(415, "Unsupported file: only JPEG, PNG, WebP and GIF images (and PDFs when ALLOW_PDF is on) are accepted");
+        if (!info) throw express::HttpError(415, "Unsupported file: JPEG, PNG, WebP and GIF images, PDFs (ALLOW_PDF), and MP4 / MOV / WebM / MKV videos and MP3 / M4A / WAV / Ogg / FLAC audio are accepted");
         if (preset && !preset->allowedFormats.empty() &&
             std::find(preset->allowedFormats.begin(), preset->allowedFormats.end(), info->name) == preset->allowedFormats.end())
             throw express::HttpError(415, "This preset accepts only some formats; " + info->name + " is not one of them");
         if (info->width > maxDim || info->height > maxDim)
             throw express::HttpError(422, "Image is " + std::to_string(info->width) + "x" + std::to_string(info->height) +
                                               "; the limit is " + std::to_string(maxDim) + "x" + std::to_string(maxDim));
+        }
         rec.createdAt = nowSeconds();
         rec.updatedAt = rec.createdAt;
 
@@ -549,7 +692,79 @@ express::Router api(const Services &services) {
         const std::string modMode = S.moderation ? S.moderation->mode(rec.folder, preset ? preset->moderation : "") : "";
         const bool pending = !modMode.empty();
         auto analyzer = S.analyzer;
-        auto out = co_await express::offload([store, meta, rec, bytes, info = *info, incoming, onDuplicate, lookup, maxDim, pending,
+        std::vector<std::string> allowedFormats = preset ? preset->allowedFormats : std::vector<std::string>{};
+        Outcome out;
+        if (!mediaPath.empty()) {
+            out = co_await express::offload([store, meta, rec, mediaPath, mediaTmp, sniff, onDuplicate, pending, modMode, analyzer,
+                                             allowedFormats]() mutable {
+                video::Ingested in;
+                try {
+                    in = video::ingest(mediaPath, mediaTmp, *sniff, config::get().stripMetadata);
+                } catch (const video::MediaError &e) {
+                    throw express::HttpError(e.status(), e.what());
+                }
+                if (!allowedFormats.empty() && std::find(allowedFormats.begin(), allowedFormats.end(), in.probe.format) == allowedFormats.end())
+                    throw express::HttpError(415, "This preset accepts only some formats; " + in.probe.format + " is not one of them");
+                Outcome o;
+                rec.contentHash = in.hash;
+                for (const auto &d : meta->findByHash(rec.contentHash)) o.duplicates.push_back(d.id);
+                if (!o.duplicates.empty() && onDuplicate == "reject")
+                    throw express::HttpError(409, "The same file is already stored as '" + o.duplicates.front() + "'");
+                if (!o.duplicates.empty() && onDuplicate == "reuse") {
+                    o.rec = *meta->find(o.duplicates.front());
+                    o.reused = true;
+                    return o;
+                }
+                rec.format = in.probe.format;
+                rec.mime = in.probe.mime;
+                rec.width = in.probe.width;
+                rec.height = in.probe.height;
+                rec.bytes = in.size;
+                rec.placeholder = in.poster.empty() ? "" : images::ImageService::placeholderFor(in.poster);
+                rec.pages = 1;
+                rec.durationMs = in.probe.durationMs;
+                rec.loop = 0;
+                rec.media = in.probe.json();
+                if (pending) rec.moderation = "pending";
+                if (modMode == "auto") {  // the AI looks at three frames; the worst one decides (audio: a person listens)
+                    auto rank = [](const std::string &d) { return d == "rejected" ? 2 : d == "pending" ? 1 : 0; };
+                    std::optional<images::AnalysisResult> worst;
+                    for (const auto &f : video::sampleFrames(in.path, in.probe, 3)) {
+                        auto v = autoModerate(analyzer.get(), f, 1);
+                        if (!worst || rank(v.decision) > rank(worst->decision)) worst = v;
+                    }
+                    if (worst) {
+                        rec.moderation = worst->decision;
+                        if (worst->decision != "pending") {
+                            rec.moderatedBy = "ai";
+                            rec.moderatedAt = nowSeconds();
+                            if (worst->decision == "rejected") rec.moderationReason = rejectReason(*worst);
+                        }
+                        rec.analysis = images::mergeAnalysis("", *worst, {});
+                    } else
+                        rec.moderation = "pending";
+                }
+                rec.storageKey = images::ImageService::newOriginalKey(in.probe.ext);
+                if (meta->findAny(rec.id)) throw express::HttpError(409, "An image with id '" + rec.id + "' already exists");
+                store->putFile(rec.storageKey, in.path);
+                try {
+                    meta->insert(rec);
+                } catch (const metadata::MetadataError &) {
+                    store->remove(rec.storageKey);
+                    throw express::HttpError(409, "An image with id '" + rec.id + "' already exists");
+                } catch (...) {
+                    store->remove(rec.storageKey);
+                    throw;
+                }
+                o.rec = meta->find(rec.id).value_or(rec);
+                return o;
+            });
+            if (session) {
+                std::string sid = session->id;
+                co_await express::offload([sid] { dropUploadSession(sid); });
+            }
+        } else
+        out = co_await express::offload([store, meta, rec, bytes, info = *info, incoming, onDuplicate, lookup, maxDim, pending,
                                               modMode, analyzer]() mutable {
             images::NewVersion v{std::move(*bytes), info, rec.originalName};
             probe(v);
@@ -644,7 +859,10 @@ express::Router api(const Services &services) {
             for (const auto &id : out.duplicates) d.append(id);
             j["duplicateOf"] = d;
         }
-        if (!eagerList.empty()) {
+        if (!eagerList.empty() && out.rec.isMedia()) {
+            auto prepared = co_await prepareMedia(S, out.rec, eagerList);
+            j["eager"] = prepared;
+        } else if (!eagerList.empty()) {
             eager->enqueue(out.rec, eagerList);
             express::Json e(::Json::arrayValue);
             for (const auto &t : eagerList)
@@ -658,7 +876,11 @@ express::Router api(const Services &services) {
             S.webhooks->emit(out.rec.moderation == "approved" ? "moderation.approved" : "moderation.rejected", out.rec, baseUrl(req),
                              express::obj("by", "ai"));
         // Stage 10d: tags / text in the background ("image.analyzed" when done)
-        if (S.analyzer) S.analyzer->enqueue(out.rec.id, out.rec.version, S.analyzer->onUpload());
+        if (S.analyzer && out.rec.kind() != "audio") S.analyzer->enqueue(out.rec.id, out.rec.version, S.analyzer->onUpload());
+        if (session && !out.rec.isMedia()) {
+            std::string sid = session->id;
+            co_await express::offload([sid] { dropUploadSession(sid); });
+        }
         res.status(201).json(j);
     });
 
@@ -829,6 +1051,36 @@ express::Router api(const Services &services) {
     r.get("/cache/stats", need(Read), [cache](express::Req, express::Res res) -> express::Task<> {
         auto s = co_await express::offload([cache] { return cache->stats(); });
         res.json(cacheJson(s));
+    });
+
+    // Stage 11: start video / audio results now (so the first viewer does not wait), see the queue
+    r.post("/images/:id/prepare", need(Write), [S](express::Req req, express::Res res) -> express::Task<> {
+        std::string id = checkedId(req);
+        const auto &b = req.json();
+        if (!b.isObject() || !b["transformations"].isArray() || b["transformations"].empty() || b["transformations"].size() > 10)
+            throw express::HttpError(400, "Send {\"transformations\": [\"w_640,f_mp4\", \"sp_hls\", ...]} (1-10)");
+        std::vector<std::string> list;
+        for (const auto &t : b["transformations"]) {
+            if (!t.isString() || t.asString().empty()) throw express::HttpError(400, "transformations: strings");
+            list.push_back(t.asString());
+        }
+        auto meta = S.metadata;
+        auto rec = co_await express::offload([meta, id] { return meta->find(id); });
+        if (!rec) throw express::HttpError(404, "Image not found");
+        if (!rec->isMedia()) throw express::HttpError(400, "prepare is for videos and audio (images are made on request, or with eager)");
+        auto out = co_await prepareMedia(S, *rec, list);
+        for (auto &e : out) e["url"] = baseUrl(req) + "/img/" + e["transformation"].asString() + "/" + rec->id;
+        res.json(express::obj("id", rec->id, "results", out));
+    });
+    r.get("/media/jobs", need(Read), [S](express::Req, express::Res res) -> express::Task<> {
+        if (!S.media) {
+            res.json(express::obj("available", false));
+            co_return;
+        }
+        auto media = S.media;
+        auto c = co_await express::offload([media] { return media->counts(); });
+        res.json(express::obj("available", true, "backend", c.backend, "waiting", static_cast<::Json::Int64>(c.waiting), "active",
+                              static_cast<::Json::Int64>(c.active), "failed", static_cast<::Json::Int64>(c.failed)));
     });
 
     organizeRoutes(r, services);

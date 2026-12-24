@@ -278,6 +278,7 @@ tr:last-child td { border-bottom: 0; }
 .dropzone.over { border-color: var(--accent); background: var(--accent-soft); }
 .upload-item { display: grid; grid-template-columns: 48px 1fr auto; gap: 0.75rem; align-items: center; padding: 0.55rem 0; border-bottom: 1px solid var(--line); }
 .upload-item .mini { width: 48px; height: 48px; border-radius: 8px; object-fit: cover; background: var(--surface-2); }
+.upload-item .mini-icon { display: grid; place-items: center; color: var(--muted, #888); }
 .progress { height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; margin-top: 0.3rem; }
 .progress > span { display: block; height: 100%; background: var(--accent); transition: width 0.15s; }
 .progress.ok > span { background: var(--ok); }
@@ -352,3 +353,8 @@ pre.ocr { white-space: pre-wrap; word-break: break-word; margin: 0; font: inheri
 .meter > .ok { background: var(--ok, #16a34a); }
 .meter > .warn { background: var(--warn, #d97706); }
 .meter > .bad { background: var(--danger, #dc2626); }
+
+/* Media Library widget (popup) */
+.embed { display: flex; flex-direction: column; min-height: 100vh; }
+.embed-head { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; padding: 0.6rem 0.9rem; background: var(--surface, #fff); border-bottom: 1px solid var(--border, #ddd); }
+.embed-body { padding: 0.9rem; }

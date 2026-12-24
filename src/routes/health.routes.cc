@@ -4,6 +4,7 @@
 #include <tuple>
 
 #include "config/config.hpp"
+#include "video/ffmpeg.hpp"
 #include "routes/routes.hpp"
 
 namespace imagepp::routes {
@@ -51,7 +52,10 @@ express::Router health(const Services &services) {
                                part(meta->driver(), dbError), "transform",
                                express::obj("engine", "libvips " + vipspp::libvipsVersion(), "avif",
                                             vipspp::supports(vipspp::Format::Avif)),
-                               "cache", cacheJson(cacheStats), "security",
+                               "cache", cacheJson(cacheStats), "media",
+                               express::obj("video", video::available() && config::get().allowVideo, "audio",
+                                            video::available() && config::get().allowAudio),
+                               "security",
                                express::obj("signedDelivery", config::get().signedDelivery, "apps",
                                             !config::get().masterSecret.empty(), "stripMetadata",
                                             config::get().stripMetadata, "auditLog", config::get().auditLog)));

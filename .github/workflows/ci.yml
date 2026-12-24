@@ -20,7 +20,7 @@ jobs:
             libssl-dev libsodium-dev libcrypt-dev libhiredis-dev libsqlite3-dev libpq-dev libmariadb-dev \
             libyaml-cpp-dev libvips-dev libvips-tools libheif-plugin-aomenc libcurl4-openssl-dev libqpdf-dev \
             libopencv-objdetect-dev libopencv-imgproc-dev opencv-data fonts-dejavu-core \
-            libopencv-dnn-dev libopencv-photo-dev libtesseract-dev tesseract-ocr-eng
+            libopencv-dnn-dev libopencv-photo-dev libtesseract-dev tesseract-ocr-eng ffmpeg
 
       # Stage 10d: the AI models (~43 MB, checked by SHA-256), kept between runs
       - uses: actions/cache@v4
@@ -46,6 +46,14 @@ jobs:
           cmake --build /tmp/vipspp/build -j"$(nproc)"
           sudo cmake --install /tmp/vipspp/build
 
+      - name: Install bullmqpp (video job queue, Stage 11)
+        run: |
+          git clone --depth 1 https://github.com/Araham7/bullmqpp /tmp/bullmqpp
+          cmake -S /tmp/bullmqpp -B /tmp/bullmqpp/build -DCMAKE_BUILD_TYPE=Release \
+            -DBULLMQPP_BUILD_TESTS=OFF -DBULLMQPP_BUILD_EXAMPLES=OFF
+          cmake --build /tmp/bullmqpp/build -j"$(nproc)"
+          sudo cmake --install /tmp/bullmqpp/build
+
       - name: Build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
@@ -64,6 +72,9 @@ jobs:
 
       - name: Editing uploaded images (signed replace, ifVersion)
         run: tests/replace_api.sh build/imagepp
+
+      - name: Video and sound (uploads in pieces, transcodes, posters, HLS / DASH, watermarks, queue)
+        run: tests/media_api.sh build/imagepp
 
       - uses: actions/setup-node@v4
         with:
@@ -93,6 +104,15 @@ jobs:
               $GITHUB_WORKSPACE/build/imagepp > "$D/log" 2>&1) &
           for _ in $(seq 40); do curl -fs localhost:4710/health >/dev/null && break; sleep 0.25; done
           python3 tests/dashboard_ai_e2e.py http://localhost:4710 "$K" || { tail -40 "$D/log"; exit 1; }
+
+      - name: Dashboard video + Media Library widget in a browser (phone + laptop)
+        run: |
+          D=$(mktemp -d); K=$(openssl rand -hex 24)
+          (cd "$D" && exec env API_KEY=$K MASTER_SECRET=$(openssl rand -hex 32) PORT=4720 HOST=127.0.0.1 \
+              ADMIN_DIR=$GITHUB_WORKSPACE/admin MAX_UPLOAD_SIZE=64kb UPLOAD_CHUNK_SIZE=64kb EMBED_ORIGINS=http://127.0.0.1:4799 \
+              $GITHUB_WORKSPACE/build/imagepp > "$D/log" 2>&1) &
+          for _ in $(seq 40); do curl -fs localhost:4720/health >/dev/null && break; sleep 0.25; done
+          python3 tests/dashboard_media_e2e.py http://localhost:4720 "$K" || { tail -40 "$D/log"; exit 1; }
 
       - name: Smoke test (start server, upload, fetch)
         run: |
@@ -133,7 +153,7 @@ jobs:
           # trash: delete -> 404 -> listed -> restore -> 200
           test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/images/$ID)" = 204
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:4000/img/$ID)" = 404
-          curl -fs -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/trash | grep -q "$ID"
+          curl -fs -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/trash | grep -q -- "$ID"
           curl -fs -X POST -H "Authorization: Bearer $API_KEY" localhost:4000/api/v1/images/$ID/restore >/dev/null
           curl -fs -o /dev/null localhost:4000/img/$ID
           # rename, then delete for good
@@ -179,7 +199,7 @@ jobs:
           for i in $(seq 1 20); do curl -fs localhost:4000/health && break; sleep 0.5; done
           H="Authorization: Bearer $API_KEY"
           T=$(curl -fs -H "$H" -F file=@tests/fixtures/face.jpg -F folder=team/a -F tags=staff,face -F 'context=userId=7' localhost:4000/api/v1/upload | J "d['id']")
-          curl -fs -H "$H" "localhost:4000/api/v1/images?folder=team&recursive=true&tag=staff&context.userId=7" | grep -q "\"$T\""
+          curl -fs -H "$H" "localhost:4000/api/v1/images?folder=team&recursive=true&tag=staff&context.userId=7" | grep -q -- "\"$T\""
           curl -fs -X POST -H "$H" -H 'Content-Type: application/json' -d '{"from":"team","to":"crew"}' localhost:4000/api/v1/folders/move | grep -q '"moved":1'
           curl -fs -H "$H" -F file=@tests/fixtures/face.jpg -F onDuplicate=reuse localhost:4000/api/v1/upload | grep -q '"reused":true'
           curl -fs -X PUT -H "$H" -H 'Content-Type: application/json' -d '{"transformation":"w_32,h_32,c_thumb,g_face,r_max,f_png"}' localhost:4000/api/v1/transforms/avatar >/dev/null

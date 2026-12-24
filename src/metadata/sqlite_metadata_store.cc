@@ -52,7 +52,7 @@ class Stmt {
 const char *COLUMNS =
     "id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, updated_at, deleted_at, "
     "access, folder, context, content_hash, placeholder, pages, duration_ms, loop_count, "
-    "moderation, moderated_by, moderated_at, moderation_reason, analysis, ocr_text, "
+    "moderation, moderated_by, moderated_at, moderation_reason, analysis, ocr_text, media, "
     "(SELECT group_concat(tag, ',') FROM image_tags WHERE image_tags.image_id = images.id)";
 const char *PCOLUMNS = "name, settings, created_at, updated_at";
 const char *NCOLUMNS = "name, transformation, allow_unsigned, created_at, updated_at";
@@ -70,7 +70,7 @@ std::vector<std::string> splitTags(const std::string &csv) {
     return out;
 }
 const char *ACOLUMNS = "id, name, permissions, salt, created_at, last_used_at, revoked_at";
-const char *VCOLUMNS = "image_id, version, format, mime, width, height, bytes, storage_key, original_name, created_at";
+const char *VCOLUMNS = "image_id, version, format, mime, width, height, bytes, storage_key, original_name, created_at, media";
 
 ImageRecord readRow(const Stmt &s) {
     ImageRecord r;
@@ -102,7 +102,8 @@ ImageRecord readRow(const Stmt &s) {
     r.moderationReason = s.text(23);
     r.analysis = s.text(24);
     r.ocrText = s.text(25);
-    r.tags = splitTags(s.text(26));
+    r.media = s.text(26);
+    r.tags = splitTags(s.text(27));
     return r;
 }
 
@@ -130,6 +131,7 @@ VersionRecord readVersion(const Stmt &s) {
     v.storageKey = s.text(7);
     v.originalName = s.text(8);
     v.createdAt = s.int64(9);
+    v.media = s.text(10);
     return v;
 }
 
@@ -276,6 +278,9 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) {
     // Stage 10d: what the AI found (JSON) + the text in the picture (searchable)
     if (!hasColumn("images", "analysis")) exec("ALTER TABLE images ADD COLUMN analysis TEXT NOT NULL DEFAULT ''");
     if (!hasColumn("images", "ocr_text")) exec("ALTER TABLE images ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''");
+    // Stage 11: video / audio summary
+    if (!hasColumn("images", "media")) exec("ALTER TABLE images ADD COLUMN media TEXT NOT NULL DEFAULT ''");
+    if (!hasColumn("image_versions", "media")) exec("ALTER TABLE image_versions ADD COLUMN media TEXT NOT NULL DEFAULT ''");
     exec("CREATE TABLE IF NOT EXISTS webhooks ("
          "  id TEXT PRIMARY KEY, url TEXT NOT NULL, events TEXT NOT NULL DEFAULT '*', enabled INTEGER NOT NULL DEFAULT 1,"
          "  description TEXT NOT NULL DEFAULT '', salt TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)");
@@ -331,8 +336,8 @@ void SqliteMetadataStore::insert(const ImageRecord &r) {
     Stmt s(db_,
            "INSERT INTO images (id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, "
            "updated_at, deleted_at, access, folder, context, content_hash, placeholder, pages, duration_ms, loop_count, "
-           "moderation, moderated_by, moderated_at, moderation_reason, analysis, ocr_text) "
-           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+           "moderation, moderated_by, moderated_at, moderation_reason, analysis, ocr_text, media) "
+           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     s.bind(1, r.id).bind(2, r.format).bind(3, r.mime).bind(4, std::int64_t{r.width}).bind(5, std::int64_t{r.height});
     s.bind(6, static_cast<std::int64_t>(r.bytes)).bind(7, r.storageKey).bind(8, r.originalName).bind(9, r.createdAt);
     s.bind(10, std::int64_t{r.version}).bind(11, r.updatedAt ? r.updatedAt : r.createdAt).bind(12, r.deletedAt);
@@ -340,7 +345,7 @@ void SqliteMetadataStore::insert(const ImageRecord &r) {
     s.bind(14, r.folder).bind(15, r.context).bind(16, r.contentHash).bind(17, r.placeholder);
     s.bind(18, std::int64_t{std::max(1, r.pages)}).bind(19, r.durationMs).bind(20, std::int64_t{r.loop});
     s.bind(21, r.moderation.empty() ? std::string("approved") : r.moderation).bind(22, r.moderatedBy);
-    s.bind(23, r.moderatedAt).bind(24, r.moderationReason).bind(25, r.analysis).bind(26, r.ocrText);
+    s.bind(23, r.moderatedAt).bind(24, r.moderationReason).bind(25, r.analysis).bind(26, r.ocrText).bind(27, r.media);
     transaction(db_, [&] {
         s.step();
         for (const auto &t : r.tags) {
@@ -429,7 +434,8 @@ std::vector<ImageRecord> SqliteMetadataStore::trashedBefore(std::int64_t before,
 void SqliteMetadataStore::replaceCurrent(const ImageRecord &c, const VersionRecord &p) {
     std::lock_guard<std::mutex> lk(m_);
     transaction(db_, [&] {
-        Stmt v(db_, (std::string("INSERT INTO image_versions (") + VCOLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").c_str());
+        Stmt v(db_, (std::string("INSERT INTO image_versions (") + VCOLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").c_str());
+        v.bind(11, p.media);
         v.bind(1, p.imageId).bind(2, std::int64_t{p.version}).bind(3, p.format).bind(4, p.mime);
         v.bind(5, std::int64_t{p.width}).bind(6, std::int64_t{p.height}).bind(7, static_cast<std::int64_t>(p.bytes));
         v.bind(8, p.storageKey).bind(9, p.originalName).bind(10, p.createdAt);
@@ -437,12 +443,12 @@ void SqliteMetadataStore::replaceCurrent(const ImageRecord &c, const VersionReco
         Stmt u(db_,
                "UPDATE images SET format = ?, mime = ?, width = ?, height = ?, bytes = ?, storage_key = ?, "
                "original_name = ?, version = ?, updated_at = ?, content_hash = ?, placeholder = ?, pages = ?, duration_ms = ?, "
-               "loop_count = ?, analysis = ?, ocr_text = ? WHERE id = ?");
+               "loop_count = ?, analysis = ?, ocr_text = ?, media = ? WHERE id = ?");
         u.bind(1, c.format).bind(2, c.mime).bind(3, std::int64_t{c.width}).bind(4, std::int64_t{c.height});
         u.bind(5, static_cast<std::int64_t>(c.bytes)).bind(6, c.storageKey).bind(7, c.originalName);
         u.bind(8, std::int64_t{c.version}).bind(9, c.updatedAt).bind(10, c.contentHash).bind(11, c.placeholder);
         u.bind(12, std::int64_t{std::max(1, c.pages)}).bind(13, c.durationMs).bind(14, std::int64_t{c.loop});
-        u.bind(15, c.analysis).bind(16, c.ocrText).bind(17, c.id);
+        u.bind(15, c.analysis).bind(16, c.ocrText).bind(17, c.media).bind(18, c.id);
         u.step();
         if (sqlite3_changes(db_) == 0) throw MetadataError("replace: image " + c.id + " does not exist");
     });
@@ -753,6 +759,9 @@ Where searchWhere(const SearchQuery &q) {
     }
     if (!q.format.empty()) w.text(" AND format = ?", q.format);
     if (!q.access.empty()) w.text(" AND access = ?", q.access);
+    if (q.kind == "image") w.sql += (" AND COALESCE(media, '') = ''");
+    else if (q.kind == "video") w.sql += (" AND COALESCE(media, '') <> '' AND format IN ('mp4', 'mov', 'webm', 'mkv')");
+    else if (q.kind == "audio") w.sql += (" AND COALESCE(media, '') <> '' AND format NOT IN ('mp4', 'mov', 'webm', 'mkv')");
     if (!q.moderation.empty()) w.text(" AND moderation = ?", q.moderation);
     if (!q.contentHash.empty()) w.text(" AND content_hash = ?", q.contentHash);
     if (!q.contextKey.empty()) {

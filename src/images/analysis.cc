@@ -1,4 +1,5 @@
 #include "images/analysis.hpp"
+#include "video/ffmpeg.hpp"
 
 #include <vipspp/vipspp.hpp>
 
@@ -133,7 +134,26 @@ AnalysisResult Analyzer::analyze(std::string_view original, const AnalysisTasks 
 }
 
 AnalysisResult Analyzer::analyzeStored(const metadata::ImageRecord &rec, const AnalysisTasks &tasks) const {
-    auto bytes = storage_->get(rec.storageKey);
+    std::optional<std::string> bytes;
+    if (rec.isMedia()) {  // Stage 11: a video is analysed through one of its frames; audio has nothing to see
+        if (rec.kind() != "video") throw express::HttpError(415, "Audio has no picture to analyse");
+        auto probe = video::Probe::fromJson(rec.media, rec.format);
+        std::shared_ptr<video::TempFile> tmp;
+        std::string path;
+        if (auto lp = storage_->localPath(rec.storageKey)) path = *lp;
+        else {
+            tmp = std::make_shared<video::TempFile>(probe.ext);
+            if (!storage_->getToFile(rec.storageKey, tmp->path())) throw express::HttpError(410, "The original file of this video is missing");
+            path = tmp->path();
+        }
+        try {
+            bytes = video::frame(path, probe, std::min<std::int64_t>(5000, probe.durationMs / 10));
+        } catch (const video::MediaError &e) {
+            throw express::HttpError(e.status(), e.what());
+        }
+    } else {
+        bytes = storage_->get(rec.storageKey);
+    }
     if (!bytes) throw express::HttpError(410, "The original file of this image is missing");
     auto r = analyze(*bytes, tasks);
     r.version = rec.version;

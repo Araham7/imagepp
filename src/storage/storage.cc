@@ -1,3 +1,6 @@
+#include <fstream>
+#include <sstream>
+#include <filesystem>
 #include "storage/storage.hpp"
 
 #include "config/config.hpp"
@@ -29,6 +32,51 @@ void validateKey(const std::string &key) {
 std::shared_ptr<Storage> make(const config::Config &c) {
     if (c.storageDriver == "local") return std::make_shared<LocalStorage>(c.storageRoot);
     throw StorageError("unknown storage driver '" + c.storageDriver + "'");
+}
+
+}  // namespace imagepp::storage
+
+namespace imagepp::storage {
+
+void Storage::putFile(const std::string &key, const std::string &path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw StorageError("cannot read '" + path + "'");
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    put(key, ss.str());
+}
+
+bool Storage::getToFile(const std::string &key, const std::string &path) const {
+    if (auto p = localPath(key)) {
+        std::error_code ec;
+        std::filesystem::copy_file(*p, path, std::filesystem::copy_options::overwrite_existing, ec);
+        if (!ec) return true;
+    }
+    auto bytes = get(key);
+    if (!bytes) return false;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(bytes->data(), static_cast<std::streamsize>(bytes->size()));
+    if (!out) throw StorageError("cannot write '" + path + "'");
+    return true;
+}
+
+std::optional<std::string> Storage::getRange(const std::string &key, std::uint64_t offset, std::uint64_t length) const {
+    if (auto p = localPath(key)) {
+        std::ifstream in(*p, std::ios::binary);
+        if (!in) return std::nullopt;
+        in.seekg(0, std::ios::end);
+        auto size = static_cast<std::uint64_t>(in.tellg());
+        if (offset >= size) return std::nullopt;
+        length = std::min(length, size - offset);
+        std::string out(length, '\0');
+        in.seekg(static_cast<std::streamoff>(offset));
+        in.read(out.data(), static_cast<std::streamsize>(length));
+        out.resize(static_cast<std::size_t>(in.gcount()));
+        return out;
+    }
+    auto bytes = get(key);
+    if (!bytes || offset >= bytes->size()) return std::nullopt;
+    return bytes->substr(static_cast<std::size_t>(offset), static_cast<std::size_t>(length));
 }
 
 }  // namespace imagepp::storage

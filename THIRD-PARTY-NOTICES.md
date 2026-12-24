@@ -2,7 +2,7 @@
 
 imagepp itself is MIT-licensed (see `LICENSE`). The container image `ghcr.io/araham7/imagepp` also
 contains the programs and libraries below, installed unmodified from Ubuntu 24.04 packages (or built
-from their public source, for Express++ and vipspp). Each keeps its own license; the full license texts
+from their public source, for Express++, vipspp and bullmqpp). Each keeps its own license; the full license texts
 are inside the image under `/usr/share/doc/<package>/copyright`.
 
 | Component | Used for | License |
@@ -18,6 +18,8 @@ are inside the image under `/usr/share/doc/<package>/copyright`.
 | [U²-Net-p](https://github.com/xuebinqin/U-2-Net) (ONNX export by [rembg](https://github.com/danielgatis/rembg), MIT) | background removal | Apache-2.0 |
 | [open_nsfw](https://github.com/yahoo/open_nsfw) (Yahoo) | automatic moderation | BSD-2-Clause |
 | [WordNet 3.0](https://wordnet.princeton.edu/) (Princeton) | the tag groups in `src/ai/imagenet_tags.inc` (generated) | WordNet License (BSD-style) |
+| [FFmpeg](https://ffmpeg.org/) (`ffmpeg`, `ffprobe` programs, Ubuntu build) with x264, x265, libvpx, libopus, libvorbis, libmp3lame, libdav1d, libaom … | video and sound: probing, metadata removal, transcodes, posters, waveforms, HLS / DASH (Stage 11) | GPL-2.0-or-later as built by Ubuntu (FFmpeg itself LGPL-2.1-or-later; x264 / x265 GPL-2.0-or-later) |
+| [bullmqpp](https://github.com/Araham7/bullmqpp) + [hiredis](https://github.com/redis/hiredis) | the video job queue (memory or Redis) | MIT / BSD-3-Clause |
 | [qpdf](https://qpdf.sourceforge.io/) | removing PDF scripts, attachments and metadata | Apache-2.0 |
 | [libcurl](https://curl.se/) | uploads from a URL, webhooks | curl license (MIT-style) |
 | [SQLite](https://sqlite.org/) + `sqlite3` tool | metadata database, backup snapshots | public domain |
@@ -37,6 +39,19 @@ imagepp links to them dynamically as shared libraries from the Ubuntu packages, 
 replace them with your own modified versions: rebuild the image from the `Dockerfile` in this repository
 (or install other `libvips42t64` packages in a derived image). The corresponding source code is
 available from Ubuntu (`apt-get source vips`) and from https://github.com/libvips/libvips.
+
+## FFmpeg (GPL build)
+
+imagepp does not link to FFmpeg: it starts the separate `ffmpeg` and `ffprobe` programs and talks to
+them through files and pipes, so imagepp's own code stays MIT. The Ubuntu `ffmpeg` package in the
+image is built with GPL parts (x264, x265), so the programs as shipped are under the GPL; they are
+unmodified, their source is available from Ubuntu (`apt-get source ffmpeg`) and from
+https://ffmpeg.org, and you may replace them (rebuild the image, or set `FFMPEG_PATH` /
+`FFPROBE_PATH` to your own build, for example an LGPL-only one with `vc_vp9` and `f_webm` only).
+
+Test media in `tests/fixtures/` (`clip.mp4`, `clip.webm`, `portrait.mp4`, `tone.mp3`, `tone.wav`) are
+made by `tests/fixtures/make_media_fixtures.sh` from ffmpeg's built-in test sources (no third-party
+content).
 
 ## AI models and data (Stage 10d)
 

@@ -29,6 +29,8 @@
 #include "routes/routes.hpp"
 #include "security/signing.hpp"
 #include "stats/usage.hpp"
+#include "video/ffmpeg.hpp"
+#include "video/jobs.hpp"
 
 #include <vipspp/vipspp.hpp>
 
@@ -86,6 +88,21 @@ std::string thumbTransform(const std::string &tx, int maxDim) {
     return tx;
 }
 
+// the thumbnail's size options with a still format: f_auto / f_mp4 ... become f_jpg (f_png for waveforms)
+std::string posterThumb(const std::string &tx, const std::string &still, bool sizeOnly = false) {
+    std::string out;
+    std::size_t start = 0;
+    while (start <= tx.size()) {
+        auto end = tx.find(',', start);
+        if (end == std::string::npos) end = tx.size();
+        std::string part = tx.substr(start, end - start);
+        bool keep = !part.empty() && part.rfind("f_", 0) != 0 && part.rfind("fl_", 0) != 0;
+        if (sizeOnly) keep = part.rfind("w_", 0) == 0 || part.rfind("h_", 0) == 0;  // a waveform is drawn at that size
+        if (keep) out += part + ",";
+        start = end + 1;
+    }
+    return out + still;
+}
 }  // namespace
 
 void addThumbnails(express::Json &images, const std::vector<metadata::ImageRecord> &rows, const express::Req &req,
@@ -98,7 +115,11 @@ void addThumbnails(express::Json &images, const std::vector<metadata::ImageRecor
     std::int64_t expires = (nowSeconds() / 600 + 2) * 600;
     for (::Json::ArrayIndex i = 0; i < images.size() && i < rows.size(); i++) {
         const auto &r = rows[i];
-        std::string rest = "v" + std::to_string(r.version) + "/" + tx + "/" + r.id;
+        // a video gets a poster (a still JPEG), a sound its waveform (PNG): never the media itself
+        std::string t = tx;
+        if (r.kind() == "video") t = posterThumb(tx, "f_jpg");
+        else if (r.kind() == "audio") t = "fl_waveform," + posterThumb(tx, "f_png", true);
+        std::string rest = "v" + std::to_string(r.version) + "/" + t + "/" + r.id;
         bool open = r.access != "private" && r.deliverable() && c.signedDelivery == "off";
         if (open)
             images[i]["thumbnailUrl"] = base + "/img/" + encodePath(rest);
@@ -270,6 +291,17 @@ void dashboardRoutes(express::Router &r, const Services &services) {
         express::Json aiJson = express::obj("tagging", a.tagging, "ocr", a.ocr, "moderation", a.moderation, "backgroundRemoval",
                                             a.backgroundRemoval, "enhance", a.enhance, "objectRemoval", a.objectRemoval,
                                             "taggingOnUpload", c.aiTagging, "ocrOnUpload", c.aiOcr);
+        // Stage 11: what the dashboard needs to offer video / audio uploads (resumable above MAX_UPLOAD_SIZE)
+        bool tools = video::available();
+        express::Json mediaJson = express::obj(
+            "available", tools, "video", tools && c.allowVideo, "audio", tools && c.allowAudio, "resumable", tools,
+            "maxMediaSize", c.maxMediaSize, "maxMediaBytes", static_cast<uint64_t>(express::parseBytes(c.maxMediaSize)),
+            "chunkBytes", static_cast<uint64_t>(express::parseBytes(c.uploadChunkSize)), "maxDuration", c.maxMediaDuration,
+            "maxDimension", c.maxVideoDimension, "queue", S.media ? S.media->backend() : std::string("off"), "workers",
+            c.mediaWorkers);
+        express::Json origins(::Json::arrayValue);
+        for (const auto &o : c.embedOrigins) origins.append(o);
+        express::Json embedJson = express::obj("enabled", !c.embedOrigins.empty(), "origins", origins);
         res.json(express::obj(
             "name", "imagepp", "version", IMAGEPP_VERSION, "libvips", vipspp::libvipsVersion(), "publicUrl", c.publicUrl,
             "features",
@@ -282,7 +314,7 @@ void dashboardRoutes(express::Router &r, const Services &services) {
                          "maxDimension", c.maxDimension, "maxTransformDimension", c.maxTransformDimension, "maxFrames",
                          c.maxFrames, "maxPdfPages", c.maxPdfPages, "maxVersions", c.maxVersions, "trashRetentionDays",
                          c.trashRetentionDays),
-            "ai", aiJson, "moderation", express::obj("mode", c.moderation, "folders", folders), "delivery",
+            "ai", aiJson, "media", mediaJson, "embed", embedJson, "moderation", express::obj("mode", c.moderation, "folders", folders), "delivery",
             express::obj("signedDelivery", c.signedDelivery, "maxAge", c.deliveryMaxAge), "session",
             express::obj("idleMinutes", c.sessionIdleMinutes, "maxHours", c.sessionMaxHours)));
     });

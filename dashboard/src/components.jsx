@@ -1,9 +1,19 @@
 import { Link } from 'react-router-dom';
-import { Check, EyeOff, FileImage, Film, Lock } from 'lucide-react';
+import { Check, EyeOff, FileImage, Film, Lock, Music, Play } from 'lucide-react';
 import { Badge } from './ui.jsx';
-import { bytes } from './util.js';
+import { bytes, duration } from './util.js';
 
 export const THUMB = 'w_320,h_320,c_fill,f_auto';
+
+export const isMedia = (image) => !!image && (image.kind === 'video' || image.kind === 'audio');
+
+// a still for any image: pictures get `tx`; a video its poster (JPEG), a sound its waveform (PNG)
+export function stillTransform(image, tx = THUMB) {
+  const size = tx.split(',').filter((p) => !p.startsWith('f_') && !p.startsWith('fl_'));
+  if (image && image.kind === 'video') return [...size, 'f_jpg'].join(',');
+  if (image && image.kind === 'audio') return ['fl_waveform', ...size.filter((p) => /^[wh]_/.test(p)), 'f_png'].join(',');
+  return tx;
+}
 
 export function ModerationBadge({ status }) {
   if (!status || status === 'approved') return null;
@@ -43,6 +53,16 @@ export function ImageTile({ image, selecting, selected, onToggle, to }) {
           </Badge>
         )}
         {image.format === 'pdf' && <Badge>PDF {image.pages}p</Badge>}
+        {image.kind === 'video' && (
+          <Badge title="Video">
+            <Play size={11} /> {duration(image.duration)}
+          </Badge>
+        )}
+        {image.kind === 'audio' && (
+          <Badge title="Sound">
+            <Music size={11} /> {duration(image.duration)}
+          </Badge>
+        )}
       </div>
       {selecting && (
         <span className="tile-check" aria-hidden="true">
@@ -52,7 +72,7 @@ export function ImageTile({ image, selecting, selected, onToggle, to }) {
       <div className="tile-info">
         <span className="name">{image.id}</span>
         <span className="muted">
-          {image.width}×{image.height} · {image.format} · {bytes(image.bytes)}
+          {image.kind === 'audio' ? 'sound' : `${image.width}×${image.height}`} · {image.format} · {bytes(image.bytes)}
         </span>
       </div>
     </>

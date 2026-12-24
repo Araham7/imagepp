@@ -1,4 +1,5 @@
 #include "images/image_service.hpp"
+#include "video/ingest.hpp"
 
 #include <express/crypto.hpp>
 #include <express/express.hpp>
@@ -40,6 +41,7 @@ metadata::ImageRecord fromVersion(const metadata::ImageRecord &cur, const metada
     r.originalName = v.originalName;
     r.version = v.version;
     r.updatedAt = v.createdAt;
+    r.media = v.media;
     return r;
 }
 
@@ -172,27 +174,39 @@ void ImageService::pruneVersions(const std::string &id) {
 metadata::ImageRecord ImageService::replaceLocked(const metadata::ImageRecord &cur, const NewVersion &v) {
     metadata::VersionRecord previous{cur.id,     cur.version,     cur.format,       cur.mime,      cur.width,
                                      cur.height, cur.bytes,       cur.storageKey,   cur.originalName,
-                                     cur.updatedAt ? cur.updatedAt : cur.createdAt};
+                                     cur.updatedAt ? cur.updatedAt : cur.createdAt, cur.media};
     metadata::ImageRecord next = cur;
     next.format = v.info.name;
     next.mime = v.info.mime;
     next.width = v.info.width;
     next.height = v.info.height;
-    next.bytes = v.bytes.size();
     next.storageKey = newOriginalKey(v.info.ext);
     next.originalName = v.originalName;
     next.version = cur.version + 1;
     next.updatedAt = nowSeconds();
-    next.contentHash = contentHash(v.bytes);
-    next.placeholder = placeholderFor(v.bytes);
-    auto media = image::mediaOf(v.bytes);
-    next.pages = media.pages;
-    next.durationMs = media.durationMs;
-    next.loop = media.loop;
+    if (v.isMedia()) {  // Stage 11: a file
+        next.bytes = v.size;
+        next.contentHash = v.hash;
+        next.placeholder = v.poster.empty() ? "" : placeholderFor(v.poster);
+        next.pages = 1;
+        next.durationMs = v.durationMs;
+        next.loop = 0;
+        next.media = v.media;
+    } else {
+        next.bytes = v.bytes.size();
+        next.contentHash = contentHash(v.bytes);
+        next.placeholder = placeholderFor(v.bytes);
+        auto media = image::mediaOf(v.bytes);
+        next.pages = media.pages;
+        next.durationMs = media.durationMs;
+        next.loop = media.loop;
+        next.media.clear();
+    }
     next.analysis.clear();  // Stage 10d: what the AI found was about the old picture
     next.ocrText.clear();
 
-    storage_->put(next.storageKey, v.bytes);  // bytes first, then the rows
+    if (v.isMedia()) storage_->putFile(next.storageKey, v.path);
+    else storage_->put(next.storageKey, v.bytes);  // bytes first, then the rows
     try {
         meta_->replaceCurrent(next, previous);
     } catch (...) {
@@ -217,6 +231,24 @@ metadata::ImageRecord ImageService::restoreVersion(const std::string &id, int ve
     if (version == cur->version) return *cur;
     auto old = meta_->findVersion(id, version);
     if (!old) throw express::HttpError(404, "Version " + std::to_string(version) + " not found");
+    if (!old->media.empty()) {  // Stage 11: a video / audio version, copied through a file
+        auto tmp = std::make_shared<video::TempFile>(video::extOf(old->format));
+        if (!storage_->getToFile(old->storageKey, tmp->path()))
+            throw express::HttpError(404, "The file of version " + std::to_string(version) + " is missing");
+        NewVersion v;
+        v.info.name = old->format;
+        v.info.mime = old->mime;
+        v.info.width = old->width;
+        v.info.height = old->height;
+        v.info.ext = video::extOf(old->format);
+        v.originalName = old->originalName;
+        v.path = tmp->path();
+        v.keep = tmp;
+        v.media = old->media;
+        v.hash = video::sha256File(v.path, &v.size);
+        v.durationMs = video::Probe::fromJson(old->media, old->format).durationMs;
+        return replaceLocked(*cur, v);
+    }
     auto bytes = storage_->get(old->storageKey);
     if (!bytes) throw express::HttpError(404, "The file of version " + std::to_string(version) + " is missing");
     // a copy: the old version stays in the history, the restored one becomes a new version on top

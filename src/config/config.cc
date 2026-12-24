@@ -115,8 +115,43 @@ const Config &load(const std::string &envFile) {
     c.aiModerationReject = env::getDouble("AI_MODERATION_REJECT", 0.85);
     c.aiWorkers = static_cast<int>(env::getInt("AI_WORKERS", 1));
     c.aiThreads = static_cast<int>(env::getInt("AI_THREADS", 0));
+    c.allowVideo = env::getBool("ALLOW_VIDEO", true);
+    c.allowAudio = env::getBool("ALLOW_AUDIO", true);
+    c.ffmpegPath = env::get("FFMPEG_PATH", "ffmpeg");
+    c.ffprobePath = env::get("FFPROBE_PATH", "ffprobe");
+    c.maxMediaSize = env::get("MAX_MEDIA_SIZE", "500mb");
+    c.uploadChunkSize = env::get("UPLOAD_CHUNK_SIZE", "8mb");
+    c.uploadSessionHours = static_cast<int>(env::getInt("UPLOAD_SESSION_HOURS", 24));
+    c.maxVideoDimension = static_cast<int>(env::getInt("MAX_VIDEO_DIMENSION", 4096));
+    c.maxMediaDuration = static_cast<int>(env::getInt("MAX_MEDIA_DURATION", 3600));
+    c.mediaTimeout = static_cast<int>(env::getInt("MEDIA_TIMEOUT", 600));
+    c.ffmpegMemory = env::get("FFMPEG_MEMORY", "2gb");
+    c.ffmpegThreads = static_cast<int>(env::getInt("FFMPEG_THREADS", 0));
+    c.mediaWorkers = static_cast<int>(env::getInt("MEDIA_WORKERS", 1));
+    c.mediaWait = static_cast<int>(env::getInt("MEDIA_WAIT", 20));
+    c.redisUrl = env::get("REDIS_URL");
     c.adminEnabled = env::getBool("ADMIN_ENABLED", true);
     c.adminDir = env::get("ADMIN_DIR", "./admin");
+    {
+        // https://shop.example.com,http://localhost:3000 — exact origins (scheme://host[:port]), no paths
+        std::string list = env::get("EMBED_ORIGINS");
+        std::size_t start = 0;
+        while (start < list.size()) {
+            auto comma = list.find(',', start);
+            std::string o = list.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+            while (!o.empty() && o.front() == ' ') o.erase(o.begin());
+            while (!o.empty() && (o.back() == ' ' || o.back() == '/')) o.pop_back();
+            if (!o.empty()) {
+                bool scheme = o.rfind("https://", 0) == 0 || o.rfind("http://", 0) == 0;
+                auto host = o.substr(o.find("://") + 3);
+                if (!scheme || host.empty() || host.find('/') != std::string::npos || o == "*")
+                    throw std::runtime_error("EMBED_ORIGINS: '" + o + "' is not an origin like https://shop.example.com");
+                c.embedOrigins.push_back(o);
+            }
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+    }
     c.sessionIdleMinutes = static_cast<int>(env::getInt("SESSION_IDLE_MINUTES", 30));
     c.sessionMaxHours = static_cast<int>(env::getInt("SESSION_MAX_HOURS", 12));
     c.loginRateLimit = static_cast<int>(env::getInt("LOGIN_RATE_LIMIT", 5));
@@ -143,6 +178,21 @@ const Config &load(const std::string &envFile) {
         c.aiModerationReview > c.aiModerationReject)
         throw std::runtime_error("AI_MODERATION_REVIEW and AI_MODERATION_REJECT must be 0..1 (above 0), REVIEW <= REJECT");
     if (c.aiWorkers < 1 || c.aiWorkers > 16) throw std::runtime_error("AI_WORKERS must be 1..16");
+    for (const auto &[name, v] : {std::pair{"MAX_MEDIA_SIZE", c.maxMediaSize}, {"UPLOAD_CHUNK_SIZE", c.uploadChunkSize}, {"FFMPEG_MEMORY", c.ffmpegMemory}}) {
+        try {
+            if (express::parseBytes(v) < 64 * 1024) throw std::invalid_argument("small");
+        } catch (const std::exception &) {
+            throw std::runtime_error(std::string(name) + " must be a size of at least 64kb, like 500mb");
+        }
+    }
+    if (c.uploadSessionHours < 1 || c.uploadSessionHours > 24 * 30) throw std::runtime_error("UPLOAD_SESSION_HOURS must be 1..720");
+    if (c.maxVideoDimension < 16 || c.maxVideoDimension > 16384) throw std::runtime_error("MAX_VIDEO_DIMENSION must be 16..16384");
+    if (c.maxMediaDuration < 1 || c.maxMediaDuration > 24 * 3600) throw std::runtime_error("MAX_MEDIA_DURATION must be 1..86400 (seconds)");
+    if (c.mediaTimeout < 5 || c.mediaTimeout > 24 * 3600) throw std::runtime_error("MEDIA_TIMEOUT must be 5..86400 (seconds)");
+    if (c.ffmpegThreads < 0 || c.ffmpegThreads > 64) throw std::runtime_error("FFMPEG_THREADS must be 0..64");
+    if (c.mediaWorkers < 1 || c.mediaWorkers > 32) throw std::runtime_error("MEDIA_WORKERS must be 1..32");
+    if (c.mediaWait < 0 || c.mediaWait > 120) throw std::runtime_error("MEDIA_WAIT must be 0..120 (seconds)");
+    if (!c.redisUrl.empty() && c.redisUrl.rfind("redis://", 0) != 0) throw std::runtime_error("REDIS_URL must look like redis://[:password@]host:6379[/db]");
     if (c.aiThreads < 0 || c.aiThreads > 64) throw std::runtime_error("AI_THREADS must be 0..64 (0 = OpenCV's default)");
     for (char ch : c.ocrLanguages)
         if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '+' || ch == '_'))

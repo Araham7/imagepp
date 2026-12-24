@@ -62,6 +62,14 @@ struct ImageRecord {
     // text read from the picture (searchable with ocr=). A replace clears both.
     std::string analysis;
     std::string ocrText;
+    // Stage 11: videos and audio. format is then mp4 | mov | webm | mkv | m4a | mp3 | wav | ogg | flac |
+    // weba, and media is ffprobe's summary (JSON: kind, codecs, fps, rotation, bitrate ...).
+    std::string media;
+    bool isMedia() const { return !media.empty(); }
+    std::string kind() const {  // "image" | "video" | "audio"
+        if (media.empty()) return "image";
+        return format == "mp4" || format == "mov" || format == "webm" || format == "mkv" ? "video" : "audio";
+    }
     bool deliverable() const { return moderation.empty() || moderation == "approved"; }
     bool animated() const { return pages > 1 && (format == "gif" || format == "webp"); }
 
@@ -75,6 +83,7 @@ struct SearchQuery {
     std::vector<std::string> allTags;   // has every one of these
     std::vector<std::string> anyTags;   // has at least one of these
     std::string format, access;
+    std::string kind;                   // "image" | "video" | "audio" ("" = any) (Stage 11)
     std::string moderation;             // "approved" | "pending" | "rejected" ("" = any)
     std::string contextKey, contextValue;  // context[key] == value (value "" = key exists)
     std::string text;                      // id or original file name contains
@@ -191,6 +200,7 @@ struct VersionRecord {
     std::string storageKey;
     std::string originalName;
     std::int64_t createdAt = 0;  // when this version was uploaded
+    std::string media;           // Stage 11: as in ImageRecord
 };
 
 // one cached transformation result (Stage 3): the bytes live in Storage under `key`

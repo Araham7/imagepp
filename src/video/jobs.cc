@@ -1,0 +1,252 @@
+#include "video/jobs.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <regex>
+#include <sstream>
+
+#include "video/vtransform.hpp"
+
+namespace fs = std::filesystem;
+
+namespace imagepp::video {
+
+express::Json JobSpec::toJson() const {
+    return express::obj("key", key, "imageId", imageId, "version", version, "storageKey", storageKey, "format", format, "media", media,
+                        "transformation", transformation, "overlayKey", overlayKey, "streamBase", streamBase, "streamPrefix", streamPrefix);
+}
+
+JobSpec JobSpec::fromJson(const express::Json &j) {
+    JobSpec s;
+    s.key = j["key"].asString();
+    s.imageId = j["imageId"].asString();
+    s.version = j["version"].asInt();
+    s.storageKey = j["storageKey"].asString();
+    s.format = j["format"].asString();
+    s.media = j["media"].asString();
+    s.transformation = j["transformation"].asString();
+    s.overlayKey = j["overlayKey"].asString();
+    s.streamBase = j["streamBase"].asString();
+    s.streamPrefix = j["streamPrefix"].asString();
+    return s;
+}
+
+bullmq::Connection connectionFromUrl(const std::string &url) {
+    if (url.empty()) return bullmq::memory();
+    static const std::regex re(R"(^redis://(?::([^@]*)@)?([^:/]+)(?::([0-9]+))?(?:/([0-9]+))?/?$)");
+    std::smatch m;
+    if (!std::regex_match(url, m, re)) throw std::runtime_error("REDIS_URL must look like redis://[:password@]host:6379[/db]");
+    bullmq::RedisOptions o;
+    o.password = m[1];
+    o.host = m[2];
+    if (m[3].matched) o.port = std::stoi(m[3]);
+    if (m[4].matched) o.db = std::stoi(m[4]);
+    o.prefix = "imagepp";
+    return bullmq::redis(o);
+}
+
+namespace {
+
+// a local copy of a stored file (or its own path on the local driver)
+struct LocalCopy {
+    std::shared_ptr<TempFile> tmp;
+    std::string path;
+};
+LocalCopy localCopy(storage::Storage &st, const std::string &key, const std::string &ext) {
+    LocalCopy c;
+    if (auto p = st.localPath(key)) {
+        c.path = *p;
+        return c;
+    }
+    c.tmp = std::make_shared<TempFile>(ext);
+    if (!st.getToFile(key, c.tmp->path())) throw MediaError(404, "The original file is missing");
+    c.path = c.tmp->path();
+    return c;
+}
+
+struct Rung {
+    int height;
+    int kbps;
+};
+
+std::vector<Rung> ladder(const Probe &p) {
+    static const std::vector<Rung> all = {{360, 800}, {480, 1400}, {720, 2800}, {1080, 5000}, {1440, 8000}, {2160, 14000}};
+    std::vector<Rung> out;
+    int h = p.height;
+    for (const auto &r : all)
+        if (r.height <= h) out.push_back(r);
+    if (out.empty()) out.push_back({std::max(2, h / 2 * 2), 600});
+    if (out.size() > 4) out.erase(out.begin(), out.end() - 4);
+    return out;
+}
+
+void storeTree(cache::TransformCache &cache, const std::string &dir, const std::string &prefix, const std::string &imageId,
+               const std::string &skip) {
+    for (const auto &e : fs::recursive_directory_iterator(dir)) {
+        if (!e.is_regular_file()) continue;
+        std::string rel = fs::relative(e.path(), dir).generic_string();
+        if (rel == skip) continue;
+        cache.storeFile(prefix + "/" + rel, imageId, e.path().string());
+    }
+}
+
+void package(const JobSpec &s, const Probe &p, const std::string &in, cache::TransformCache &cache, const std::string &mode,
+             const std::string &overlay) {
+    TempDir dir;
+    auto rungs = ladder(p);
+    // watermarks / layers: laid over the full-size picture once, then every size is made from it
+    std::string split = overlay.empty() ? "[0:V:0]split=" + std::to_string(rungs.size())
+                                        : "[0:V:0]scale=" + std::to_string(p.width / 2 * 2) + ":" + std::to_string(p.height / 2 * 2) +
+                                              ",setsar=1[base];[base][1:v]overlay=0:0:format=auto,split=" + std::to_string(rungs.size());
+    for (std::size_t i = 0; i < rungs.size(); i++) split += "[s" + std::to_string(i) + "]";
+    for (std::size_t i = 0; i < rungs.size(); i++)
+        split += ";[s" + std::to_string(i) + "]scale=-2:" + std::to_string(rungs[i].height) + ",setsar=1,format=yuv420p[o" + std::to_string(i) + "]";
+    std::vector<std::string> a = {"-protocol_whitelist", "file", "-f", p.demuxer, "-i", in};
+    if (!overlay.empty()) a.insert(a.end(), {"-protocol_whitelist", "file", "-f", "png_pipe", "-i", overlay});
+    a.insert(a.end(), {"-filter_complex", split});
+    for (std::size_t i = 0; i < rungs.size(); i++) {
+        auto n = std::to_string(i);
+        int k = rungs[i].kbps;
+        a.insert(a.end(), {"-map", "[o" + n + "]", "-c:v:" + n, "libx264", "-b:v:" + n, std::to_string(k) + "k", "-maxrate:v:" + n,
+                           std::to_string(k * 107 / 100) + "k", "-bufsize:v:" + n, std::to_string(k * 3 / 2) + "k"});
+        if (mode == "hls" && p.hasAudio) a.insert(a.end(), {"-map", "0:a:0"});
+    }
+    if (mode == "dash" && p.hasAudio) a.insert(a.end(), {"-map", "0:a:0"});
+    a.insert(a.end(), {"-preset", "veryfast", "-profile:v", "high", "-sc_threshold", "0", "-force_key_frames", "expr:gte(t,n_forced*4)",
+                       "-map_metadata", "-1", "-sn", "-dn"});
+    if (p.hasAudio) a.insert(a.end(), {"-c:a", "aac", "-b:a", "128k", "-ac", "2"});
+    if (mode == "hls") {
+        std::string map;
+        for (std::size_t i = 0; i < rungs.size(); i++)
+            map += (map.empty() ? "" : " ") + std::string("v:") + std::to_string(i) + (p.hasAudio ? ",a:" + std::to_string(i) : "");
+        a.insert(a.end(), {"-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod", "-hls_flags", "independent_segments",
+                           "-hls_segment_type", "mpegts", "-master_pl_name", "master.m3u8", "-hls_segment_filename",
+                           dir.path() + "/v%v/seg%04d.ts", "-var_stream_map", map, dir.path() + "/v%v/index.m3u8"});
+    } else {
+        a.insert(a.end(), {"-f", "dash", "-seg_duration", "4", "-use_template", "1", "-use_timeline", "1", "-adaptation_sets",
+                           p.hasAudio ? "id=0,streams=v id=1,streams=a" : "id=0,streams=v", "-init_seg_name",
+                           "init-$RepresentationID$.m4s", "-media_seg_name", "chunk-$RepresentationID$-$Number%05d$.m4s",
+                           dir.path() + "/manifest.mpd"});
+    }
+    run(a);
+
+    // the main file points at the package's own URL path (it is served from another address)
+    std::string mainName = mode == "hls" ? "master.m3u8" : "manifest.mpd";
+    std::string text = readFile(dir.path() + "/" + mainName);
+    std::string fixed;
+    if (mode == "hls") {
+        std::istringstream ss(text);
+        std::string line;
+        while (std::getline(ss, line)) {
+            if (!line.empty() && line[0] != '#') line = s.streamBase + line;
+            fixed += line + "\n";
+        }
+    } else {
+        auto mpd = text.find("<MPD");
+        auto close = mpd == std::string::npos ? std::string::npos : text.find('>', mpd);
+        if (close == std::string::npos) throw MediaError(422, "ffmpeg made no DASH manifest");
+        fixed = text.substr(0, close + 1) + "\n\t<BaseURL>" + s.streamBase + "</BaseURL>" + text.substr(close + 1);
+    }
+    storeTree(cache, dir.path(), s.streamPrefix, s.imageId, mainName);
+    TempFile main(mode == "hls" ? "m3u8" : "mpd");
+    writeFile(main.path(), fixed);
+    cache.storeFile(s.key, s.imageId, main.path());  // last: when it is there, everything it names is too
+}
+
+}  // namespace
+
+MediaJobs::MediaJobs(std::shared_ptr<storage::Storage> storage, std::shared_ptr<cache::TransformCache> cache, const std::string &redisUrl,
+                     int workers, int maxDimension)
+    : storage_(std::move(storage)), cache_(std::move(cache)), maxDim_(maxDimension), backend_(redisUrl.empty() ? "memory" : "redis") {
+    auto conn = connectionFromUrl(redisUrl);
+    queue_ = std::make_unique<bullmq::Queue>("media", conn);
+    worker_ = std::make_unique<bullmq::Worker>(
+        "media",
+        [this](bullmq::Job &job) -> bullmq::Json {
+            auto spec = JobSpec::fromJson(job.data);
+            {
+                std::lock_guard<std::mutex> lk(m_);
+                known_[spec.key] = {State::Pending, "", 0, std::chrono::steady_clock::now()};
+            }
+            process(spec, [&](int pct) {
+                std::lock_guard<std::mutex> lk(m_);
+                known_[spec.key].progress = pct;
+            });
+            std::lock_guard<std::mutex> lk(m_);
+            known_[spec.key] = {State::Done, "", 100, std::chrono::steady_clock::now()};
+            return express::obj("key", spec.key);
+        },
+        bullmq::WorkerOptions{.connection = conn, .concurrency = workers, .autorun = true, .lockDurationMs = 3600 * 1000});
+    worker_->on("failed", [this](const bullmq::Job &job) {
+        std::lock_guard<std::mutex> lk(m_);
+        std::string key = job.data["key"].asString();
+        known_[key] = {State::Failed, job.failedReason, 0, std::chrono::steady_clock::now()};
+        std::fprintf(stderr, "⚠️  video job %s failed: %s\n", key.c_str(), job.failedReason.c_str());
+    });
+}
+
+MediaJobs::~MediaJobs() {
+    if (worker_) worker_->close();
+}
+
+void MediaJobs::process(const JobSpec &s, const std::function<void(int)> &progress) {
+    auto probe = Probe::fromJson(s.media, s.format);
+    auto src = localCopy(*storage_, s.storageKey, extOf(s.format));
+    if (progress) progress(5);
+    auto t = parseVideoTransform(s.transformation, probe, maxDim_);
+    std::shared_ptr<TempFile> overlay;
+    if (!s.overlayKey.empty()) {
+        auto o = storage_->get(s.overlayKey);
+        if (!o) throw MediaError(500, "The layer picture of this job is missing");
+        overlay = std::make_shared<TempFile>("png");
+        writeFile(overlay->path(), *o);
+    }
+    if (t.isStreaming()) {
+        package(s, probe, src.path, *cache_, t.streaming, overlay ? overlay->path() : "");
+        return;
+    }
+    auto out = outputOf(t, probe);
+    TempFile result(out.ext);
+    run(ffmpegArgs(t, probe, src.path, overlay ? overlay->path() : "", result.path()));
+    if (progress) progress(95);
+    std::error_code ec;
+    if (fs::file_size(result.path(), ec) == 0) throw MediaError(422, "ffmpeg made an empty file");
+    cache_->storeFile(s.key, s.imageId, result.path());
+}
+
+MediaJobs::Status MediaJobs::status(const std::string &key) {
+    std::lock_guard<std::mutex> lk(m_);
+    auto it = known_.find(key);
+    if (it == known_.end()) return {State::Pending, "", 0};
+    return {it->second.state, it->second.error, it->second.progress};
+}
+
+MediaJobs::Status MediaJobs::request(const JobSpec &spec) {
+    if (cache_->lookupAny(spec.key)) return {State::Done, "", 100};
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        auto it = known_.find(spec.key);
+        auto age = it == known_.end() ? std::chrono::hours(1) : std::chrono::steady_clock::now() - it->second.at;
+        if (it != known_.end() && it->second.state == State::Failed && age < std::chrono::seconds(60))
+            return {State::Failed, it->second.error, 0};
+        if (it != known_.end() && it->second.state == State::Pending && age < std::chrono::hours(2)) return {State::Pending, "", it->second.progress};
+        if (it != known_.end() && it->second.state == State::Done) known_.erase(it);  // evicted from the cache since
+        known_[spec.key] = {State::Pending, "", 0, std::chrono::steady_clock::now()};
+    }
+    bullmq::JobOptions o;
+    o.jobId = spec.key;
+    o.attempts = 2;
+    o.backoff = {.type = "fixed", .delayMs = 5000};
+    o.removeOnComplete = true;
+    o.removeOnFail = true;
+    queue_->add("render", spec.toJson(), o);
+    return {State::Pending, "", 0};
+}
+
+JobCounts MediaJobs::counts() {
+    auto c = queue_->getJobCounts();
+    return {c.waiting + c.delayed, c.active, c.completed, c.failed, backend_};
+}
+
+}  // namespace imagepp::video

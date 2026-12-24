@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <vector>
 
@@ -122,6 +123,36 @@ void TransformCache::store(const std::string &key, const std::string &imageId, c
         wakeUp_ = true;
         stopCv_.notify_all();
     }
+}
+
+void TransformCache::storeFile(const std::string &key, const std::string &imageId, const std::string &path) {
+    storage_->putFile(key, path);
+    std::error_code ec;
+    auto size = std::filesystem::file_size(path, ec);
+    std::int64_t now = nowSeconds();
+    meta_->upsertDerived({key, imageId, ec ? 0 : size, now, now});
+    if (++storesSinceSweep_ % 100 == 0) {
+        std::lock_guard<std::mutex> lk(stopMutex_);
+        wakeUp_ = true;
+        stopCv_.notify_all();
+    }
+}
+
+std::optional<TransformCache::Hit> TransformCache::lookupAny(const std::string &key) {
+    Hit hit;
+    if (auto path = storage_->localPath(key)) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(*path, ec)) return std::nullopt;
+        hit.path = std::move(path);
+    } else {
+        auto st = storage_->stat(key);
+        if (!st) return std::nullopt;
+        hit.size = st->size;  // the bytes are read in ranges by the caller
+        hit.remote = true;
+    }
+    std::lock_guard<std::mutex> lk(accessMutex_);
+    pendingAccess_[key] = nowSeconds();
+    return hit;
 }
 
 std::int64_t TransformCache::purgeImage(const std::string &imageId) {

@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""The dashboard's video / audio parts (Stage 11) and the Media Library widget, in a real browser,
+on a phone-sized and a laptop-sized screen.
+
+  python3 tests/dashboard_media_e2e.py http://localhost:4720 "$API_KEY" [chrome-path]
+
+The server needs: MASTER_SECRET, MAX_UPLOAD_SIZE=64kb UPLOAD_CHUNK_SIZE=64kb (so clip.mp4 goes up in
+pieces) and EMBED_ORIGINS=http://127.0.0.1:<SITE_PORT> (default 4799). The test serves a tiny "other
+site" there that uses /admin/media-library.js. SHOTS=<folder> saves screenshots.
+"""
+import asyncio
+import http.server
+import json
+import os
+import sys
+import threading
+import urllib.request
+
+from playwright.async_api import async_playwright, expect
+
+BASE = sys.argv[1].rstrip('/')
+KEY = sys.argv[2]
+CHROME = sys.argv[3] if len(sys.argv) > 3 else ('/usr/bin/google-chrome' if os.path.exists('/usr/bin/google-chrome') else None)
+SHOTS = os.environ.get('SHOTS')
+SITE_PORT = int(os.environ.get('SITE_PORT', '4799'))
+SITE = f'http://127.0.0.1:{SITE_PORT}'
+FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures')
+passed = 0
+
+SITE_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Shop admin</title></head><body>
+<h1>Shop admin</h1>
+<button id="pick">Choose media</button>
+<pre id="out">nothing yet</pre>
+<script src="%s/admin/media-library.js"></script>
+<script>
+  const lib = imagepp.createMediaLibrary({
+    server: '%s', multiple: true, transformation: 'w_300,f_webp', videoTransformation: 'w_160,f_mp4',
+    onSelect(assets) { document.getElementById('out').textContent = JSON.stringify(assets); },
+    onClose() { document.title = 'closed'; },
+  });
+  document.getElementById('pick').onclick = () => lib.open();
+</script></body></html>"""
+
+
+def ok(msg):
+    global passed
+    passed += 1
+    print('ok -', msg, flush=True)
+
+
+def api(method, path, body=None):
+    req = urllib.request.Request(BASE + '/api/v1' + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={'Authorization': 'Bearer ' + KEY, 'Content-Type': 'application/json'})
+    return json.load(urllib.request.urlopen(req))
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = (SITE_PAGE % (BASE, BASE)).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+async def loaded(img):
+    for _ in range(200):
+        if await img.evaluate('i => i.complete && i.naturalWidth'):
+            return
+        await asyncio.sleep(0.1)
+    raise AssertionError('the picture did not load')
+
+
+async def shot(page, name):
+    if SHOTS:
+        await page.screenshot(path=os.path.join(SHOTS, name))
+
+
+async def run(p, view):
+    w, h = view
+    phone = w < 900
+    tag = 'phone' if phone else 'laptop'
+    browser = await p.chromium.launch(executable_path=CHROME, args=['--no-sandbox']) if CHROME else await p.chromium.launch()
+    ctx = await browser.new_context(viewport={'width': w, 'height': h}, has_touch=phone, is_mobile=phone)
+    page = await ctx.new_page()
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    await page.goto(BASE + '/admin/')
+    await page.fill('input[autocomplete="current-password"]', KEY)
+    await page.get_by_role('button', name='Log in').click()
+    await expect(page.get_by_role('heading', name='Home')).to_be_visible()
+
+    # ---- Upload: a video bigger than MAX_UPLOAD_SIZE goes up in pieces; a sound in one request
+    await page.goto(BASE + '/admin/upload')
+    await expect(page.get_by_text('Tap to choose photos or videos')).to_be_visible()
+    await page.locator('input[type=file]').set_input_files([os.path.join(FIX, 'clip.mp4'), os.path.join(FIX, 'tone.mp3')])
+    items = page.locator('.upload-item')
+    await expect(items.locator('a')).to_have_count(2, timeout=60000)
+    await expect(page.locator('.upload-item').filter(has_text='0:03')).to_have_count(2)
+    ids = await items.locator('a').all_inner_texts()
+    vid = next(i for i in ids if api('GET', '/images/' + i)['kind'] == 'video')
+    aud = next(i for i in ids if i != vid)
+    info = api('GET', '/images/' + vid)
+    assert info['originalName'] == 'clip.mp4' and info['bytes'] > 65536, info
+    ok(f'{w}px: Upload: the video went up in pieces (resumable), the sound in one go; both 0:03')
+    await shot(page, f'media-upload-{tag}.png')
+
+    # ---- the video's page: a player with its poster; it plays
+    await page.goto(f'{BASE}/admin/images/{vid}')
+    video = page.locator('.preview video')
+    await expect(video).to_be_visible()
+    for _ in range(100):
+        d = await video.evaluate('v => v.readyState >= 1 ? v.duration : 0')
+        if d:
+            break
+        await page.wait_for_timeout(100)
+    assert 2.8 < d < 3.3, d
+    assert await video.get_attribute('poster'), 'no poster'
+    await expect(page.locator('.kv').filter(has_text='Codecs')).to_contain_text('h264 + aac')
+    await expect(page.get_by_role('button', name='Edit image')).to_have_count(0)
+    await expect(page.get_by_text('HLS stream (adaptive)')).to_be_visible()
+    ok(f'{w}px: video page: player (3 s, poster), codecs, no picture editor, video URL examples')
+    await shot(page, f'media-video-{tag}.png')
+
+    # ---- the sound's page: waveform + audio player
+    await page.goto(f'{BASE}/admin/images/{aud}')
+    wave = page.locator('.preview img[alt=Waveform]')
+    await expect(wave).to_be_visible()
+    await loaded(wave)
+    await expect(page.locator('.preview audio')).to_have_count(1)
+    ok(f'{w}px: sound page: waveform picture and an audio player')
+    await shot(page, f'media-audio-{tag}.png')
+
+    # ---- Library: kind filter, poster tiles with the length
+    await page.goto(f'{BASE}/admin/library?kind=video')
+    tile = page.locator('.tile').filter(has_text=vid)
+    await expect(tile).to_be_visible()
+    await expect(page.locator('.tile').filter(has_text=aud)).to_have_count(0)
+    await expect(tile.locator('.tile-badges')).to_contain_text('0:03')
+    thumb = tile.locator('img').first
+    await loaded(thumb)
+    await expect(page.locator('[data-testid=filter-kind]')).to_have_value('video')
+    ok(f'{w}px: Library: "videos" filter, the tile shows a poster and 0:03')
+    await shot(page, f'media-library-{tag}.png')
+
+    # ---- Settings
+    await page.goto(f'{BASE}/admin/settings')
+    await expect(page.locator('.kv').filter(has_text='Resumable uploads')).to_contain_text('64')
+    ok(f'{w}px: Settings shows video / sound limits')
+
+    # ---- Media Library widget on another site (another origin): pick a video and a picture
+    site = await ctx.new_page()
+    await site.goto(SITE)
+    async with site.expect_popup() as pop:
+        await site.click('#pick')
+    lib = await pop.value
+    await expect(lib.locator('[data-testid=embed-search]')).to_be_visible(timeout=20000)
+    await lib.fill('[data-testid=embed-search]', vid)
+    await lib.locator('.tile').filter(has_text=vid).click()
+    await lib.fill('[data-testid=embed-search]', 'pic-e2e')
+    await lib.locator('.tile').filter(has_text='pic-e2e').click()
+    await shot(lib, f'media-widget-{tag}.png')
+    await lib.locator('[data-testid=embed-insert]').click()
+    await expect(site.locator('#out')).not_to_have_text('nothing yet', timeout=20000)
+    assets = json.loads(await site.locator('#out').inner_text())
+    assert [a['id'] for a in assets] == [vid, 'pic-e2e'], assets
+    v, pic = assets
+    assert v['kind'] == 'video' and v['duration'] == 3000 and '/w_160,f_mp4/' in v['derivedUrl'], v
+    assert pic['kind'] == 'image' and '/s--' in pic['secureUrl'] and '/w_300,f_webp/' in pic['derivedUrl'], pic  # private: signed
+    for u in (v['derivedUrl'], pic['secureUrl'], pic['derivedUrl']):
+        assert urllib.request.urlopen(u).status == 200, u
+    await expect(site).to_have_title('closed')
+    ok(f'{w}px: widget: picked a video + a private picture on another site; the URLs work (private ones signed)')
+
+    # a site that is not in EMBED_ORIGINS gets nothing
+    bad = await ctx.new_page()
+    await bad.goto(f'{BASE}/admin/embed?origin=https%3A%2F%2Fevil.example')
+    await expect(bad.get_by_text('This site may not use the media library')).to_be_visible()
+    ok(f'{w}px: widget: an origin not in EMBED_ORIGINS is refused')
+
+    assert not errors, errors
+    await browser.close()
+
+
+async def main():
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', SITE_PORT), Site)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    # a private picture for the widget (uploaded with the key)
+    import uuid
+    bd = uuid.uuid4().hex
+    data = open(os.path.join(FIX, 'logo.png'), 'rb').read()
+    body = (f'--{bd}\r\nContent-Disposition: form-data; name="id"\r\n\r\npic-e2e\r\n--{bd}\r\nContent-Disposition: form-data; name="access"\r\n\r\nprivate\r\n'
+            f'--{bd}\r\nContent-Disposition: form-data; name="onDuplicate"\r\n\r\nallow\r\n'
+            f'--{bd}\r\nContent-Disposition: form-data; name="file"; filename="logo.png"\r\nContent-Type: image/png\r\n\r\n').encode() + data + f'\r\n--{bd}--\r\n'.encode()
+    urllib.request.urlopen(urllib.request.Request(BASE + '/api/v1/upload', data=body, method='POST',
+                                                  headers={'Authorization': 'Bearer ' + KEY, 'Content-Type': 'multipart/form-data; boundary=' + bd}))
+    async with async_playwright() as p:
+        for view in ((390, 844), (1366, 900)):
+            await run(p, view)
+    srv.shutdown()
+    print(f'dashboard media: {passed} checks passed')
+
+
+asyncio.run(main())

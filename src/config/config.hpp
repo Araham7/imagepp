@@ -96,9 +96,26 @@ struct Config {
     int aiWorkers = 1;                   // background analysis threads
     int aiThreads = 0;                   // OpenCV threads per AI call (0 = its default)
 
+    // Stage 11: video and audio (ffmpeg)
+    bool allowVideo = true;              // ALLOW_VIDEO: MP4 / MOV / WebM / MKV uploads (needs ffmpeg)
+    bool allowAudio = true;              // ALLOW_AUDIO: MP3 / M4A / WAV / Ogg / FLAC uploads
+    std::string ffmpegPath = "ffmpeg", ffprobePath = "ffprobe";
+    std::string maxMediaSize = "500mb";  // biggest video / audio (resumable uploads); multipart stays MAX_UPLOAD_SIZE
+    std::string uploadChunkSize = "8mb"; // biggest piece of a resumable upload
+    int uploadSessionHours = 24;         // unfinished resumable uploads are removed after this
+    int maxVideoDimension = 4096;        // width / height of an uploaded video
+    int maxMediaDuration = 3600;         // seconds
+    int mediaTimeout = 600;              // seconds one ffmpeg run may take
+    std::string ffmpegMemory = "2gb";    // address space of one ffmpeg process
+    int ffmpegThreads = 0;               // 0 = ffmpeg decides
+    int mediaWorkers = 1;                // video jobs at once (per server)
+    int mediaWait = 20;                  // seconds a request waits for a video job before 202 Processing
+    std::string redisUrl;                // REDIS_URL: shared job queue (several servers); empty = in memory
+
     // Stage 9: dashboard (/admin) + its API helpers
     bool adminEnabled = true;                  // serve the dashboard at /admin
     std::string adminDir = "./admin";          // its built files (index.html, assets/)
+    std::vector<std::string> embedOrigins;     // EMBED_ORIGINS: sites whose Media Library widget may receive picks
     int sessionIdleMinutes = 30;               // a dashboard login ends after this long without a request
     int sessionMaxHours = 12;                  // ... and after this long in any case
     int loginRateLimit = 5;                    // failed logins per IP per 15 minutes, then 429

@@ -21,6 +21,7 @@
 #include "middlewares/auth.middleware.hpp"
 #include "routes/ids.hpp"
 #include "routes/routes.hpp"
+#include "video/vtransform.hpp"
 
 namespace imagepp::routes {
 
@@ -38,7 +39,7 @@ std::string accessValue(const express::Json &v) {
     return a;
 }
 
-// {"folder", "recursive", "tag", "anyTag", "format", "access", "moderation", "q", "ocr"} -> filters (400 on bad input)
+// {"folder", "recursive", "tag", "anyTag", "format", "kind", "access", "moderation", "q", "ocr"} -> filters (400 on bad input)
 metadata::SearchQuery bulkQuery(const express::Json &j) {
     if (!j.isObject()) throw express::HttpError(400, "query: an object like {\"folder\": \"avatars\", \"tag\": [\"old\"]}");
     metadata::SearchQuery q;
@@ -52,9 +53,9 @@ metadata::SearchQuery bulkQuery(const express::Json &j) {
         if (!j[k].isString()) throw std::invalid_argument(std::string("query.") + k + ": text");
         return j[k].asString();
     };
-    static const std::set<std::string> known = {"folder", "recursive", "tag", "anyTag", "format", "access", "moderation", "q", "ocr"};
+    static const std::set<std::string> known = {"folder", "recursive", "tag", "anyTag", "format", "kind", "access", "moderation", "q", "ocr"};
     for (const auto &k : j.getMemberNames())
-        if (!known.count(k)) throw express::HttpError(400, "query." + k + ": unknown filter (use folder, recursive, tag, anyTag, format, access, moderation, q, ocr)");
+        if (!known.count(k)) throw express::HttpError(400, "query." + k + ": unknown filter (use folder, recursive, tag, anyTag, format, kind, access, moderation, q, ocr)");
     try {
         if (j.isMember("folder")) q.folder = images::normalizeFolder(text("folder"));
         q.recursive = j["recursive"].isBool() && j["recursive"].asBool();
@@ -63,6 +64,9 @@ metadata::SearchQuery bulkQuery(const express::Json &j) {
         q.format = text("format") == "jpg" ? "jpeg" : text("format");
         q.access = text("access");
         if (!q.access.empty() && q.access != "public" && q.access != "private") throw std::invalid_argument("query.access: public or private");
+        q.kind = text("kind");
+        if (!q.kind.empty() && q.kind != "image" && q.kind != "video" && q.kind != "audio")
+            throw std::invalid_argument("query.kind: image, video or audio");
         q.moderation = text("moderation");
         if (!q.moderation.empty() && !images::validStatus(q.moderation))
             throw std::invalid_argument("query.moderation: approved, pending or rejected");
@@ -327,7 +331,35 @@ void organizeRoutes(express::Router &r, const Services &services) {
     });
 
     // ---- presets
-    auto checkTx = [eager](const std::string &t) { eager->validate(t); };
+    // a preset is used for pictures and for videos / sounds: a transformation is fine if one of them
+    // understands it (sp_hls, so_2 ... are video only; e_sepia is picture only)
+    auto checkTx = [eager](const std::string &t) {
+        try {
+            eager->validate(t);
+            return;
+        } catch (const std::exception &) {
+            if (!video::available()) throw;
+            static const video::Probe clip = [] {
+                video::Probe p;
+                p.kind = "video"; p.format = "mp4"; p.width = 1920; p.height = 1080; p.fps = 30;
+                p.durationMs = 3600000; p.videoCodec = "h264"; p.audioCodec = "aac"; p.hasAudio = true;
+                return p;
+            }();
+            static const video::Probe sound = [] {
+                video::Probe p;
+                p.kind = "audio"; p.format = "mp3"; p.durationMs = 3600000; p.audioCodec = "mp3"; p.hasAudio = true;
+                return p;
+            }();
+            for (const auto *p : {&clip, &sound}) {
+                try {
+                    video::parseVideoTransform(t, *p, 1 << 20);
+                    return;
+                } catch (const std::exception &) {
+                }
+            }
+            throw;
+        }
+    };
     r.get("/presets", need(Read), [meta](express::Req, express::Res res) -> express::Task<> {
         auto rows = co_await express::offload([meta] { return meta->listPresets(); });
         express::Json list(::Json::arrayValue);

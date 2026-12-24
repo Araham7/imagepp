@@ -48,6 +48,21 @@ void LocalStorage::put(const std::string &key, std::string_view bytes) {
     }
 }
 
+void LocalStorage::putFile(const std::string &key, const std::string &path) {
+    fs::path target = pathFor(key);
+    std::error_code ec;
+    fs::create_directories(target.parent_path(), ec);
+    if (ec) throw StorageError("cannot create folder for '" + key + "': " + ec.message());
+    fs::path tmp = target.parent_path() / ("." + target.filename().string() + ".tmp-" + express::crypto::randomBytes(6).toString("hex"));
+    fs::copy_file(path, tmp, fs::copy_options::overwrite_existing, ec);
+    if (!ec) fs::rename(tmp, target, ec);
+    if (ec) {
+        std::error_code ignore;
+        fs::remove(tmp, ignore);
+        throw StorageError("cannot save '" + key + "': " + ec.message());
+    }
+}
+
 std::optional<std::string> LocalStorage::get(const std::string &key) const {
     fs::path p = pathFor(key);
     std::error_code ec;

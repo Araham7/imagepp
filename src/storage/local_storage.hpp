@@ -17,6 +17,7 @@ class LocalStorage : public Storage {
     bool remove(const std::string &key) override;
     std::size_t removePrefix(const std::string &prefix) override;
     std::optional<std::string> localPath(const std::string &key) const override;
+    void putFile(const std::string &key, const std::string &path) override;
     void healthCheck() const override;
 
     const std::filesystem::path &root() const { return root_; }

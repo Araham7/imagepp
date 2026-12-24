@@ -1,0 +1,295 @@
+// Resumable uploads (Stage 11): big files (videos) go up in pieces, and a broken connection only
+// costs the piece that was in flight. The protocol is tus 1.0 (creation + termination), so tus
+// clients work; the last step is an ordinary POST /api/v1/upload with upload=<session id>, which
+// applies folder, tags, preset ... exactly like a normal upload.
+//
+//   POST   /api/v1/uploads          Upload-Length: <bytes>, Upload-Metadata: filename <base64>, ...
+//                                   -> 201, Location: /api/v1/uploads/<id>   (key with "upload", or the
+//                                   signed upload fields in Upload-Metadata: key, timestamp, signature, ...)
+//   HEAD   /api/v1/uploads/<id>     -> Upload-Offset (how much arrived), Upload-Length
+//   PATCH  /api/v1/uploads/<id>     Upload-Offset: <n>, Content-Type: application/offset+octet-stream, a piece
+//   DELETE /api/v1/uploads/<id>     cancel
+//   GET    /api/v1/uploads/<id>     the same as JSON
+//
+// The pieces are written straight to a file in TMP_DIR/uploads (never all in memory). Sessions are
+// random 32-character ids (whoever has one may add pieces), they expire after UPLOAD_SESSION_HOURS.
+#include <express/express.hpp>
+
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <regex>
+
+#include "config/config.hpp"
+#include "middlewares/auth.middleware.hpp"
+#include "routes/routes.hpp"
+#include "routes/uploads.hpp"
+
+namespace fs = std::filesystem;
+
+namespace imagepp::routes {
+
+namespace {
+
+std::int64_t now() {
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+std::string dir() { return config::get().tmpDir + "/uploads"; }
+
+bool validSid(const std::string &s) {
+    static const std::regex re("^[A-Za-z0-9]{32}$");
+    return std::regex_match(s, re);
+}
+
+std::string b64decode(const std::string &in) {
+    static const std::string abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    int val = 0, bits = -8;
+    for (char c : in) {
+        if (c == '=') break;
+        auto p = abc.find(c);
+        if (p == std::string::npos) {
+            if (c == '-') p = 62;
+            else if (c == '_') p = 63;
+            else throw express::HttpError(400, "Upload-Metadata: values must be base64");
+        }
+        val = (val << 6) + static_cast<int>(p);
+        bits += 6;
+        if (bits >= 0) {
+            out += static_cast<char>((val >> bits) & 0xFF);
+            bits -= 8;
+        }
+    }
+    return out;
+}
+
+std::map<std::string, std::string> parseMetadata(const std::string &h) {
+    std::map<std::string, std::string> m;
+    if (h.size() > 8192) throw express::HttpError(400, "Upload-Metadata is too long");
+    std::size_t start = 0;
+    while (start < h.size()) {
+        auto comma = h.find(',', start);
+        std::string pair = h.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        while (!pair.empty() && pair.front() == ' ') pair.erase(pair.begin());
+        auto sp = pair.find(' ');
+        std::string k = pair.substr(0, sp), v = sp == std::string::npos ? "" : b64decode(pair.substr(sp + 1));
+        if (!k.empty()) m[k] = v;
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return m;
+}
+
+std::mutex gMutex;  // one writer per session at a time (and the sweep)
+
+void sweep() {
+    std::error_code ec;
+    if (!fs::exists(dir(), ec)) return;
+    auto maxAge = static_cast<std::int64_t>(config::get().uploadSessionHours) * 3600;
+    for (const auto &e : fs::directory_iterator(dir(), ec)) {
+        if (e.path().extension() != ".json") continue;
+        try {
+            auto j = express::parseJson(video::readFile(e.path().string()));
+            if (now() - j["createdAt"].asInt64() > maxAge) {
+                fs::remove(e.path(), ec);
+                fs::path part = e.path();
+                part.replace_extension(".part");
+                fs::remove(part, ec);
+            }
+        } catch (...) {
+        }
+    }
+}
+
+void tusHeaders(express::Res &res) {
+    res.set("Tus-Resumable", "1.0.0");
+    res.set("Cache-Control", "no-store");
+}
+
+}  // namespace
+
+std::optional<UploadSession> loadUploadSession(const std::string &sid) {
+    if (!validSid(sid)) return std::nullopt;
+    std::error_code ec;
+    std::string base = dir() + "/" + sid;
+    if (!fs::exists(base + ".json", ec)) return std::nullopt;
+    UploadSession s;
+    try {
+        auto j = express::parseJson(video::readFile(base + ".json"));
+        s.id = sid;
+        s.length = j["length"].asUInt64();
+        s.name = j["name"].asString();
+        s.actor = j["actor"].asString();
+        s.actorName = j["actorName"].asString();
+        s.perms = j["perms"].asUInt();
+        s.createdAt = j["createdAt"].asInt64();
+        s.isSigned = j["signed"].asBool();
+        for (const auto &k : j["fields"].getMemberNames()) s.fields[k] = j["fields"][k].asString();
+    } catch (...) {
+        return std::nullopt;
+    }
+    s.path = base + ".part";
+    s.offset = fs::exists(s.path, ec) ? fs::file_size(s.path, ec) : 0;
+    if (now() - s.createdAt > static_cast<std::int64_t>(config::get().uploadSessionHours) * 3600) return std::nullopt;
+    return s;
+}
+
+void dropUploadSession(const std::string &sid) {
+    if (!validSid(sid)) return;
+    std::lock_guard<std::mutex> lk(gMutex);
+    std::error_code ec;
+    fs::remove(dir() + "/" + sid + ".json", ec);
+    fs::remove(dir() + "/" + sid + ".part", ec);
+}
+
+void uploadRoutes(express::Router &r, const Services &services) {
+    auto auth = services.auth;
+    const auto &c = config::get();
+    std::uint64_t maxSize = express::parseBytes(c.maxMediaSize);
+    std::uint64_t maxChunk = std::min<std::uint64_t>(express::parseBytes(c.uploadChunkSize), express::parseBytes(c.maxUploadSize) + 32 * 1024);
+
+    r.options("/uploads", [maxSize](express::Req, express::Res res) {
+        tusHeaders(res);
+        res.set("Tus-Version", "1.0.0");
+        res.set("Tus-Extension", "creation,termination");
+        res.set("Tus-Max-Size", std::to_string(maxSize));
+        res.sendStatus(204);
+    });
+
+    r.post("/uploads", [auth, maxSize, maxChunk](express::Req req, express::Res res) -> express::Task<> {
+        std::string len = req.header("upload-length");
+        if (len.empty() && req.is("json")) {
+            const auto &b = req.json();
+            if (b.isObject() && b["size"].isNumeric()) len = std::to_string(b["size"].asUInt64());
+        }
+        static const std::regex digits("^[0-9]{1,15}$");
+        if (!std::regex_match(len, digits)) throw express::HttpError(400, "Upload-Length (the file size in bytes) is required");
+        std::uint64_t length = std::stoull(len);
+        if (length == 0) throw express::HttpError(400, "The file is empty");
+        if (length > maxSize) throw express::HttpError(413, "The file is larger than MAX_MEDIA_SIZE (" + std::to_string(maxSize) + " bytes)");
+        auto meta = parseMetadata(req.header("upload-metadata"));
+        if (req.is("json")) {
+            const auto &b = req.json();
+            if (b.isObject() && b["metadata"].isObject())
+                for (const auto &k : b["metadata"].getMemberNames()) meta[k] = b["metadata"][k].asString();
+        }
+        std::string name = meta.count("filename") ? meta["filename"] : meta.count("name") ? meta["name"] : "";
+        meta.erase("filename");
+        meta.erase("name");
+        meta.erase("filetype");
+        meta.erase("type");
+
+        // who: a key / login with "upload", or a signed upload (its fields are kept and applied at the end)
+        UploadSession s;
+        const auto *p = middlewares::principal(req);
+        if (p) {
+            if (!p->can(security::Upload)) throw express::HttpError(403, "This key may not upload (needs the 'upload' permission)");
+            s.actor = p->actor;
+            s.actorName = p->name;
+            s.perms = p->perms;
+        } else {
+            if (!meta.count("signature")) throw express::HttpError(401, "Send an API key, or the signed upload fields in Upload-Metadata");
+            auto fields = meta;
+            auto ttl = config::get().uploadSignatureTtl;
+            auto t = now();
+            auto who = co_await express::offload([auth, fields, t, ttl] { return auth->verifyUpload(fields, t, ttl); });
+            s.actor = "signed-upload:" + who.actor;
+            s.actorName = who.name;
+            s.perms = security::Upload | (who.can(security::Write) ? security::Write : 0u);
+            s.isSigned = true;
+            s.fields = meta;
+        }
+        if (!s.isSigned)  // a key may also give the fields now (they can be given again at the end)
+            for (const auto &[k, v] : meta)
+                if (k != "key" && k != "signature" && k != "timestamp") s.fields[k] = v;
+
+        s.id = express::crypto::randomBytes(24).toString("base64url").substr(0, 32);
+        for (auto &ch : s.id)
+            if (ch == '-' || ch == '_') ch = 'x';
+        s.length = length;
+        s.name = name.substr(0, 255);
+        s.createdAt = now();
+        co_await express::offload([s] {
+            std::lock_guard<std::mutex> lk(gMutex);
+            fs::create_directories(dir());
+            sweep();
+            express::Json f(::Json::objectValue);
+            for (const auto &[k, v] : s.fields) f[k] = v;
+            auto j = express::obj("length", static_cast<::Json::UInt64>(s.length), "name", s.name, "actor", s.actor, "actorName",
+                                  s.actorName, "perms", s.perms, "createdAt", static_cast<::Json::Int64>(s.createdAt), "signed",
+                                  s.isSigned, "fields", f);
+            video::writeFile(dir() + "/" + s.id + ".json", express::stringify(j));
+            video::writeFile(dir() + "/" + s.id + ".part", "");
+        });
+        tusHeaders(res);
+        res.location("/api/v1/uploads/" + s.id);
+        res.set("Upload-Offset", "0");
+        res.status(201).json(express::obj("id", s.id, "url", "/api/v1/uploads/" + s.id, "offset", 0, "length",
+                                          static_cast<::Json::UInt64>(length), "chunkSize", static_cast<::Json::UInt64>(maxChunk)));
+    });
+
+    auto status = [](express::Req req, express::Res res) -> express::Task<> {
+        std::string sid = req.param("sid");
+        auto s = co_await express::offload([sid] { return loadUploadSession(sid); });
+        if (!s) throw express::HttpError(404, "Upload not found (finished, cancelled or expired)");
+        tusHeaders(res);
+        res.set("Upload-Offset", std::to_string(s->offset));
+        res.set("Upload-Length", std::to_string(s->length));
+        if (req.method() == "HEAD") {
+            res.status(200).send("");
+            co_return;
+        }
+        res.json(express::obj("id", s->id, "offset", static_cast<::Json::UInt64>(s->offset), "length",
+                              static_cast<::Json::UInt64>(s->length), "complete", s->offset == s->length, "name", s->name));
+    };
+    r.head("/uploads/:sid", status);
+    r.get("/uploads/:sid", status);
+
+    r.patch("/uploads/:sid", [maxChunk](express::Req req, express::Res res) -> express::Task<> {
+        std::string sid = req.param("sid");
+        std::string ct = req.header("content-type");
+        if (ct.rfind("application/offset+octet-stream", 0) != 0)
+            throw express::HttpError(415, "Content-Type must be application/offset+octet-stream");
+        std::string off = req.header("upload-offset");
+        static const std::regex digits("^[0-9]{1,15}$");
+        if (!std::regex_match(off, digits)) throw express::HttpError(400, "Upload-Offset is required");
+        std::uint64_t offset = std::stoull(off);
+        auto body = std::make_shared<std::string>(req.body());
+        if (body->size() > maxChunk) throw express::HttpError(413, "A piece may be at most " + std::to_string(maxChunk) + " bytes");
+        auto newOffset = co_await express::offload([sid, offset, body]() -> std::uint64_t {
+            std::lock_guard<std::mutex> lk(gMutex);
+            auto s = loadUploadSession(sid);
+            if (!s) throw express::HttpError(404, "Upload not found (finished, cancelled or expired)");
+            if (offset != s->offset)
+                throw express::HttpError(409, "Upload-Offset is " + std::to_string(offset) + " but the server has " +
+                                                  std::to_string(s->offset) + " bytes (HEAD to resume)")
+                    .header("Upload-Offset", std::to_string(s->offset));
+            if (s->offset + body->size() > s->length) throw express::HttpError(413, "More bytes than Upload-Length");
+            std::ofstream f(s->path, std::ios::binary | std::ios::app);
+            f.write(body->data(), static_cast<std::streamsize>(body->size()));
+            f.flush();
+            if (!f) throw express::HttpError(507, "The server could not store the piece (disk full?)");
+            return s->offset + body->size();
+        });
+        tusHeaders(res);
+        res.set("Upload-Offset", std::to_string(newOffset));
+        res.sendStatus(204);
+    });
+
+    r.del("/uploads/:sid", [](express::Req req, express::Res res) -> express::Task<> {
+        std::string sid = req.param("sid");
+        bool found = co_await express::offload([sid] {
+            bool f = loadUploadSession(sid).has_value();
+            dropUploadSession(sid);
+            return f;
+        });
+        if (!found) throw express::HttpError(404, "Upload not found");
+        tusHeaders(res);
+        res.sendStatus(204);
+    });
+}
+
+}  // namespace imagepp::routes

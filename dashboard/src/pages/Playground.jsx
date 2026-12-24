@@ -4,7 +4,7 @@ import { AlertTriangle, Bookmark, CheckCircle2, ImageIcon } from 'lucide-react';
 import { get, post, put } from '../api.js';
 import { useSession } from '../session.jsx';
 import { Button, Card, CopyButton, Field, Modal, PageHead, Spinner, Toggle, useLoad, useToast } from '../ui.jsx';
-import { ImageThumb, THUMB } from '../components.jsx';
+import { ImageThumb, isMedia, THUMB } from '../components.jsx';
 
 const CROPS = ['', 'fill', 'fit', 'limit', 'thumb', 'pad', 'scale', 'crop', 'lfill', 'mfit'];
 const GRAVITY = ['', 'auto', 'face', 'faces', 'center', 'north', 'south', 'east', 'west', 'north_east', 'north_west', 'south_east', 'south_west'];
@@ -55,7 +55,7 @@ function Picker({ onPick, onClose }) {
       {list.loading && !list.data && <Spinner />}
       <div className="media-grid">
         {list.data &&
-          list.data.images.map((img) => (
+          list.data.images.filter((img) => !isMedia(img)).map((img) => (
             <button key={img.id} type="button" className="tile" style={{ font: 'inherit', padding: 0, cursor: 'pointer', textAlign: 'left' }} onClick={() => onPick(img.id)}>
               <ImageThumb image={img} />
               <div className="tile-info">

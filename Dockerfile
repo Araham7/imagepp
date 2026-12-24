@@ -22,6 +22,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 # pinned dependency versions (commits on main): change them to update
 ARG EXPRESSPP_REF=4b5600f7db9c5d1bd670a9009269f90164c6d147
 ARG VIPSPP_REF=c3f7522bdb9250f09b5929de45af783ce4d757f1
+ARG BULLMQPP_REF=bb288bff662a2d494a1498514ad06743409294ae
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential cmake pkg-config git ca-certificates \
@@ -45,6 +46,11 @@ RUN fetch-commit https://github.com/Araham7/vipspp "$VIPSPP_REF" /src/vipspp \
       -DVIPSPP_BUILD_TESTS=OFF -DVIPSPP_BUILD_EXAMPLES=OFF \
  && cmake --build /src/vipspp/build -j"$(nproc)" && cmake --install /src/vipspp/build
 
+RUN fetch-commit https://github.com/Araham7/bullmqpp "$BULLMQPP_REF" /src/bullmqpp \
+ && cmake -S /src/bullmqpp -B /src/bullmqpp/build -DCMAKE_BUILD_TYPE=Release \
+      -DBULLMQPP_BUILD_TESTS=OFF -DBULLMQPP_BUILD_EXAMPLES=OFF \
+ && cmake --build /src/bullmqpp/build -j"$(nproc)" && cmake --install /src/bullmqpp/build
+
 COPY CMakeLists.txt expresspp.json /src/imagepp/
 COPY src /src/imagepp/src
 RUN cmake -S /src/imagepp -B /src/imagepp/build -DCMAKE_BUILD_TYPE=Release -DIMAGEPP_BUILD_TESTS=OFF \
@@ -62,12 +68,13 @@ FROM ${UBUNTU}
 ARG DEBIAN_FRONTEND=noninteractive
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="imagepp" \
-      org.opencontainers.image.description="Self-hosted image service (uploads, URL transformations, avatars, watermarks) on Express++ / libvips" \
+      org.opencontainers.image.description="Self-hosted image and video service (uploads, URL transformations, avatars, watermarks, HLS) on Express++ / libvips / ffmpeg" \
       org.opencontainers.image.source="https://github.com/Araham7/imagepp" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${VERSION}"
 
-# runtime libraries only; sqlite3 + rclone are for the backup service (deploy/docker-compose.yml)
+# runtime libraries only; sqlite3 + rclone are for the backup service (deploy/docker-compose.yml);
+# ffmpeg (+ ffprobe) runs the video / sound work (Stage 11), hiredis the shared job queue (REDIS_URL)
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl tzdata \
       libdrogon1t64 libtrantor1 libjsoncpp25 libvips42t64 libheif-plugin-aomenc \

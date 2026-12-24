@@ -121,3 +121,89 @@ export async function postForBlob(path, body, signal) {
   }
   return { blob: await res.blob(), headers: res.headers };
 }
+
+// ---- resumable upload (Stage 11, tus 1.0) for big videos and sounds
+// The file goes up in pieces; a dropped connection only re-sends the piece that failed.
+// `fields` are the usual upload fields (folder, tags, id ...); they are sent when the pieces are in.
+function sendPiece(url, offset, blob, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PATCH', url);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('Tus-Resumable', '1.0.0');
+    xhr.setRequestHeader('Upload-Offset', String(offset));
+    xhr.setRequestHeader('Content-Type', 'application/offset+octet-stream');
+    if (csrfToken) xhr.setRequestHeader('X-CSRF-Token', csrfToken);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress && onProgress(e.loaded);
+    xhr.onload = () => {
+      if (xhr.status === 204) resolve(Number(xhr.getResponseHeader('Upload-Offset')));
+      else if (xhr.status === 409) resolve(-1);  // the server has a different offset: ask it
+      else {
+        let msg = 'Upload failed';
+        try {
+          msg = JSON.parse(xhr.responseText).error || msg;
+        } catch {
+          /* keep the default */
+        }
+        if (xhr.status === 401) onLoggedOut(msg);
+        reject(new ApiError(xhr.status, msg));
+      }
+    };
+    xhr.onerror = () => reject(new ApiError(0, 'The connection dropped'));
+    xhr.send(blob);
+  });
+}
+
+async function serverOffset(url) {
+  const res = await fetch(url, { method: 'HEAD', credentials: 'same-origin', headers: { 'Tus-Resumable': '1.0.0' } });
+  if (!res.ok) throw new ApiError(res.status, res.status === 404 ? 'The upload expired on the server; start again' : 'Upload failed');
+  return Number(res.headers.get('Upload-Offset'));
+}
+
+const b64 = (s) => btoa(unescape(encodeURIComponent(s)));
+
+export async function resumableUpload(file, fields, { chunkBytes = 8 * 1024 * 1024, onProgress, signal } = {}) {
+  const headers = { 'Tus-Resumable': '1.0.0', 'Upload-Length': String(file.size), 'Upload-Metadata': 'filename ' + b64(file.name || 'upload') };
+  if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+  const res = await fetch('/api/v1/uploads', { method: 'POST', headers, credentials: 'same-origin', signal });
+  if (!res.ok) {
+    let msg = 'Upload failed';
+    try {
+      msg = (await res.json()).error || msg;
+    } catch {
+      /* keep the default */
+    }
+    if (res.status === 401) onLoggedOut(msg);
+    throw new ApiError(res.status, msg);
+  }
+  const url = new URL(res.headers.get('Location'), location.href).pathname;
+  let offset = 0;
+  let tries = 0;
+  while (offset < file.size) {
+    if (signal && signal.aborted) {
+      fetch(url, { method: 'DELETE', credentials: 'same-origin', headers: csrfToken ? { 'X-CSRF-Token': csrfToken } : {} }).catch(() => {});
+      throw new DOMException('Cancelled', 'AbortError');
+    }
+    try {
+      const end = Math.min(file.size, offset + chunkBytes);
+      const base = offset;
+      const next = await sendPiece(url, offset, file.slice(offset, end), (sent) => onProgress && onProgress((base + sent) / file.size));
+      offset = next < 0 ? await serverOffset(url) : next;
+      tries = 0;
+    } catch (e) {
+      if (e.status || ++tries > 5) throw e;  // the server said no, or the network stays down
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** tries));
+      offset = await serverOffset(url).catch(() => offset);
+    }
+  }
+  const form = new FormData();
+  form.append('upload', url.split('/').pop());
+  for (const [k, v] of Object.entries(fields || {})) if (v !== undefined && v !== null && v !== '') form.append(k, v);
+  return api('POST', '/upload', { form, signal });
+}
+
+// is this file a video or a sound (by its type, or its name when the browser does not know)
+export function isMediaFile(file) {
+  if (/^(video|audio)\//.test(file.type)) return true;
+  return /\.(mp4|m4v|mov|webm|mkv|mp3|m4a|wav|ogg|oga|opus|flac|weba)$/i.test(file.name || '');
+}

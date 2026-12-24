@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "44d3b9d3-8514-527a-bd6a-b1a8607fc4d8",
     "name": "imagepp API",
-    "description": "Every imagepp route (v0.18.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\nKey requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).\n\nOne file: set baseUrl and apiKey in the collection's Variables tab.",
+    "description": "Every imagepp route (v0.19.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\nKey requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).\n\nOne file: set baseUrl and apiKey in the collection's Variables tab.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -3047,6 +3047,556 @@
       ]
     },
     {
+      "name": "12b \u00b7 Video and sound (0.19)",
+      "description": "Stage 11: needs ffmpeg on the server. Big files go up in pieces (resumable, tus 1.0); slow results come from a job queue.",
+      "item": [
+        {
+          "name": "Upload a video (multipart, up to MAX_UPLOAD_SIZE)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/upload",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "upload"
+              ]
+            },
+            "description": "Saves the id as {{videoId}}. The answer has kind, duration (ms) and media (codecs ...).",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": [],
+                  "description": "MP4 / MOV / WebM / MKV, or a sound: MP3 / M4A / WAV / Ogg / FLAC"
+                },
+                {
+                  "key": "folder",
+                  "value": "videos",
+                  "type": "text"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json();",
+                  "if (d.id) pm.collectionVariables.set('videoId', d.id);",
+                  "pm.test('created', () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Resumable 1: start (Upload-Length = the file's size in bytes)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Tus-Resumable",
+                "value": "1.0.0"
+              },
+              {
+                "key": "Upload-Length",
+                "value": "{{uploadLength}}"
+              },
+              {
+                "key": "Upload-Metadata",
+                "value": "filename aG9saWRheS5tcDQ="
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/uploads",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "uploads"
+              ]
+            },
+            "description": "tus 1.0. Set uploadLength to the size of the file you will send. Saves the upload's id as {{uploadId}}."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const loc = pm.response.headers.get('Location') || '';",
+                  "pm.collectionVariables.set('uploadId', loc.split('/').pop());",
+                  "pm.test('201', () => pm.expect(pm.response.code).to.eql(201));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Resumable 2: send a piece (Body: binary, pick the file)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Tus-Resumable",
+                "value": "1.0.0"
+              },
+              {
+                "key": "Upload-Offset",
+                "value": "0"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/offset+octet-stream"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/uploads/{{uploadId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "uploads",
+                "{{uploadId}}"
+              ]
+            },
+            "description": "Up to UPLOAD_CHUNK_SIZE per piece; Upload-Offset = bytes already sent. 409 with the server's offset if it does not match.",
+            "body": {
+              "mode": "file",
+              "file": {
+                "src": ""
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status [204, 409]', () => pm.expect(pm.response.code).to.be.oneOf([204, 409]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Resumable: how much arrived",
+          "request": {
+            "method": "HEAD",
+            "header": [
+              {
+                "key": "Tus-Resumable",
+                "value": "1.0.0"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/uploads/{{uploadId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "uploads",
+                "{{uploadId}}"
+              ]
+            },
+            "description": "Upload-Offset (and Upload-Length) headers: go on from there after a dropped connection."
+          }
+        },
+        {
+          "name": "Resumable 3: finish (like any upload)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/upload",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "upload"
+              ]
+            },
+            "description": "Every usual upload field works here (id, folder, tags, access, preset, eager ...).",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "upload",
+                  "value": "{{uploadId}}",
+                  "type": "text"
+                },
+                {
+                  "key": "folder",
+                  "value": "videos",
+                  "type": "text"
+                },
+                {
+                  "key": "tags",
+                  "value": "big",
+                  "type": "text",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json();",
+                  "if (d.id) pm.collectionVariables.set('videoId', d.id);",
+                  "pm.test('created', () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Resumable: give up",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Tus-Resumable",
+                "value": "1.0.0"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/uploads/{{uploadId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "uploads",
+                "{{uploadId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status [204, 404]', () => pm.expect(pm.response.code).to.be.oneOf([204, 404]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Videos only",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images?kind=video&thumb=w_320,h_320,c_fill",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images"
+              ],
+              "query": [
+                {
+                  "key": "kind",
+                  "value": "video"
+                },
+                {
+                  "key": "thumb",
+                  "value": "w_320,h_320,c_fill"
+                }
+              ]
+            },
+            "description": "kind=image | video | audio. Thumbnails of videos are posters, of sounds waveforms."
+          }
+        },
+        {
+          "name": "Make results ahead (queued)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images/{{videoId}}/prepare",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images",
+                "{{videoId}}",
+                "prepare"
+              ]
+            },
+            "description": "queued (in the job queue), done (already cached), on request (pictures), failed (+ error).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"transformations\": [\n    \"h_720,c_limit,f_mp4\",\n    \"sp_hls\",\n    \"so_2,w_800,f_jpg\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Job queue",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/media/jobs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "media",
+                "jobs"
+              ]
+            },
+            "description": ""
+          }
+        },
+        {
+          "name": "Original (Range: first 1 KB)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Range",
+                "value": "bytes=0-1023"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/img/{{videoId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "{{videoId}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "640 px H.264, 10 s from 0:05",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/w_640,c_limit,so_5,du_10,f_mp4/{{videoId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "w_640,c_limit,so_5,du_10,f_mp4",
+                "{{videoId}}"
+              ]
+            },
+            "description": "202 + Retry-After while a long job runs (MEDIA_WAIT); ask again.",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "WebM (VP9 + Opus)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/h_360,f_webm,q_60/{{videoId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "h_360,f_webm,q_60",
+                "{{videoId}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Poster at 0:02",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/so_2,w_800,f_jpg/{{videoId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "so_2,w_800,f_jpg",
+                "{{videoId}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Sound only (MP3)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/f_mp3,br_128k/{{videoId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "f_mp3,br_128k",
+                "{{videoId}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Waveform picture",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/fl_waveform,w_800,h_120,co_4f46e5/{{videoId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "fl_waveform,w_800,h_120,co_4f46e5",
+                "{{videoId}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "HLS stream (master playlist)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/sp_hls/{{videoId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "sp_hls",
+                "{{videoId}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "DASH stream (manifest)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/sp_dash/{{videoId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "sp_dash",
+                "{{videoId}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Logo on the video",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/w_640,f_mp4/l_{{imageId}},g_south_east,w_0.2/{{videoId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "w_640,f_mp4",
+                "l_{{imageId}},g_south_east,w_0.2",
+                "{{videoId}}"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "13 \u00b7 Clean up",
       "description": "Removes what the requests above made.",
       "item": [
@@ -3091,6 +3641,32 @@
                 "v1",
                 "images",
                 "{{urlImageId}}"
+              ],
+              "query": [
+                {
+                  "key": "permanent",
+                  "value": "true"
+                }
+              ]
+            },
+            "description": ""
+          }
+        },
+        {
+          "name": "Delete the video for good",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images/{{videoId}}?permanent=true",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images",
+                "{{videoId}}"
               ],
               "query": [
                 {
@@ -3159,6 +3735,21 @@
     {
       "key": "imageVersion",
       "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "videoId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "uploadId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "uploadLength",
+      "value": "0",
       "type": "string"
     }
   ]

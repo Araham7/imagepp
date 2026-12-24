@@ -16,7 +16,8 @@ open a public issue. Contact the maintainer privately through the email on the G
 ## Development setup
 
 You need a C++20 compiler (GCC 13+ or Clang 16+), CMake 3.16+, Drogon, SQLite, libvips,
-[Express++](https://github.com/Araham7/expresspp) and [vipspp](https://github.com/Araham7/vipspp).
+[Express++](https://github.com/Araham7/expresspp), [vipspp](https://github.com/Araham7/vipspp) and
+[bullmqpp](https://github.com/Araham7/bullmqpp) (the video job queue), plus `ffmpeg` to run the video tests.
 On Ubuntu 24.04:
 
 ```bash
@@ -26,16 +27,22 @@ sudo apt install build-essential cmake pkg-config libdrogon-dev libtrantor-dev l
   libcurl4-openssl-dev
 # optional, for g_face (real face detection; without it g_face uses the attention crop)
 sudo apt install libopencv-objdetect-dev libopencv-imgproc-dev opencv-data
+# videos and sounds (Stage 11): ffmpeg + ffprobe at run time
+sudo apt install ffmpeg
 git clone https://github.com/Araham7/expresspp && cd expresspp
 cmake -S . -B build -DEXPRESSPP_BUILD_TESTS=OFF -DEXPRESSPP_BUILD_EXAMPLES=OFF
 cmake --build build -j && sudo cmake --install build && cd ..
 git clone https://github.com/Araham7/vipspp && cd vipspp
 cmake -S . -B build -DVIPSPP_BUILD_TESTS=OFF -DVIPSPP_BUILD_EXAMPLES=OFF
 cmake --build build -j && sudo cmake --install build && cd ..
+git clone https://github.com/Araham7/bullmqpp && cd bullmqpp
+cmake -S . -B build -DBULLMQPP_BUILD_TESTS=OFF -DBULLMQPP_BUILD_EXAMPLES=OFF
+cmake --build build -j && sudo cmake --install build && cd ..
 
 git clone https://github.com/Araham7/imagepp && cd imagepp
 cmake -S . -B build && cmake --build build -j
 ctest --test-dir build --output-on-failure
+tests/media_api.sh          # videos and sounds end to end (needs ffmpeg, python3 with opencv)
 ```
 
 ## Pull requests

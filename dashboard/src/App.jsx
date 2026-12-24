@@ -18,6 +18,7 @@ import Keys from './pages/Keys.jsx';
 import Usage from './pages/Usage.jsx';
 import Audit from './pages/Audit.jsx';
 import SettingsPage from './pages/Settings.jsx';
+import Embed from './pages/Embed.jsx';
 
 function Need({ perm, children }) {
   const { can } = useSession();
@@ -29,6 +30,9 @@ function Routed() {
   const { loading, me, can } = useSession();
   if (loading) return <div className="center-screen"><Spinner label="Loading" /></div>;
   if (!me) return <Login />;
+  // the Media Library widget: a popup for another site, without the dashboard around it
+  if (window.location.pathname.replace(/\/+$/, '') === '/admin/embed')
+    return can('read') ? <Embed /> : <div className="center-screen">This key may not read the library (needs 'read').</div>;
   return (
     <EventsProvider>
       <Layout>

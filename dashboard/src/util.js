@@ -95,3 +95,13 @@ export const PERMISSION_HELP = {
   admin: 'everything, incl. keys, webhooks, settings',
   moderate: 'approve or reject images',
 };
+
+// milliseconds -> "1:05" / "1:02:03"
+export function duration(ms) {
+  if (!ms && ms !== 0) return '';
+  const t = Math.round(ms / 1000);
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const sec = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}

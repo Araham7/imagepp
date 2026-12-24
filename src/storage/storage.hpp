@@ -57,6 +57,13 @@ class Storage {
     // delete every object whose key starts with `prefix` + "/" (a "folder"); returns how many went
     virtual std::size_t removePrefix(const std::string &prefix) = 0;
 
+    // Stage 11: big objects (videos) without holding them in memory. Defaults go through put / get;
+    // drivers override them to stream. putFile leaves `path` in place.
+    virtual void putFile(const std::string &key, const std::string &path);
+    virtual bool getToFile(const std::string &key, const std::string &path) const;  // false if missing
+    // `length` bytes from `offset` (range requests); nullopt if missing or out of range
+    virtual std::optional<std::string> getRange(const std::string &key, std::uint64_t offset, std::uint64_t length) const;
+
     // a file path on this machine for the object, if the driver has one (lets routes use sendFile)
     virtual std::optional<std::string> localPath(const std::string &) const { return std::nullopt; }
 

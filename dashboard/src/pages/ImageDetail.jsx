@@ -4,8 +4,8 @@ import { ArrowLeft, Bot, Crop, Download, Globe, History, Lock, Pencil, RefreshCw
 import { del, get, patch, post, upload } from '../api.js';
 import { useLiveRefresh, useSession } from '../session.jsx';
 import { Badge, Button, Card, CopyButton, ErrorBox, Field, Modal, PageHead, Spinner, TagInput, useConfirm, useLoad, useToast } from '../ui.jsx';
-import { ImageTile, ModerationBadge, THUMB } from '../components.jsx';
-import { bytes, contextToText, dateTime, textToContext } from '../util.js';
+import { ImageTile, isMedia, ModerationBadge, stillTransform } from '../components.jsx';
+import { bytes, contextToText, dateTime, duration, textToContext } from '../util.js';
 import { useSuggestions } from './Library.jsx';
 import ImageEditorDialog from './ImageEditor.jsx';
 
@@ -250,8 +250,8 @@ function Versions({ image, onChanged }) {
         can('write') && (
           <label className="btn small">
             <Upload size={16} aria-hidden="true" />
-            <span>{progress !== null ? `${Math.round(progress * 100)}%` : 'Replace image'}</span>
-            <input type="file" accept="image/*,application/pdf" hidden onChange={(e) => e.target.files[0] && replace(e.target.files[0])} />
+            <span>{progress !== null ? `${Math.round(progress * 100)}%` : (isMedia(image) ? 'Replace file' : 'Replace image')}</span>
+            <input type="file" accept={image.kind === 'video' ? 'video/*' : image.kind === 'audio' ? 'audio/*' : 'image/*,application/pdf'} hidden onChange={(e) => e.target.files[0] && replace(e.target.files[0])} />
           </label>
         )
       }
@@ -325,7 +325,11 @@ export default function ImageDetail() {
   const [page, setPage] = useState(1);
   const image = img.data;
   const pages = image && image.pages > 1 ? image.pages : 0;
-  const preview = usePreview(image, pages ? `pg_${page},w_1200,c_limit,f_auto` : null);
+  const media = isMedia(image);
+  const preview = usePreview(
+    image,
+    pages ? `pg_${page},w_1200,c_limit,f_auto` : image && image.kind === 'video' ? 'w_1200,c_limit,f_jpg' : image && image.kind === 'audio' ? 'fl_waveform,w_1200,h_200,f_png' : null,
+  );
   const original = usePreview(image, 'original');
 
   useLiveRefresh(['image.', 'moderation.'], (e) => {
@@ -355,12 +359,32 @@ export default function ImageDetail() {
       toast.error(e);
     }
   };
-  const examples = [
-    ['Original', image.url],
-    ['This version (cached a year)', image.versionUrl],
-    ['400 px wide WebP', image.url.replace('/img/', '/img/w_400,f_webp/')],
-    ['Square avatar', image.url.replace('/img/', '/img/w_200,h_200,c_thumb,g_face,r_max,f_png/')],
-  ];
+  const at = (tx) => image.url.replace('/img/', `/img/${tx}/`);
+  const examples =
+    image.kind === 'video'
+      ? [
+          ['Original (plays with Range requests)', image.url],
+          ['This version (cached a year)', image.versionUrl],
+          ['720p MP4', at('h_720,c_limit,f_mp4')],
+          ['Small WebM, first 10 s', at('w_480,du_10,f_webm')],
+          ['Poster JPEG at 2 s', at('so_2,w_800,f_jpg')],
+          ['HLS stream (adaptive)', at('sp_hls')],
+          ['Sound only (MP3)', at('f_mp3')],
+        ]
+      : image.kind === 'audio'
+        ? [
+            ['Original', image.url],
+            ['This version (cached a year)', image.versionUrl],
+            ['MP3 128 kbit/s', at('f_mp3,br_128k')],
+            ['First 30 s (Opus)', at('du_30,f_opus')],
+            ['Waveform PNG', at('fl_waveform,w_800,h_160,co_4f46e5')],
+          ]
+        : [
+            ['Original', image.url],
+            ['This version (cached a year)', image.versionUrl],
+            ['400 px wide WebP', image.url.replace('/img/', '/img/w_400,f_webp/')],
+            ['Square avatar', image.url.replace('/img/', '/img/w_200,h_200,c_thumb,g_face,r_max,f_png/')],
+          ];
 
   return (
     <>
@@ -376,7 +400,22 @@ export default function ImageDetail() {
       <div className="detail">
         <div className="stack">
           <div className="preview checker thumb" style={{ aspectRatio: 'auto' }}>
-            {preview ? <img src={preview} alt={(image.context && image.context.alt) || image.id} /> : <Spinner />}
+            {image.kind === 'video' ? (
+              original ? (
+                <video key={original} src={original} poster={preview || undefined} controls playsInline preload="metadata" style={{ width: '100%', maxHeight: '70vh', background: '#000' }} />
+              ) : (
+                <Spinner />
+              )
+            ) : image.kind === 'audio' ? (
+              <div className="stack" style={{ width: '100%', padding: 12 }}>
+                {preview && <img src={preview} alt="Waveform" style={{ width: '100%', height: 'auto' }} />}
+                {original && <audio key={original} src={original} controls preload="metadata" style={{ width: '100%' }} />}
+              </div>
+            ) : preview ? (
+              <img src={preview} alt={(image.context && image.context.alt) || image.id} />
+            ) : (
+              <Spinner />
+            )}
           </div>
           {pages > 0 && (
             <div className="row">
@@ -397,7 +436,7 @@ export default function ImageDetail() {
                 Edit details
               </Button>
             )}
-            {can('write') && !pages && image.format !== 'svg' && original && (
+            {can('write') && !pages && !media && image.format !== 'svg' && original && (
               <Button icon={Crop} onClick={() => setDialog('image')}>
                 Edit image
               </Button>
@@ -485,8 +524,25 @@ export default function ImageDetail() {
             <dl className="kv">
               <dt>Size</dt>
               <dd>
-                {image.width}×{image.height} px · {bytes(image.bytes)}
+                {image.kind === 'audio' ? '' : `${image.width}×${image.height} px · `}
+                {bytes(image.bytes)}
               </dd>
+              {media && image.media && (
+                <>
+                  <dt>Length</dt>
+                  <dd>
+                    {duration(image.duration)}
+                    {image.media.fps > 0 && ` · ${Math.round(image.media.fps * 100) / 100} fps`}
+                    {image.media.rotation ? ` · turned ${image.media.rotation}°` : ''}
+                  </dd>
+                  <dt>Codecs</dt>
+                  <dd>
+                    {[image.media.videoCodec, image.media.audioCodec && `${image.media.audioCodec}${image.media.audioChannels ? ` (${image.media.audioChannels} ch)` : ''}`]
+                      .filter(Boolean)
+                      .join(' + ') || '—'}
+                  </dd>
+                </>
+              )}
               <dt>Format</dt>
               <dd>
                 {image.format} {image.animated && <Badge>{image.pages} frames</Badge>} {image.format === 'pdf' && <Badge>{image.pages} pages</Badge>}
@@ -545,7 +601,7 @@ export default function ImageDetail() {
             <Card title={`Same picture (${dups.data.duplicates.length})`}>
               <div className="media-grid">
                 {dups.data.duplicates.map((d) => (
-                  <ImageTile key={d.id} image={{ ...d, thumbnailUrl: d.access !== 'private' ? d.url.replace('/img/', `/img/v${d.version}/${THUMB}/`) : null }} />
+                  <ImageTile key={d.id} image={{ ...d, thumbnailUrl: d.access !== 'private' ? d.url.replace('/img/', `/img/v${d.version}/${stillTransform(d)}/`) : null }} />
                 ))}
               </div>
             </Card>

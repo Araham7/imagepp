@@ -228,6 +228,7 @@ void aiRoutes(express::Router &r, const Services &services) {
         auto out = co_await express::offload([meta, store, id, steps, maxSide] {
             auto rec = meta->find(id);
             if (!rec) throw express::HttpError(404, "Image not found");
+            if (rec->isMedia()) throw express::HttpError(415, "AI edits work on pictures, not on videos or sounds");
             if (rec->format == "gif" || rec->format == "pdf" || rec->pages > 1)
                 throw express::HttpError(400, "AI editing works on still images (JPEG, PNG, WebP)");
             auto original = store->get(rec->storageKey);
@@ -306,6 +307,7 @@ void aiRoutes(express::Router &r, const Services &services) {
                auto done = co_await express::offload([meta, store, id, boxes, mask, save]() {
                    auto rec = meta->find(id);
                    if (!rec) throw express::HttpError(404, "Image not found");
+                   if (rec->isMedia()) throw express::HttpError(415, "Object removal works on pictures, not on videos or sounds");
                    if (rec->format == "gif" || rec->format == "pdf" || rec->pages > 1)
                        throw express::HttpError(400, "Object removal works on still images (JPEG, PNG, WebP)");
                    auto original = store->get(rec->storageKey);

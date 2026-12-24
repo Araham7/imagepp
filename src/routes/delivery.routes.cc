@@ -46,6 +46,11 @@
 #include "images/moderation.hpp"
 #include "routes/routes.hpp"
 #include "security/signing.hpp"
+#include <regex>
+#include <filesystem>
+#include <cstring>
+#include "video/jobs.hpp"
+#include "video/vtransform.hpp"
 
 namespace imagepp::routes {
 
@@ -212,6 +217,12 @@ struct Ctx {
     image::NamedLookup named;  // t_<name> (Stage 5)
     std::shared_ptr<images::Watermarks> watermarks;  // Stage 10 (may be null)
     std::function<bool(const std::string &)> unsignedNamed;  // "t_avatar" alone and allowed without signature
+    // Stage 11
+    std::shared_ptr<video::MediaJobs> media;  // null: no ffmpeg
+    std::shared_ptr<metadata::MetadataStore> meta;
+    std::string streamSecret;                 // makes streaming folder names unguessable
+    int mediaWait = 20;                       // seconds a request waits for a video job
+    int maxVideoDim = 4096;                   // largest w_ / h_ of a video result
 };
 
 // /img/[tx/]initials:<name>: letters on a colour from the name. A pure function of the URL, so
@@ -253,8 +264,42 @@ express::Task<> serveInitials(std::shared_ptr<Ctx> ctx, express::Req req, expres
     res.send(std::move(bytes));
 }
 
+// a poster of a video (one frame) or the sound wave of a video / audio, made from the stored file and
+// then handed to the image renderer like an uploaded picture (Stage 11)
+struct PosterSpec {
+    bool waveform = false;
+    std::int64_t atMs = 0;
+    int width = 800, height = 200;
+    std::string color = "4f46e5", background;
+    std::string tag() const {
+        return waveform ? "|wave=" + std::to_string(width) + "x" + std::to_string(height) + ":" + color + ":" + background
+                        : "|frame=" + std::to_string(atMs);
+    }
+};
+
+// the picture the poster / waveform starts from (PNG), made from the stored video (blocking)
+std::string mediaPicture(storage::Storage &store, const metadata::ImageRecord &rec, const PosterSpec &p) {
+    auto probe = video::Probe::fromJson(rec.media, rec.format);
+    std::shared_ptr<video::TempFile> tmp;
+    std::string path;
+    if (auto lp = store.localPath(rec.storageKey)) path = *lp;
+    else {
+        tmp = std::make_shared<video::TempFile>(probe.ext);
+        if (!store.getToFile(rec.storageKey, tmp->path())) throw express::HttpError(404, "Image not found");
+        path = tmp->path();
+    }
+    try {
+        return p.waveform ? video::waveform(path, probe, p.width, p.height, p.color, p.background) : video::frame(path, probe, p.atMs);
+    } catch (const video::MediaError &e) {
+        throw express::HttpError(e.status(), e.what());
+    }
+}
+
 express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::string id,
-                                 std::string transforms, std::optional<int> version, Access access);
+                                 std::string transforms, std::optional<int> version, Access access,
+                                 std::optional<PosterSpec> poster = std::nullopt);
+express::Task<> serveMedia(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, metadata::ImageRecord rec,
+                           std::string transforms, bool pinned, Access access);
 
 express::Task<> serveOriginal(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::string id,
                               std::optional<int> version, Access access) {
@@ -270,6 +315,10 @@ express::Task<> serveOriginal(std::shared_ptr<Ctx> ctx, express::Req req, expres
 
     checkModeration(found->rec, access);
     checkPrivate(found->rec, access);
+    if (found->rec.isMedia()) {  // Stage 11: range requests, watermarks through ffmpeg
+        co_await serveMedia(ctx, req, res, found->rec, "", version.has_value(), access);
+        co_return;
+    }
     if (ctx->watermarks && !ctx->watermarks->layersFor(found->rec).empty()) {
         // a watermarked image is never sent as it was uploaded
         co_await serveTransformed(ctx, req, res, id, "", version, access);
@@ -294,8 +343,18 @@ express::Task<> serveOriginal(std::shared_ptr<Ctx> ctx, express::Req req, expres
 }
 
 express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::string id,
-                                 std::string transforms, std::optional<int> version, Access access) {
+                                 std::string transforms, std::optional<int> version, Access access, std::optional<PosterSpec> poster) {
     if (!isImageId(id)) throw express::HttpError(404, "Image not found");
+    if (!poster) {  // Stage 11: a video / audio has its own transformations
+        auto svc0 = ctx->images;
+        auto peek = co_await express::offload([svc0, id, version] { return svc0->resolve(id, version); });
+        if (peek && peek->isMedia()) {
+            checkModeration(*peek, access);
+            checkPrivate(*peek, access);
+            co_await serveMedia(ctx, req, res, *peek, transforms, version.has_value(), access);
+            co_return;
+        }
+    }
     int maxDim = ctx->maxDim;
     image::Transform parsed, t;
     try {
@@ -366,7 +425,8 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
     if (t.format == "auto") res.vary("Accept");
 
     // the version is part of the fingerprint: v2 and v3 of one id never share a cached result
-    std::string fp = cache::TransformCache::versionedFingerprint(t.canonical() + images::layerTag(layerRecs), rec->version, format);
+    std::string fp = cache::TransformCache::versionedFingerprint(t.canonical() + images::layerTag(layerRecs) + (poster ? poster->tag() : ""),
+                                                                 rec->version, format);
     // a stand-in (d_) may be replaced by the real image any moment: never "immutable"
     Caching caching{"\"" + versionTag(*rec) + "-" + fp.substr(0, 16) + "\"", version.has_value() && !fallback, ctx->maxAge,
                     rec->access == "private" || !rec->deliverable(), access.expires};
@@ -415,8 +475,11 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
         if (!slot) throw express::HttpError(503, "Server busy, try again").header("Retry-After", "1");
 
         auto storageKey = rec->storageKey;
-        auto out = co_await express::offload([store, cache, storageKey, key, imageId, t, outFormat, maxDim, layerRecs] {
-            auto original = store->get(storageKey);
+        auto mediaRec = *rec;
+        auto out = co_await express::offload([store, cache, storageKey, key, imageId, t, outFormat, maxDim, layerRecs, poster, mediaRec] {
+            std::optional<std::string> original;
+            if (poster) original = mediaPicture(*store, mediaRec, *poster);
+            else original = store->get(storageKey);
             if (!original) throw express::HttpError(404, "Image not found");
             image::LayerImages layerImages;
             try {
@@ -445,8 +508,299 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
     }
 }
 
+
+// ---------------------------------------------------------------- Stage 11: video and audio
+
+struct ByteRange {
+    std::uint64_t offset = 0, length = 0;
+    bool partial = false, bad = false;
+};
+
+// "bytes=0-499", "bytes=500-", "bytes=-500" (one range; several ranges get the whole file)
+ByteRange parseRange(const std::string &h, std::uint64_t size) {
+    ByteRange r{0, size, false, false};
+    if (h.rfind("bytes=", 0) != 0 || h.find(',') != std::string::npos) return r;
+    std::string spec = h.substr(6);
+    auto dash = spec.find('-');
+    if (dash == std::string::npos) return r;
+    std::string a = spec.substr(0, dash), b = spec.substr(dash + 1);
+    static const std::regex digits("^[0-9]{1,18}$");
+    if ((!a.empty() && !std::regex_match(a, digits)) || (!b.empty() && !std::regex_match(b, digits))) return r;
+    if (a.empty()) {
+        if (b.empty()) return r;
+        std::uint64_t n = std::stoull(b);
+        if (n == 0 || size == 0) return ByteRange{0, 0, false, true};
+        n = std::min(n, size);
+        r.offset = size - n;
+        r.length = n;
+    } else {
+        std::uint64_t from = std::stoull(a);
+        if (from >= size) return ByteRange{0, 0, false, true};
+        std::uint64_t to = b.empty() ? size - 1 : std::min<std::uint64_t>(std::stoull(b), size - 1);
+        if (to < from) return ByteRange{0, 0, false, true};
+        r.offset = from;
+        r.length = to - from + 1;
+    }
+    r.partial = !(r.offset == 0 && r.length == size);
+    return r;
+}
+
+// a stored file (local path, or read in ranges from the storage driver), with Range / 206 / 416
+express::Task<> sendRanged(express::Req req, express::Res res, Caching caching, std::string mime, std::optional<std::string> path,
+                           std::shared_ptr<storage::Storage> store, std::string key, const char *xcache) {
+    std::uint64_t size = 0;
+    if (path) {
+        std::error_code ec;
+        size = std::filesystem::file_size(*path, ec);
+        if (ec) throw express::HttpError(404, "Not found");
+    } else {
+        auto st = co_await express::offload([store, key] { return store->stat(key); });
+        if (!st) throw express::HttpError(404, "Not found");
+        size = st->size;
+    }
+    cacheHeaders(res, caching);
+    res.set("Accept-Ranges", "bytes");
+    if (xcache) res.set("X-Cache", xcache);
+    std::string ifRange = req.header("if-range");
+    auto r = parseRange(ifRange.empty() || ifRange == caching.etag ? req.header("range") : "", size);
+    if (r.bad) {
+        res.set("Content-Range", "bytes */" + std::to_string(size));
+        res.status(416).type("text/plain").send("Range not satisfiable");
+        co_return;
+    }
+    drogon::HttpResponsePtr resp;
+    if (path) {
+        resp = r.partial ? drogon::HttpResponse::newFileResponse(*path, r.offset, r.length, true, "", drogon::CT_CUSTOM, mime)
+                         : drogon::HttpResponse::newFileResponse(*path, "", drogon::CT_CUSTOM, mime);
+    } else {
+        auto bytes = co_await express::offload([store, key, r] { return store->getRange(key, r.offset, r.length); });
+        if (!bytes) throw express::HttpError(404, "Not found");
+        resp = drogon::HttpResponse::newHttpResponse();
+        resp->setBody(std::move(*bytes));
+        resp->setContentTypeCodeAndCustomString(drogon::CT_CUSTOM, mime);
+        if (r.partial)
+            resp->addHeader("Content-Range", "bytes " + std::to_string(r.offset) + "-" + std::to_string(r.offset + r.length - 1) + "/" +
+                                                 std::to_string(size));
+    }
+    if (r.partial) resp->setStatusCode(drogon::k206PartialContent);
+    res.sendRaw(resp);
+}
+
+std::string streamMime(const std::string &name) {
+    auto ends = [&](const char *e) { return name.size() >= std::strlen(e) && name.compare(name.size() - std::strlen(e), std::strlen(e), e) == 0; };
+    if (ends(".m3u8")) return "application/vnd.apple.mpegurl";
+    if (ends(".mpd")) return "application/dash+xml";
+    if (ends(".ts")) return "video/mp2t";
+    if (ends(".m4s")) return "video/iso.segment";
+    if (ends(".mp4")) return "video/mp4";
+    return "application/octet-stream";
+}
+
+// what a video / audio request turns into: the cache key, and the job that makes it
+struct MediaPlan {
+    video::VideoTransform vt;
+    video::Output out;
+    std::string fp, key;
+    video::JobSpec spec;
+    std::string overlayPng;  // made now, stored at spec.overlayKey before the job runs
+    bool picture = false;
+};
+
+express::Task<MediaPlan> planMedia(std::shared_ptr<Ctx> ctx, metadata::ImageRecord rec, std::string transforms, Access access) {
+    MediaPlan p;
+    auto probe = video::Probe::fromJson(rec.media, rec.format);
+    try {
+        p.vt = video::parseVideoTransform(transforms, probe, ctx->maxVideoDim);
+    } catch (const video::VideoTransformError &e) {
+        throw express::HttpError(400, std::string("Bad transformation: ") + e.what());
+    }
+    if (p.vt.noWatermark && !images::mayBypassWatermark(access.isSigned, access.perms))
+        throw express::HttpError(403, "fl_no_watermark works only in a URL signed by an app with the admin permission");
+    if (p.vt.isPicture()) {
+        p.picture = true;
+        co_return p;
+    }
+    p.out = video::outputOf(p.vt, probe);
+
+    // the URL's layers and the automatic watermarks: drawn once on a transparent picture of the
+    // frame size, which ffmpeg lays over every frame (streams: the source size, before scaling)
+    image::Transform lt;
+    std::vector<metadata::ImageRecord> layerRecs;
+    if (!p.vt.isAudioOut()) {
+        if (!p.vt.layerComponents.empty()) {
+            std::string text;
+            for (const auto &c : p.vt.layerComponents) text += (text.empty() ? "" : "/") + c;
+            try {
+                lt = image::parseTransform(text, ctx->maxDim, ctx->named);
+            } catch (const image::TransformError &e) {
+                throw express::HttpError(400, std::string("Bad transformation: ") + e.what());
+            }
+        }
+        std::set<std::string> trusted;
+        if (ctx->watermarks && !p.vt.noWatermark)
+            for (auto &l : ctx->watermarks->layersFor(rec)) {
+                if (l.kind == image::LayerKind::Image) trusted.insert(l.imageId);
+                lt.layers.push_back(std::move(l));
+            }
+        if (lt.hasImageLayers()) {
+            auto svc = ctx->images;
+            bool isSigned = access.isSigned;
+            try {
+                layerRecs = co_await express::offload([svc, lt, isSigned, trusted] {
+                    return images::resolveLayers(
+                        lt, [svc](const std::string &lid) { return svc->resolve(lid, std::nullopt); }, isSigned, trusted);
+                });
+            } catch (const images::LayerError &e) {
+                throw express::HttpError(e.status == 401 ? 401 : (trusted.empty() ? 404 : 500), e.what());
+            }
+            for (const auto &l : layerRecs)
+                if (!trusted.count(l.id) && !visible(l, access)) throw express::HttpError(404, "Overlay image '" + l.id + "' not found");
+        }
+    }
+    std::string layersText = lt.layers.empty() ? "" : "|layers=" + lt.canonical() + images::layerTag(layerRecs);
+    p.fp = cache::TransformCache::versionedFingerprint(p.vt.canonical() + layersText, rec.version, p.out.ext);
+    if (p.vt.isStreaming()) {
+        std::string token = express::crypto::createHash("sha256").update(ctx->streamSecret + "|" + p.fp).digest("hex").substr(0, 24);
+        p.spec.streamPrefix = "derived/" + rec.id + "/" + token;
+        p.spec.streamBase = "/img/_s/" + rec.id + "/" + token + "/";
+        p.key = p.spec.streamPrefix + (p.vt.streaming == "hls" ? "/master.m3u8" : "/manifest.mpd");
+    } else {
+        p.key = cache::TransformCache::keyFor(rec.id, p.fp, p.out.ext);
+    }
+    p.spec.key = p.key;
+    p.spec.imageId = rec.id;
+    p.spec.version = rec.version;
+    p.spec.storageKey = rec.storageKey;
+    p.spec.format = rec.format;
+    p.spec.media = rec.media;
+    p.spec.transformation = transforms;
+    if (!lt.layers.empty()) {
+        int W = p.vt.isStreaming() ? probe.width / 2 * 2 : p.out.width, H = p.vt.isStreaming() ? probe.height / 2 * 2 : p.out.height;
+        auto store = ctx->store;
+        auto layers = lt.layers;
+        p.overlayPng = co_await express::offload([store, layerRecs, layers, W, H] {
+            image::LayerImages images;
+            try {
+                images = images::loadLayers(*store, layerRecs);
+            } catch (const images::LayerError &e) {
+                throw express::HttpError(500, e.what());
+            }
+            try {
+                auto canvas = vipspp::Image::create(W, H, vipspp::Color{0, 0, 0, 0});
+                image::drawLayers(canvas, layers, &images);
+                return canvas.png().toBuffer();
+            } catch (const vipspp::Error &e) {
+                throw express::HttpError(422, std::string("Cannot draw the layers: ") + e.what());
+            }
+        });
+        p.spec.overlayKey = "derived/" + rec.id + "/" + p.fp + "-overlay.png";
+    }
+    co_return p;
+}
+
+// ask for the job (and keep the overlay picture where the worker finds it)
+video::MediaJobs::Status requestJob(const std::shared_ptr<Ctx> &ctx, const MediaPlan &p) {
+    if (!p.overlayPng.empty() && !ctx->cache->lookupAny(p.spec.overlayKey)) ctx->cache->store(p.spec.overlayKey, p.spec.imageId, p.overlayPng);
+    return ctx->media->request(p.spec);
+}
+
+express::Task<> serveMedia(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, metadata::ImageRecord rec,
+                           std::string transforms, bool pinned, Access access) {
+    bool watermarked = ctx->watermarks && !ctx->watermarks->layersFor(rec).empty();
+    bool privateOrHidden = rec.access == "private" || !rec.deliverable();
+    if (transforms.empty() && !watermarked) {  // the file as it was uploaded (cleaned)
+        Caching caching{"\"" + versionTag(rec) + "\"", pinned, ctx->maxAge, privateOrHidden, access.expires};
+        if (req.header("if-none-match") == caching.etag) {
+            notModified(res, caching);
+            co_return;
+        }
+        auto store = ctx->store;
+        auto key = rec.storageKey;
+        co_await sendRanged(req, res, caching, rec.mime, store->localPath(key), store, key, nullptr);
+        co_return;
+    }
+    if (!ctx->media) throw express::HttpError(501, "Video and audio transformations need ffmpeg on the server");
+    if (transforms.empty()) transforms = "q_90";  // watermarked original: close to the upload
+    auto plan = co_await planMedia(ctx, rec, transforms, access);
+    if (plan.picture) {
+        auto probe = video::Probe::fromJson(rec.media, rec.format);
+        PosterSpec ps;
+        ps.waveform = plan.vt.waveform;
+        ps.atMs = video::posterTimeMs(plan.vt, probe);
+        if (ps.waveform) {
+            ps.width = plan.vt.width ? std::min(plan.vt.width, 4000) : 800;
+            ps.height = plan.vt.height ? std::min(plan.vt.height, 1000) : 200;
+            if (!plan.vt.color.empty()) ps.color = plan.vt.color;
+            ps.background = plan.vt.background;
+        }
+        std::string text = plan.vt.imageText;
+        if (plan.vt.waveform && text.find("f_") == std::string::npos) text = "f_png" + (text.empty() ? "" : "/" + text);
+        co_await serveTransformed(ctx, req, res, rec.id, text, pinned ? std::optional<int>(rec.version) : std::nullopt, access, ps);
+        co_return;
+    }
+    Caching caching{"\"" + versionTag(rec) + "-" + plan.fp.substr(0, 16) + "\"", pinned, ctx->maxAge, privateOrHidden, access.expires};
+    if (req.header("if-none-match") == caching.etag) {
+        notModified(res, caching);
+        co_return;
+    }
+    auto cache = ctx->cache;
+    auto key = plan.key;
+    auto hit = co_await express::offload([cache, key] { return cache->lookupAny(key); });
+    const char *how = "HIT";
+    if (!hit) {
+        how = "MISS";
+        auto st = co_await express::offload([ctx, plan] { return requestJob(ctx, plan); });
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(ctx->mediaWait);
+        trantor::EventLoop *loop = trantor::EventLoop::getEventLoopOfCurrentThread();
+        while (st.state == video::MediaJobs::State::Pending && loop && std::chrono::steady_clock::now() < deadline) {
+            co_await drogon::sleepCoro(loop, 0.4);
+            st = co_await express::offload([ctx, plan] { return requestJob(ctx, plan); });
+        }
+        if (st.state == video::MediaJobs::State::Failed) throw express::HttpError(422, "This could not be made: " + st.error);
+        if (st.state == video::MediaJobs::State::Pending) {
+            res.set("Retry-After", "5");
+            res.set("Cache-Control", "no-store");
+            res.status(202).json(express::obj("status", "processing", "progress", st.progress, "retryAfter", 5, "message",
+                                              "The video is being made; ask again in a few seconds"));
+            co_return;
+        }
+        hit = co_await express::offload([cache, key] { return cache->lookupAny(key); });
+        if (!hit) throw express::HttpError(500, "The video was made but is missing from the cache");
+    }
+    std::string mime = plan.vt.isStreaming() ? streamMime(key) : plan.out.mime;
+    auto store = ctx->store;
+    co_await sendRanged(req, res, caching, mime, hit->path, store, key, how);
+}
+
+// /img/_s/<id>/<token>/<file...>: the parts of an HLS / DASH package. The token is secret-derived and
+// only reachable through the playlist (which went through every check); the files never change.
+express::Task<> serveStreamPart(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::vector<std::string> segs) {
+    static const std::regex token("^[0-9a-f]{24}$");
+    if (segs.size() < 4 || !isImageId(segs[1]) || !std::regex_match(segs[2], token)) throw express::HttpError(404, "Not found");
+    std::string key = "derived/" + segs[1] + "/" + segs[2];
+    for (std::size_t i = 3; i < segs.size(); i++) key += "/" + segs[i];
+    try {
+        storage::validateKey(key);
+    } catch (const storage::InvalidKeyError &) {
+        throw express::HttpError(404, "Not found");
+    }
+    auto cache = ctx->cache;
+    auto hit = co_await express::offload([cache, key] { return cache->lookupAny(key); });
+    if (!hit) throw express::HttpError(404, "Not found");
+    Caching caching{"\"" + segs[2] + "-" + segs.back() + "\"", true, ctx->maxAge, false, 0};
+    if (req.header("if-none-match") == caching.etag) {
+        notModified(res, caching);
+        co_return;
+    }
+    co_await sendRanged(req, res, caching, streamMime(key), hit->path, ctx->store, key, "HIT");
+}
+
 // one /img request, split into its path segments
 express::Task<> dispatch(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, std::vector<std::string> segs) {
+    if (segs.front() == "_s") {  // parts of a video stream (Stage 11)
+        co_await serveStreamPart(ctx, req, res, std::move(segs));
+        co_return;
+    }
     Access access;
     if (security::looksLikeUrlToken(segs.front())) {
         auto token = security::parseUrlToken(segs.front());
@@ -496,7 +850,8 @@ express::Task<> dispatch(std::shared_ptr<Ctx> ctx, express::Req req, express::Re
 
 }  // namespace
 
-express::Router delivery(const Services &services) {
+namespace {
+std::shared_ptr<Ctx> makeCtx(const Services &services) {
     const auto &c = config::get();
     auto ctx = std::make_shared<Ctx>();
     ctx->store = services.storage;
@@ -515,6 +870,44 @@ express::Router delivery(const Services &services) {
     }
     ctx->signedDelivery = c.signedDelivery;
     ctx->watermarks = services.watermarks;
+    ctx->media = services.media;
+    ctx->meta = services.metadata;
+    ctx->streamSecret = !c.masterSecret.empty() ? c.masterSecret : !c.apiKey.empty() ? c.apiKey : c.dbPath + "|imagepp";
+    ctx->mediaWait = c.mediaWait;
+    ctx->maxVideoDim = c.maxVideoDimension;
+    return ctx;
+}
+}  // namespace
+
+// eager video / audio results (upload presets, POST /api/v1/images/:id/prepare): the jobs are
+// started, nothing is waited for. Pictures (posters, waveforms) are made on their first request.
+express::Task<express::Json> prepareMedia(const Services &services, metadata::ImageRecord rec, std::vector<std::string> list) {
+    express::Json out(::Json::arrayValue);
+    auto ctx = makeCtx(services);
+    std::string base = config::get().publicUrl;
+    for (const auto &t : list) {
+        auto j = express::obj("transformation", t, "url", base + "/img/" + t + "/" + rec.id);
+        try {
+            if (!ctx->media) throw express::HttpError(501, "Video and audio transformations need ffmpeg on the server");
+            auto plan = co_await planMedia(ctx, rec, t, Access{true, 0, 0});
+            if (plan.picture) {
+                j["status"] = "on request";
+            } else {
+                auto st = co_await express::offload([ctx, plan] { return requestJob(ctx, plan); });
+                j["status"] = st.state == video::MediaJobs::State::Done ? "ready" : st.state == video::MediaJobs::State::Failed ? "failed" : "queued";
+                if (!st.error.empty()) j["error"] = st.error;
+            }
+        } catch (const express::HttpError &e) {
+            j["status"] = "failed";
+            j["error"] = e.what();
+        }
+        out.append(j);
+    }
+    co_return out;
+}
+
+express::Router delivery(const Services &services) {
+    auto ctx = makeCtx(services);
     express::Router r;
 
     // /img/[s--signature--/][v<n>/][component/...]<id>: 1 to 11 path segments

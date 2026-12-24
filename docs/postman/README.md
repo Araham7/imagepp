@@ -1,6 +1,6 @@
 # Postman collection
 
-`imagepp.postman_collection.json` has every imagepp route (100 requests in 14 folders);
+`imagepp.postman_collection.json` has every imagepp route (119 requests in 15 folders);
 `imagepp.postman_environment.json` holds the variables.
 
 1. Import both files in Postman (desktop, or the web app at postman.com).

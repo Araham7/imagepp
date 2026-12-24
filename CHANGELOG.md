@@ -6,6 +6,57 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-24 — Video and sound (Stage 11)
+
+Needs `ffmpeg` (+ `ffprobe`) on the server for videos and sounds (the Docker image has it), and
+[bullmqpp](https://github.com/Araham7/bullmqpp) 0.2.1 to build. Without ffmpeg everything else works
+as before and videos / sounds are refused (415).
+
+### Added
+- **Video and sound uploads**: MP4 / MOV / WebM / MKV and MP3 / M4A / WAV / Ogg / FLAC / WebA. The
+  container is read from the magic bytes and forced (`-f`), codecs are on an allow-list, size,
+  length and width / height are limited (`MAX_MEDIA_SIZE`, `MAX_MEDIA_DURATION`,
+  `MAX_VIDEO_DIMENSION`). The stored copy has **no metadata** (GPS, titles, comments, cover art,
+  chapters; no re-encode) and its MP4 index at the front. Turned phone videos keep their turn
+  (`media.rotation`, `width` / `height` as shown). JSON: `kind`, `duration`, `media`; a blurred
+  `placeholder` from a frame; duplicates by hash; moderation (auto: the worst of 3 frames; sounds
+  wait for a person).
+- **Resumable uploads** (tus 1.0: creation + termination) at `/api/v1/uploads`: pieces of up to
+  `UPLOAD_CHUNK_SIZE` written straight to disk, `HEAD` to resume, finished with
+  `POST /api/v1/upload` + `upload=<sid>` (every usual field). Signed browser uploads: the signature's
+  fields go in `Upload-Metadata`, are checked at creation and used at the end. Unfinished uploads go
+  after `UPLOAD_SESSION_HOURS`.
+- **URL transformations for video and sound**: `w_ h_ c_ g_ b_`, `f_mp4` / `f_webm`, `vc_h264|h265|vp9|av1`,
+  `q_`, `br_`, `fps_`, trims `so_ eo_ du_`, `a_90/180/270`, `e_grayscale`, `e_volume`, `ac_none`,
+  `f_mp3|m4a|ogg|opus|wav|flac`, layers `l_` and automatic watermarks (on the original, posters and
+  streams too), `fl_no_watermark` (admin-signed).
+- **Posters** (`so_2,w_800,f_jpg`) and **waveforms** (`fl_waveform,w_800,h_120,co_…`): pictures made
+  by the picture pipeline, so every picture option works on them.
+- **HLS and DASH** (`sp_hls`, `sp_dash`): up to 4 sizes no bigger than the source, parts under
+  `/img/_s/<id>/<token>/` (the token can't be guessed).
+- **Range requests** (206, 416, `If-Range`) for originals and results.
+- **Job queue** for slow work (bullmqpp; in memory, or Redis with `REDIS_URL`), `MEDIA_WORKERS` at
+  once; a request waits `MEDIA_WAIT` seconds, then `202 {"status": "processing"}` + `Retry-After`.
+  `POST /api/v1/images/:id/prepare` and upload-preset `eager` lists queue results ahead;
+  `GET /api/v1/media/jobs`.
+- ffmpeg runs with `MEDIA_TIMEOUT`, `FFMPEG_MEMORY` (address space), `FFMPEG_THREADS`, no core files,
+  only local files (`-protocol_whitelist file`), and is killed with its children on timeout.
+- `GET /api/v1/images?kind=image|video|audio` (and `"kind"` in bulk queries); `/api/v1/system` and
+  `/health` tell what video / sound support the server has.
+- **Dashboard**: video / sound player on the image page (poster, waveform, length, codecs, video URL
+  examples), posters and waveforms as thumbnails with the length, "Kind" filter, video / sound
+  uploads (big ones in resumable pieces), Settings rows.
+- **Media Library widget**: `/admin/media-library.js` opens the library in a popup from another site;
+  editors pick (or upload) files and the site gets their URLs (signed for private files), only for
+  sites in `EMBED_ORIGINS`.
+- Tests: `tests/media_api.sh` (56 checks), `tests/dashboard_media_e2e.py` (phone + laptop, the widget
+  on another origin), the Docker smoke test uploads, transcodes and streams a video.
+
+### Changed
+- Upload presets accept video transformations (`sp_hls`, `so_2,f_jpg` …) in `eager`.
+- AI editing and object removal refuse videos and sounds (415).
+- The Docker image has ffmpeg and hiredis.
+
 ## [0.18.0] - 2026-12-24 — AI on the CPU (Stage 10d)
 
 No outside service, no paid API, no GPU. Models (~43 MB) come from `tools/fetch-models.sh` (SHA-256

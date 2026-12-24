@@ -4,11 +4,13 @@
 [![Docker image](https://img.shields.io/github/actions/workflow/status/Araham7/imagepp/docker.yml?branch=main&label=image)](https://github.com/Araham7/imagepp/pkgs/container/imagepp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Self-hosted image service in C++20 — Cloudinary-style uploads and URL transforms, built on
+Self-hosted image and video service in C++20 — Cloudinary-style uploads and URL transforms, built on
 [Express++](https://github.com/Araham7/expresspp) (Drogon underneath).
 
-> Status: **0.18 — AI on the CPU** (auto-tags, OCR search, auto moderation, background removal,
-> auto-enhance, object removal; [details](#ai-on-the-cpu)), on top of the dashboard at `/admin`,
+> Status: **0.19 — video and sound** (resumable uploads, ffmpeg transcodes, trims, posters, waveforms,
+> HLS / DASH, watermarks on video, a job queue; [details](#video-and-sound)) and an embeddable
+> [Media Library widget](#media-library-widget), on top of **AI on the CPU** (auto-tags, OCR search, auto moderation, background removal,
+> auto-enhance, object removal; [details](#ai-on-the-cpu)), the dashboard at `/admin`,
 > webhooks, moderation, watermarks, animations and PDFs, and **Stages 5 + 6 — organize and avatars**: folders, tags, searchable metadata, upload presets,
 > named and eager transformations, upload from URL, duplicate detection; face-aware crops, round
 > avatars with borders, initials avatars, retina / client-hint sizes and blurred placeholders.
@@ -21,8 +23,9 @@ Self-hosted image service in C++20 — Cloudinary-style uploads and URL transfor
 ## Quick start
 
 ```bash
-# needs Express++ and vipspp installed (see CONTRIBUTING.md), plus libsqlite3-dev, libcurl and libqpdf-dev
-# (optional: OpenCV for g_face; OpenCV dnn/photo + Tesseract for the AI features, tools/fetch-models.sh)
+# needs Express++, vipspp and bullmqpp installed (see CONTRIBUTING.md), plus libsqlite3-dev, libcurl and libqpdf-dev
+# (optional: OpenCV for g_face; OpenCV dnn/photo + Tesseract for the AI features, tools/fetch-models.sh;
+#  ffmpeg for videos and sounds)
 cp .env.example .env
 echo "API_KEY=$(openssl rand -hex 32)" >> .env
 cmake -S . -B build && cmake --build build -j
@@ -717,6 +720,92 @@ Webhook / live event `image.analyzed` follows each background analysis.
 Speed on one CPU core (2026 laptop): tags ~50 ms, moderation ~90 ms, OCR 0.2–1 s, background removal
 ~0.8 s, object removal 0.1–1.5 s. Results of `e_` effects are cached like any transformation.
 
+## Video and sound
+
+imagepp keeps videos and sounds next to the pictures (same ids, folders, tags, privacy, moderation,
+versions, trash, webhooks) and changes them from the URL like pictures. The work is done by
+[ffmpeg](https://ffmpeg.org) on the server (`apt install ffmpeg`; the Docker image has it). Without
+ffmpeg, videos and sounds are refused (415) and everything else works as before.
+
+| Kind | Upload | Out |
+|------|--------|-----|
+| Video | MP4 / M4V, MOV, WebM, MKV (H.264, H.265, VP8, VP9, AV1, MPEG-4; AAC, MP3, Opus, Vorbis, AC-3 …) | `f_mp4` (H.264 + AAC), `f_webm` (VP9 + Opus), `vc_h265` / `vc_av1` if your ffmpeg has them; posters `f_jpg` `f_png` `f_webp` `f_avif`; `sp_hls`, `sp_dash` |
+| Sound | MP3, M4A (AAC / ALAC), WAV, Ogg (Vorbis / Opus), FLAC, WebA | `f_mp3` `f_m4a` `f_ogg` `f_opus` `f_wav` `f_flac`; `fl_waveform` (a picture) |
+
+On upload a file is checked (container from its magic bytes, codecs on an allow-list, size, length
+and width / height limits), then **copied without its metadata** (GPS, titles, comments, cover art,
+chapters; no re-encode, MP4 index moved to the front so it plays while downloading). A turned phone
+video is stored as shown (`width` / `height` already turned, `media.rotation`). The JSON has
+`"kind": "video" | "audio"`, `duration` (ms) and `media` (codecs, fps, bitrate, channels …).
+
+```bash
+/img/<id>                                   # the original (Range requests: seek and resume; 206)
+/img/w_640,c_limit,f_mp4/<id>               # H.264 640 px wide (even sizes), AAC
+/img/h_360,f_webm,q_60/<id>                 # VP9 + Opus
+/img/so_5,du_10,f_mp4/<id>                  # 10 s from 0:05  (also eo_15: until 0:15)
+/img/w_320,h_320,c_fill,ac_none,fps_15/<id> # square, no sound, 15 fps
+/img/a_90,e_grayscale,f_mp4/<id>            # turned, grey
+/img/f_mp3,br_128k/<id>                     # the sound of a video (or a sound in another format)
+/img/so_2,w_800,f_jpg/<id>                  # a poster: the frame at 0:02; any picture option works on it
+/img/w_96,h_96,c_fill,r_max,f_png/<id>      # a round avatar from a video
+/img/fl_waveform,w_800,h_120,co_4f46e5/<id> # a sound's waveform as a PNG
+/img/sp_hls/<id>                            # adaptive HLS: master playlist (.m3u8), up to 4 sizes ≤ the source
+/img/sp_dash/<id>                           # the same as DASH (.mpd)
+/img/w_640,f_mp4/l_logo,g_south_east,w_0.2/<id>   # layers / text on a video (and automatic watermarks)
+```
+
+Options: `w_ h_ c_ (scale fit fill pad limit) g_ b_` size, `f_ q_ br_ fps_ vc_ (h264 h265 vp9 av1)`
+encoding, `so_ eo_ du_` trim (seconds, 1.5), `a_90/180/270`, `e_grayscale`, `e_volume:-100..400`,
+`ac_none`, `fl_waveform` (+ `co_` `b_`), `sp_hls` / `sp_dash`, `fl_no_watermark` (signed by an admin
+app), and `l_` layers. Results are cached like pictures. Automatic watermarks of a folder / tag are
+drawn on every delivery of a video, its original, posters and streams too.
+
+```mermaid
+flowchart LR
+  req[GET /img/w_640,f_mp4/clip] --> cache{in the cache?}
+  cache -->|yes| send[send it: Range, ETag]
+  cache -->|no| q[(job queue: bullmqpp)]
+  q --> ff[ffmpeg: limits on time, memory, threads]
+  ff --> store[cache] --> send
+  q -. "not ready after MEDIA_WAIT s" .-> p[202 Processing, Retry-After: 5]
+  pic[poster / waveform] --> img[picture pipeline: layers, effects, f_auto]
+```
+
+**Slow work** (transcodes, HLS / DASH) runs in a job queue
+([bullmqpp](https://github.com/Araham7/bullmqpp); in memory, or in Redis with `REDIS_URL` so several
+servers share it), `MEDIA_WORKERS` at once. A request waits up to `MEDIA_WAIT` seconds; then it gets
+`202 {"status": "processing"}` with `Retry-After` and asks again. Make results ahead of time with
+an upload preset's `eager` list or:
+
+```bash
+POST /api/v1/images/:id/prepare  {"transformations": ["h_720,f_mp4", "sp_hls", "so_2,f_jpg"]}
+     # -> results: queued (in the queue) · done (already cached) · on request (pictures) · failed (+ error)
+GET  /api/v1/media/jobs                                   # {available, backend, waiting, active, failed}
+```
+
+**Big files: resumable uploads** ([tus 1.0](https://tus.io), core + creation + termination). The file
+goes up in pieces of at most `UPLOAD_CHUNK_SIZE`; after a dropped connection `HEAD` says how much
+arrived and only the rest is sent. Up to `MAX_MEDIA_SIZE` (pictures may use it too; a normal upload
+stays limited to `MAX_UPLOAD_SIZE`). The pieces are written to disk, never kept in memory.
+
+```bash
+POST   /api/v1/uploads   Upload-Length: 734003200   Upload-Metadata: filename aG9saWRheS5tcDQ=
+       # -> 201, Location: /api/v1/uploads/<sid>  (a key, the dashboard login, or a signed upload's
+       #    fields in Upload-Metadata: they are checked now and used at the end)
+PATCH  /api/v1/uploads/<sid>   Upload-Offset: 0   Content-Type: application/offset+octet-stream   (a piece)
+HEAD   /api/v1/uploads/<sid>   # -> Upload-Offset: how much the server has
+POST   /api/v1/upload   -F upload=<sid> -F folder=videos -F tags=holiday   # finish: like any upload
+DELETE /api/v1/uploads/<sid>                                                # give up
+```
+
+The SDKs do this for you: `imagepp.uploadLarge(file)` (Node), `<UploadWidget>` for files over 8 MB,
+`imagepp upload big.mp4` (CLI), `Client::uploadLarge` (C++), and the dashboard.
+
+Limits: `MAX_MEDIA_SIZE`, `MAX_MEDIA_DURATION`, `MAX_VIDEO_DIMENSION`; each ffmpeg run gets
+`MEDIA_TIMEOUT` seconds and `FFMPEG_MEMORY` of memory, reads only local files (no network, no
+playlists) and is stopped with its children when it takes too long. A sound can't become a picture
+except as `fl_waveform`; AI editing and object removal are for pictures (415).
+
 ## Dashboard (Stage 9)
 
 Open **`https://<your server>/admin`** and log in with `API_KEY` (or an app key with `admin` or
@@ -728,9 +817,9 @@ tablets in landscape, laptops and desktops, light and dark mode.
 | Page | What you can do |
 |------|-----------------|
 | Home | numbers (images, storage, waiting for approval, trash), uploads per day, formats, latest images, live activity |
-| Library | grid with thumbnails, search, filters (folder, tag, format, access, moderation), sort; select up to 100 or change every image that matches (up to 1000): tags, folder, access, trash |
-| Image | preview (pages / frames), details, copyable URLs, edit folder / tags / context, **edit the image** (turn, flip, crop, brightness / contrast / saturation → new version), public ↔ private, rename, versions (replace, restore, delete), duplicates, clear cache, delete |
-| Upload | several files at once with progress, folder / tags / access / preset / duplicates, upload from a URL |
+| Library | grid with thumbnails (posters for videos, waveforms for sounds, with their length), search, filters (folder, tag, kind, format, access, moderation), sort; select up to 100 or change every image that matches (up to 1000): tags, folder, access, trash |
+| Image | preview (pages / frames; a player for videos and sounds), details (length, codecs), copyable URLs, edit folder / tags / context, **edit the image** (turn, flip, crop, brightness / contrast / saturation → new version), public ↔ private, rename, versions (replace, restore, delete), duplicates, clear cache, delete |
+| Upload | several files at once with progress, folder / tags / access / preset / duplicates, upload from a URL; videos and sounds, big ones in resumable pieces |
 | Moderation | waiting and rejected images, approve / reject (with a reason), many at once |
 | Folders & tags | folder tree with counts, rename / move a folder; rename (merge) or remove a tag everywhere |
 | Trash | restore, delete for good, empty |
@@ -754,6 +843,36 @@ The app's source is in [`dashboard/`](dashboard/) (React, plain JavaScript, buil
 built files are committed in `admin/`, so a plain `./build/imagepp` serves them without Node.js.
 After changing the dashboard: `cd dashboard && npm ci && npm run build`, then commit `admin/` (CI
 checks that it matches). The Docker image builds it itself.
+
+### Media Library widget
+
+Let editors pick (or upload) pictures, videos and sounds from **your own site's admin pages**. The
+library opens in a popup on the imagepp server, where people log in to the dashboard as usual; the
+picks go back to your page. Only sites listed in `EMBED_ORIGINS` get them.
+
+```html
+<script src="https://img.example.com/admin/media-library.js"></script>
+<button id="pick">Choose media</button>
+<script>
+  const library = imagepp.createMediaLibrary({
+    server: "https://img.example.com",
+    multiple: true, kind: "",                   // "image" | "video" | "audio" | "" (anything)
+    folder: "products",                         // start there (and upload there)
+    transformation: "w_800,c_limit,f_auto",     // each picture also gets a derivedUrl
+    videoTransformation: "h_720,f_mp4",         // ... each video (audioTransformation for sounds)
+    onSelect(assets) { console.log(assets) },   // [{id, kind, format, width, height, duration, bytes,
+  });                                           //   folder, tags, context, url, versionUrl, secureUrl,
+  document.getElementById("pick").onclick = () => library.open();  // derivedUrl, thumbnailUrl}]
+</script>
+```
+
+```bash
+EMBED_ORIGINS=https://shop.example.com,http://localhost:3000   # on the imagepp server
+```
+
+Private files come with signed URLs (24 hours). The popup page is the only one without
+`Cross-Origin-Opener-Policy: same-origin` (it needs `window.opener`); if your own page sends COOP
+`same-origin`, use `same-origin-allow-popups` there.
 
 ### Dashboard API
 
@@ -798,7 +917,7 @@ A Postman collection with every route is in [`docs/postman/`](docs/postman/).
 
 | Method & path               | What it does                                   | Responses                         |
 |-----------------------------|------------------------------------------------|-----------------------------------|
-| `POST /api/v1/upload` 🔑     | upload one image, multipart field **`file`** (+ optional `id`, `access`); key or signed upload | 201 · 400 · 401 · 403 · 409 · 413 · 415 · 422 · 429 |
+| `POST /api/v1/upload` 🔑     | upload one image / video / sound, multipart field **`file`** (or `url`, or `upload` = a finished resumable upload; + optional `id`, `access` …); key or signed upload | 201 · 400 · 401 · 403 · 409 · 413 · 415 · 422 · 429 |
 | `GET /api/v1/images` 🔑      | list / search, newest first (filters: see Organize) | 200 `{total, count, images}` · 400 · 401 |
 | `GET /api/v1/images/:id` 🔑  | one image's metadata                           | 200 · 401 · 404                   |
 | `DELETE /api/v1/images/:id` 🔑 | move to the trash (`?permanent=true`: delete for good) | 204 · 401 · 404           |
@@ -818,6 +937,9 @@ A Postman collection with every route is in [`docs/postman/`](docs/postman/).
 | `POST /api/v1/images/:id/analyze` 🔑 | tags / text / safety score now (`apply`) | 200 · 400 · 401 · 403 · 404 · 409 · 501 |
 | `POST /api/v1/images/:id/remove-object` 🔑 | paint out boxes / a mask; preview or `save=true` | 200 · 400 · 401 · 403 · 404 · 409 · 501 |
 | `POST /api/v1/images/:id/ai-edit` 🔑 | the editor's AI steps in order (preview)  | 200 · 400 · 401 · 403 · 404 · 501 |
+| `POST /api/v1/uploads` · `HEAD/PATCH/DELETE /api/v1/uploads/:sid` | resumable upload in pieces (tus 1.0); finish with `POST /api/v1/upload` + `upload=<sid>` | 201 · 204 · 400 · 401 · 403 · 404 · 409 · 413 · 415 · 507 |
+| `POST /api/v1/images/:id/prepare` 🔑 | queue video results ahead `{"transformations": [...]}` | 200 · 400 · 401 · 403 · 404 |
+| `GET /api/v1/media/jobs` 🔑    | the video job queue: waiting, active, failed  | 200 · 401                         |
 | `GET /api/v1/search` 🔑       | same as `GET /api/v1/images` (filters above)   | 200 · 400 · 401                   |
 | `GET /api/v1/folders` · `POST /api/v1/folders/move` 🔑 | list / move folders   | 200 · 400 · 401 · 403             |
 | `GET /api/v1/tags` 🔑         | tags with counts                               | 200 · 401                         |
@@ -855,8 +977,9 @@ A Postman collection with every route is in [`docs/postman/`](docs/postman/).
 | `DELETE /api/v1/tags/:tag` 🔑 | remove a tag from every image                 | 200 · 400 · 401 · 403             |
 | `POST /api/v1/transforms/validate` 🔑 | is a transformation valid? `{ok, canonical, errors}` | 200 · 400 · 401   |
 | `GET /admin`                | the dashboard (static files from `ADMIN_DIR`)  | 200 · 301 · 404 · 503             |
-| `GET /img/:id`              | the original image (public)                    | 200 · 304 · 404                   |
-| `GET /img/:transformation/:id` | resized / converted image (public)          | 200 · 304 · 400 · 404 · 422 · 503 |
+| `GET /img/:id`              | the original image (public); videos / sounds with Range requests | 200 · 206 · 304 · 404 · 416 |
+| `GET /img/_s/:id/:token/…`  | the parts of an HLS / DASH stream (playlists, segments) | 200 · 206 · 404          |
+| `GET /img/:transformation/:id` | resized / converted image, transcoded video / sound, poster, stream (public) | 200 · 202 · 206 · 304 · 400 · 404 · 415 · 422 · 501 · 503 |
 | `GET /img/:component/…/:id` | several components, e.g. layers: `w_800/l_logo,g_south_east` | 200 · 304 · 400 · 401 · 403 · 404 |
 | `GET /img/v:n/:id` · `GET /img/v:n/:transformation/:id` | one exact version (public, immutable) | 200 · 304 · 400 · 404 · 422 · 503 |
 | `GET /img/[tx/]initials:<name>` | initials avatar (public)                   | 200 · 304 · 400                   |
@@ -867,10 +990,10 @@ A Postman collection with every route is in [`docs/postman/`](docs/postman/).
 
 Upload errors:
 
-- **415** not a JPEG / PNG / WebP / GIF (or PDF with `ALLOW_PDF=true`). The type is read from the file's **magic bytes**, never from its
+- **415** not a JPEG / PNG / WebP / GIF (or PDF with `ALLOW_PDF=true`, or a video / sound with ffmpeg and `ALLOW_VIDEO` / `ALLOW_AUDIO`). The type is read from the file's **magic bytes**, never from its
   name or Content-Type, so `evil.php` renamed to `photo.jpg` is rejected.
 - **422** wider or taller than `MAX_DIMENSION` (protects the transform engine from pixel bombs).
-- **413** bigger than `MAX_UPLOAD_SIZE`.
+- **413** bigger than `MAX_UPLOAD_SIZE` (resumable uploads: `MAX_MEDIA_SIZE`).
 - **400** no `file` field, or an unexpected field.
 
 `/img/:id` sends `Cache-Control: public, max-age=31536000, immutable` and `ETag`: an id always means
@@ -946,6 +1069,21 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `AI_MODERATION_REJECT` | `0.85`          | … rejected from this score                        |
 | `AI_WORKERS`      | `1`                  | background threads for tags / text (1–16)         |
 | `AI_THREADS`      | `0`                  | OpenCV threads per AI call (`0` = its default)    |
+| `ALLOW_VIDEO`     | `true`               | accept videos (needs ffmpeg + ffprobe)            |
+| `ALLOW_AUDIO`     | `true`               | accept sounds                                     |
+| `FFMPEG_PATH` · `FFPROBE_PATH` | `ffmpeg` · `ffprobe` | the programs (a name on `PATH` or a full path) |
+| `MAX_MEDIA_SIZE`  | `500mb`              | biggest video / sound (and any resumable upload)  |
+| `UPLOAD_CHUNK_SIZE` | `8mb`              | biggest piece of a resumable upload               |
+| `UPLOAD_SESSION_HOURS` | `24`            | unfinished resumable uploads are removed after this |
+| `MAX_VIDEO_DIMENSION` | `4096`           | widest / tallest video accepted                   |
+| `MAX_MEDIA_DURATION` | `3600`            | longest video / sound in seconds                  |
+| `MEDIA_TIMEOUT`   | `600`                | seconds one ffmpeg run may take                   |
+| `FFMPEG_MEMORY`   | `2gb`                | memory one ffmpeg run may use                     |
+| `FFMPEG_THREADS`  | `0`                  | ffmpeg threads per job (`0` = ffmpeg decides)     |
+| `MEDIA_WORKERS`   | `1`                  | video jobs at once on this server                 |
+| `MEDIA_WAIT`      | `20`                 | seconds a request waits for a job, then 202 Processing |
+| `REDIS_URL`       | *(empty)*            | `redis://host:6379/0`: the job queue in Redis (shared by several servers); empty = in memory |
+| `EMBED_ORIGINS`   | *(empty)*            | sites that may use the Media Library widget (`https://shop.example.com,…`) |
 | `ADMIN_ENABLED`   | `true`               | serve the dashboard at `/admin`                   |
 | `ADMIN_DIR`       | `./admin` (Docker: `/opt/imagepp/admin`) | the dashboard's files (`index.html`, `assets/`) |
 | `SESSION_IDLE_MINUTES` | `30`            | a dashboard login ends after this long without a request (1–1440) |
@@ -976,6 +1114,11 @@ src/
   images/analysis.*              AI analysis of stored images: tags, text, score; background workers
   ai/ai.*                        AI on the CPU: tagging, OCR, background removal, moderation score, enhance
   ai/complete.*                  object removal: multi-scale PatchMatch image completion
+  video/ffmpeg.*                 ffmpeg / ffprobe runs (limits, no network), sniff, probe, metadata removal, frames, waveforms
+  video/vtransform.*             video / sound URL transformations -> ffmpeg arguments
+  video/ingest.*                 a new video / sound: probe, clean copy, hash, poster
+  video/jobs.*                   the job queue (bullmqpp): transcodes, HLS / DASH packages
+  routes/uploads.routes.cc       /api/v1/uploads: resumable uploads (tus 1.0)
   webhooks/webhooks.*            webhook endpoints, signatures, SQLite queue, background sender
   metadata/metadata_store.hpp    MetadataStore interface (swap SQLite for another DB later)
   metadata/sqlite_metadata_store.*
@@ -1005,12 +1148,12 @@ src/
   stats/usage.*                  daily usage counters, written to SQLite once a minute
   middlewares/error.*            404 + error JSON, imagepp errors -> HTTP status
 dashboard/                       the dashboard's source (React, plain JavaScript, Vite)
-admin/                           the dashboard, built (served at /admin; `npm run build` in dashboard/ writes it)
+admin/                           the dashboard, built (served at /admin; `npm run build` in dashboard/ writes it); media-library.js: the widget loader
 docs/postman/                    Postman collection + environment for every route
 deploy/                          docker-compose.yml, Caddyfile, install / update / restore / backup scripts
 docs/deploy/                     Oracle Cloud, local / Raspberry Pi, backups
 tests/docker/                    container smoke test, deploy + backup / restore end-to-end test
-tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark, media, webhooks, moderation, dashboard, ai  (+ fixtures/); dashboard_api.sh: the dashboard API end to end; dashboard_e2e.py: the dashboard in a browser; ai_api.sh / dashboard_ai_e2e.py: the AI parts
+tests/                           storage, image_info, metadata, auth, transform, cache, lifecycle, strip, render, organize, watermark, media, webhooks, moderation, dashboard, ai  (+ fixtures/); dashboard_api.sh: the dashboard API end to end; dashboard_e2e.py: the dashboard in a browser; ai_api.sh / dashboard_ai_e2e.py: the AI parts; media_api.sh / dashboard_media_e2e.py: video, sound, the Media Library widget
 tools/                           fetch-models.sh (AI models, SHA-256 checked), gen_imagenet_tags.py, make_postman.py
 ```
 
@@ -1041,7 +1184,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
    - **3.6 Edit an uploaded image** ✅ `?ifVersion` (409 instead of overwriting), signed replace uploads, dashboard **Edit image**, `<ImageEditor>` (0.17)
 9. Dashboard ✅ backend (cookie logins + CSRF, stats, usage, live events, thumbnails, tag + bulk tools) and the app at `/admin`: 9a home, library, image page, upload · 9b folders, tags, bulk, trash, versions, playground · 9c moderation, watermarks, webhooks, keys, presets, usage, audit, settings
 10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a), **animated GIF / WebP, PDF pages** ✅ (10b), **webhooks + manual moderation** ✅ (10c), **AI on the CPU: auto-tagging, OCR, auto moderation, background removal, auto-enhance, object removal** ✅ (10d, 0.18)
-11. Video + audio: streaming/resumable uploads, ffmpeg transcoding, thumbnails, HLS
+11. **Video + audio** ✅ resumable uploads (tus), ffmpeg transcodes, trims, posters, waveforms, HLS / DASH, Range requests, watermarks on video, job queue (bullmqpp, Redis optional); **Media Library widget** ✅ (0.19)
 
 ## Contributing
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(imagepp VERSION 0.18.0 LANGUAGES CXX)
+project(imagepp VERSION 0.19.0 LANGUAGES CXX)
 include(${CMAKE_SOURCE_DIR}/.expresspp/deps.cmake OPTIONAL)  # packages from `expresspp install` (if you use the CLI)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -11,6 +11,7 @@ endif()
 
 find_package(expresspp CONFIG REQUIRED)  # Express++ (+ dotenv, morgan, cors, helmet, multer, crypto ...)
 find_package(vipspp 0.4.1 CONFIG REQUIRED)   # image transforms on libvips (github.com/Araham7/vipspp)
+find_package(bullmqpp 0.2.1 CONFIG REQUIRED) # video jobs in the background (github.com/Araham7/bullmqpp)
 # metadata database (apt: libsqlite3-dev). pkg-config, not find_package(SQLite3): Drogon ships its own
 # FindSQLite3.cmake, and loading both clashes ("SQLite3_lib already exists")
 find_package(PkgConfig REQUIRED)
@@ -25,7 +26,7 @@ add_library(imagepp_core STATIC ${IMAGEPP_SOURCES})
 target_include_directories(imagepp_core PUBLIC src)
 target_compile_definitions(imagepp_core PUBLIC IMAGEPP_VERSION="${PROJECT_VERSION}")
 target_compile_options(imagepp_core PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
-target_link_libraries(imagepp_core PUBLIC expresspp::expresspp vipspp::vipspp PkgConfig::SQLITE3 PkgConfig::CURL PkgConfig::QPDF)
+target_link_libraries(imagepp_core PUBLIC expresspp::expresspp vipspp::vipspp bullmqpp::bullmqpp PkgConfig::SQLITE3 PkgConfig::CURL PkgConfig::QPDF)
 
 # g_face: OpenCV face detection when available (apt: libopencv-objdetect-dev libopencv-imgproc-dev
 # opencv-data); without it g_face falls back to libvips' attention crop
@@ -75,7 +76,7 @@ target_link_libraries(imagepp PRIVATE imagepp_core)
 option(IMAGEPP_BUILD_TESTS "Build the imagepp tests" ON)
 if(IMAGEPP_BUILD_TESTS)
   enable_testing()
-  foreach(t storage image_info metadata auth transform cache lifecycle strip render organize watermark media webhooks moderation dashboard ai)
+  foreach(t storage image_info metadata auth transform cache lifecycle strip render organize watermark media webhooks moderation dashboard ai video)
     add_executable(${t}_test tests/${t}.test.cc)
     target_link_libraries(${t}_test PRIVATE imagepp_core)
     target_compile_definitions(${t}_test PRIVATE IMAGEPP_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")

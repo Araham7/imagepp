@@ -59,6 +59,17 @@ C=$(curl -fs -H "$H" -F file=@cat.jpg "$B/api/v1/upload" | J "d['id']")
 curl -fs -H "$H" -X POST "$B/api/v1/images/$C/analyze" | J "'cat' in [t['tag'] for t in d['analysis']['tags']]" | grep -q True && ok "AI tags (cat)"
 curl -fs -o /tmp/bg.png "$B/img/w_120,e_background_removal/$C" && test "$(magic /tmp/bg.png 4 3)" = PNG && ok "AI background removal"
 
+# Stage 11: ffmpeg in the image: a video in pieces (resumable), a transcode, a poster, HLS
+docker exec "$NAME" sh -c 'command -v ffmpeg && command -v ffprobe' >/dev/null && ok "ffmpeg + ffprobe present"
+LOC=$(curl -fs -D - -o /dev/null -X POST -H "$H" -H "Upload-Length: $(stat -c %s clip.mp4)" "$B/api/v1/uploads" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')
+curl -fs -X PATCH -H 'Upload-Offset: 0' -H 'Content-Type: application/offset+octet-stream' --data-binary @clip.mp4 "$B$LOC" >/dev/null
+V=$(curl -fs -H "$H" -F "upload=${LOC##*/}" -F id=smoke-clip "$B/api/v1/upload" | J "d['id'] if d['kind']=='video' else ''")
+test "$V" = smoke-clip && ok "video upload (resumable)"
+test "$(curl -s -o /tmp/v.mp4 -w '%{http_code} %{content_type}' "$B/img/w_160,du_1,f_mp4/$V")" = "200 video/mp4" \
+    && test "$(magic /tmp/v.mp4 8 4)" = ftyp && ok "video transcode (H.264)"
+curl -fs -o /tmp/v.jpg "$B/img/w_160,f_jpg/$V" && test "$(magic /tmp/v.jpg 3 3 | od -An -tx1 | tr -d ' ')" = ffd8ff && ok "video poster"
+curl -fs "$B/img/sp_hls/$V" | grep -q EXT-X-STREAM-INF && ok "HLS playlist"
+
 for _ in $(seq 1 45); do
     s=$(docker inspect -f '{{.State.Health.Status}}' "$NAME"); [[ "$s" == healthy ]] && break; sleep 1
 done

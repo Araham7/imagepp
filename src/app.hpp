@@ -19,6 +19,7 @@
 #include "metadata/metadata_store.hpp"
 #include "storage/storage.hpp"
 #include "webhooks/webhooks.hpp"
+#include "video/jobs.hpp"
 
 namespace imagepp {
 
@@ -38,6 +39,7 @@ struct Services {
     std::shared_ptr<security::Sessions> sessions;       // dashboard logins (Stage 9)
     std::shared_ptr<events::EventBus> events;           // live events for the dashboard (Stage 9)
     std::shared_ptr<stats::Usage> usage;                // daily usage counters (Stage 9)
+    std::shared_ptr<video::MediaJobs> media;            // video / audio jobs (Stage 11; null without ffmpeg)
     std::shared_ptr<images::Analyzer> analyzer;         // AI tags / text / moderation score (Stage 10d)
 };
 

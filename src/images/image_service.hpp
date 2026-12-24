@@ -39,6 +39,14 @@ struct NewVersion {
     std::string bytes;
     image::Info info;
     std::string originalName;
+    // Stage 11: a video / audio lives in a file (`bytes` stays empty); the routes fill these
+    std::string path;          // the file to store
+    std::shared_ptr<void> keep;  // keeps that file (a temporary) alive
+    std::string media;         // probe JSON
+    std::string hash, placeholder, poster;
+    std::uint64_t size = 0;
+    std::int64_t durationMs = 0;
+    bool isMedia() const { return !media.empty(); }
 };
 
 class ImageService {

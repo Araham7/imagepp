@@ -8,7 +8,7 @@ import { ImageTile, THUMB } from '../components.jsx';
 import { number } from '../util.js';
 
 const LIMIT = 40;
-const FILTER_KEYS = ['q', 'folder', 'recursive', 'tag', 'format', 'access', 'moderation', 'ocr'];
+const FILTER_KEYS = ['q', 'folder', 'recursive', 'tag', 'kind', 'format', 'access', 'moderation', 'ocr'];
 
 export function useSuggestions() {
   const folders = useLoad(() => get('/folders').catch(() => ({ folders: [] })), []);
@@ -173,6 +173,7 @@ export default function Library() {
     if (filters.recursive) query.recursive = true;
     if (filters.tag) query.tag = filters.tag;
     if (filters.format) query.format = filters.format;
+    if (filters.kind) query.kind = filters.kind;
     if (filters.access) query.access = filters.access;
     if (filters.moderation) query.moderation = filters.moderation;
     if (filters.q) query.q = filters.q;
@@ -247,10 +248,18 @@ export default function Library() {
           <Field label="Text in the picture" hint="Read by OCR">
             <input value={filters.ocr || ''} onChange={(e) => set({ ocr: e.target.value })} placeholder="any" data-testid="filter-ocr" />
           </Field>
+          <Field label="Kind">
+            <select value={filters.kind || ''} onChange={(e) => set({ kind: e.target.value })} data-testid="filter-kind">
+              <option value="">any</option>
+              <option value="image">pictures</option>
+              <option value="video">videos</option>
+              <option value="audio">sounds</option>
+            </select>
+          </Field>
           <Field label="Format">
             <select value={filters.format || ''} onChange={(e) => set({ format: e.target.value })}>
               <option value="">any</option>
-              {['jpeg', 'png', 'webp', 'avif', 'gif', 'pdf', 'tiff', 'heif', 'svg'].map((f) => (
+              {['jpeg', 'png', 'webp', 'avif', 'gif', 'pdf', 'tiff', 'heif', 'svg', 'mp4', 'mov', 'webm', 'mkv', 'mp3', 'm4a', 'wav', 'ogg', 'flac'].map((f) => (
                 <option key={f}>{f}</option>
               ))}
             </select>

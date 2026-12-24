@@ -50,7 +50,21 @@ void buildApp(express::App &app, const Services &services) {
             if (url == "/admin") return res.redirect("/admin/", 301);
             next();
         });
-        app.use("/admin", [](express::Req, express::Res res, express::Next next) {
+        // the Media Library widget's loader: other sites include it with <script src>, so it may be
+        // read cross-origin (it is a small public script; the library itself opens in a popup)
+        app.get("/admin/media-library.js", [dir](express::Req, express::Res res) {
+            res.set("Cross-Origin-Resource-Policy", "cross-origin");
+            res.set("Access-Control-Allow-Origin", "*");
+            res.set("Cache-Control", "public, max-age=3600");
+            res.set("X-Content-Type-Options", "nosniff");
+            res.sendFile(dir + "/media-library.js");
+        });
+        app.use("/admin", [](express::Req req, express::Res res, express::Next next) {
+            // the Media Library widget's popup answers its opener (another site) with postMessage, so
+            // that one page must keep window.opener: no COOP same-origin there (still never framed)
+            std::string url = req.originalUrl();
+            if (url == "/admin/embed" || url.rfind("/admin/embed?", 0) == 0 || url.rfind("/admin/embed/", 0) == 0)
+                res.set("Cross-Origin-Opener-Policy", "unsafe-none");
             // the dashboard talks only to this server; nothing may frame it
             res.set("Content-Security-Policy",
                     "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; "

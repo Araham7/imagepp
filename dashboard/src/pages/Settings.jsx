@@ -69,6 +69,30 @@ export default function SettingsPage() {
               <dd>
                 up to {s.limits.maxFrames} frames · PDF {s.features.pdf ? `on, ${s.limits.maxPdfPages} pages` : 'off'}
               </dd>
+              {s.media && (
+                <>
+                  <dt>Video / sound</dt>
+                  <dd>
+                    {s.media.available
+                      ? `video ${s.media.video ? 'on' : 'off'} · sound ${s.media.audio ? 'on' : 'off'}`
+                      : 'off (ffmpeg not found)'}
+                  </dd>
+                  {s.media.available && (
+                    <>
+                      <dt>Largest video / sound</dt>
+                      <dd>
+                        {s.media.maxMediaSize} · {Math.round(s.media.maxDuration / 60)} min · {number(s.media.maxDimension)} px
+                      </dd>
+                      <dt>Resumable uploads</dt>
+                      <dd>pieces of {bytes(s.media.chunkBytes)}</dd>
+                      <dt>Video jobs</dt>
+                      <dd>
+                        {s.media.workers} at once · queue {s.media.queue === 'redis' ? 'in Redis (shared)' : 'in memory'}
+                      </dd>
+                    </>
+                  )}
+                </>
+              )}
               <dt>Versions kept</dt>
               <dd>{s.limits.maxVersions}</dd>
               <dt>Trash</dt>

@@ -1,27 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, CloudUpload, Link2, XCircle } from 'lucide-react';
-import { get, upload } from '../api.js';
+import { CheckCircle2, CloudUpload, Film, Link2, Music, XCircle } from 'lucide-react';
+import { get, isMediaFile, resumableUpload, upload } from '../api.js';
 import { useSession } from '../session.jsx';
 import { Button, Card, Field, PageHead, TagInput, useLoad, useToast } from '../ui.jsx';
-import { bytes } from '../util.js';
+import { bytes, duration } from '../util.js';
 import { useSuggestions } from './Library.jsx';
 
 let nextId = 1;
 
-export default function UploadPage() {
+export default function UploadPage({ defaults } = {}) {
   const toast = useToast();
   const { system } = useSession();
   const suggestions = useSuggestions();
   const presets = useLoad(() => get('/presets').catch(() => ({ presets: [] })), []);
   const [items, setItems] = useState([]);
   const [over, setOver] = useState(false);
-  const [opts, setOpts] = useState({ folder: '', tags: [], access: 'public', preset: '', onDuplicate: '' });
+  const [opts, setOpts] = useState({ folder: '', tags: [], access: 'public', preset: '', onDuplicate: '', ...(defaults || {}) });
   const [url, setUrl] = useState('');
   const running = useRef(0);
   const queue = useRef([]);
   const input = useRef(null);
   const maxBytes = system && system.limits ? system.limits.maxUploadBytes : 0;
+  const media = (system && system.media) || {};
+  const mediaOn = media.video || media.audio;
 
   const update = (id, changes) => setItems((list) => list.map((x) => (x.id === id ? { ...x, ...changes } : x)));
 
@@ -38,7 +40,15 @@ export default function UploadPage() {
       if (job.opts.preset) f.append('preset', job.opts.preset);
       if (job.opts.onDuplicate) f.append('onDuplicate', job.opts.onDuplicate);
       update(job.id, { state: 'uploading' });
-      upload('/upload', f, (p) => update(job.id, { progress: p }))
+      // big videos / sounds go up in pieces (a dropped connection resumes); the rest in one request
+      const send = job.resumable
+        ? resumableUpload(
+            job.file,
+            Object.fromEntries([...f.entries()].filter(([k]) => k !== 'file')),
+            { chunkBytes: media.chunkBytes, onProgress: (p) => update(job.id, { progress: p }) },
+          )
+        : upload('/upload', f, (p) => update(job.id, { progress: p }));
+      send
         .then((r) => update(job.id, { state: 'done', progress: 1, result: r }))
         .catch((e) => update(job.id, { state: 'error', error: e.message }))
         .finally(() => {
@@ -52,10 +62,21 @@ export default function UploadPage() {
     const jobs = [];
     for (const file of files) {
       const job = { id: nextId++, file, name: file.name, size: file.size, opts: { ...opts }, state: 'waiting', progress: 0 };
-      if (maxBytes && file.size > maxBytes) {
+      const isMedia = isMediaFile(file);
+      if (isMedia && !mediaOn) {
+        job.state = 'error';
+        job.error = 'Videos and sounds are off on this server';
+      } else if (isMedia && media.maxMediaBytes && file.size > media.maxMediaBytes) {
+        job.state = 'error';
+        job.error = `Larger than the ${media.maxMediaSize} limit for videos and sounds`;
+      } else if (!isMedia && maxBytes && file.size > maxBytes) {
         job.state = 'error';
         job.error = `Larger than the ${system.limits.maxUploadSize} limit`;
-      } else queue.current.push(job);
+      } else {
+        job.resumable = isMedia && media.resumable && file.size > Math.min(maxBytes || Infinity, media.chunkBytes || Infinity);
+        queue.current.push(job);
+      }
+      if (isMedia) job.kind = file.type.startsWith('audio/') ? 'audio' : 'video';
       if (file.type.startsWith('image/')) job.preview = URL.createObjectURL(file);
       jobs.push(job);
     }
@@ -81,7 +102,16 @@ export default function UploadPage() {
 
   return (
     <>
-      <PageHead title="Upload" subtitle={maxBytes ? `Up to ${system.limits.maxUploadSize} per file · JPEG, PNG, WebP, AVIF, GIF${system.features.pdf ? ', PDF' : ''}…` : ''} />
+      <PageHead
+        title="Upload"
+        subtitle={
+          maxBytes
+            ? `Pictures up to ${system.limits.maxUploadSize} · JPEG, PNG, WebP, AVIF, GIF${system.features.pdf ? ', PDF' : ''}` +
+              (media.video ? ` · videos up to ${media.maxMediaSize} (MP4, MOV, WebM)` : '') +
+              (media.audio ? ` · sounds (MP3, M4A, WAV, Ogg, FLAC)` : '')
+            : ''
+        }
+      />
       <div className="grid-2">
         <Card title="Options for the next files">
           <div className="form">
@@ -144,13 +174,13 @@ export default function UploadPage() {
             }}
           >
             <CloudUpload size={40} className="muted" aria-hidden="true" />
-            <strong>Tap to choose photos</strong>
+            <strong>{mediaOn ? 'Tap to choose photos or videos' : 'Tap to choose photos'}</strong>
             <span className="muted small">or drop files here · several at once</span>
             <input
               ref={input}
               type="file"
               multiple
-              accept="image/*,application/pdf"
+              accept={'image/*,application/pdf' + (media.video ? ',video/*' : '') + (media.audio ? ',audio/*' : '')}
               hidden
               onChange={(e) => {
                 add([...e.target.files]);
@@ -181,13 +211,21 @@ export default function UploadPage() {
         >
           {items.map((i) => (
             <div className="upload-item" key={i.id}>
-              {i.preview ? <img className="mini" src={i.preview} alt="" /> : <span className="mini" />}
+              {i.preview ? (
+                <img className="mini" src={i.preview} alt="" />
+              ) : i.kind ? (
+                <span className="mini mini-icon">{i.kind === 'audio' ? <Music size={20} /> : <Film size={20} />}</span>
+              ) : (
+                <span className="mini" />
+              )}
               <div style={{ minWidth: 0 }}>
                 <p className="ellipsis">
                   {i.state === 'done' ? <Link to={'/images/' + encodeURIComponent(i.result.id)}>{i.result.id}</Link> : i.name}
                 </p>
                 <p className="muted tiny">
                   {i.size ? bytes(i.size) : 'from URL'}
+                  {i.resumable && i.state !== 'done' && ' · in pieces (resumes if the connection drops)'}
+                  {i.state === 'done' && i.result.duration > 0 && ` · ${duration(i.result.duration)}`}
                   {i.state === 'done' && i.result.moderation && i.result.moderation.status === 'pending' && ' · waiting for approval'}
                   {i.state === 'error' && <span className="field-error"> · {i.error}</span>}
                 </p>
