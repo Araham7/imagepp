@@ -44,6 +44,7 @@ struct Status {
     bool tags = false;
     std::string url;
     std::int64_t queued = 0, sent = 0, failed = 0, lastPurgeAt = 0;
+    std::int64_t pending = 0;  // ids (and "all") waiting for the next send
     std::string lastError;
 };
 

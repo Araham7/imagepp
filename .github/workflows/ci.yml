@@ -140,6 +140,15 @@ jobs:
           for _ in $(seq 40); do curl -fs localhost:4720/health >/dev/null && break; sleep 0.25; done
           python3 tests/dashboard_media_e2e.py http://localhost:4720 "$K" || { tail -40 "$D/log"; exit 1; }
 
+      - name: Dashboard Upload mappings + CDN pages in a browser (phone + laptop)
+        run: |
+          D=$(mktemp -d); K=$(openssl rand -hex 24)
+          (cd "$D" && exec env API_KEY=$K MASTER_SECRET=$(openssl rand -hex 32) PORT=4730 HOST=127.0.0.1 \
+              ADMIN_DIR=$GITHUB_WORKSPACE/admin CDN_PROVIDER=webhook CDN_PURGE_URL=http://127.0.0.1:4798/purge \
+              CDN_API_TOKEN=$(openssl rand -hex 16) CDN_PURGE_DELAY=100 $GITHUB_WORKSPACE/build/imagepp > "$D/log" 2>&1) &
+          for _ in $(seq 40); do curl -fs localhost:4730/health >/dev/null && break; sleep 0.25; done
+          python3 tests/dashboard_scale_e2e.py http://localhost:4730 "$K" || { tail -40 "$D/log"; exit 1; }
+
       - name: Smoke test (start server, upload, fetch)
         run: |
           export API_KEY=$(openssl rand -hex 32) MASTER_SECRET=$(openssl rand -hex 32)

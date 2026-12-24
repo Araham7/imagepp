@@ -6,6 +6,12 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Dashboard pages **Upload mappings** (add / change / delete, "try a path" fetches and shows the
+  picture, a link to the fetched pictures) and **CDN** (provider, purges sent / failed / waiting, the
+  last error, purge ids or everything by hand). `GET /api/v1/cdn` also says how many purges wait.
+- `tests/dashboard_scale_e2e.py` (phone + laptop) in CI.
+
 ## [0.20.0] - 2026-12-24 — Scale out (Stage 8b)
 
 ### Added

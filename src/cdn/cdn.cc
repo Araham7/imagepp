@@ -98,7 +98,9 @@ void Cdn::onEvent(const std::string &type, const std::string &id) {
 
 Status Cdn::status() const {
     std::lock_guard<std::mutex> g(m_);
-    return st_;
+    Status s = st_;
+    s.pending = static_cast<std::int64_t>(ids_.size()) + (all_ ? 1 : 0);
+    return s;
 }
 
 void Cdn::flush() {

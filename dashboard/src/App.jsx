@@ -19,6 +19,8 @@ import Usage from './pages/Usage.jsx';
 import Audit from './pages/Audit.jsx';
 import SettingsPage from './pages/Settings.jsx';
 import Embed from './pages/Embed.jsx';
+import Mappings from './pages/Mappings.jsx';
+import Cdn from './pages/Cdn.jsx';
 
 function Need({ perm, children }) {
   const { can } = useSession();
@@ -46,6 +48,8 @@ function Routed() {
           <Route path="/trash" element={<Need perm="read"><Trash /></Need>} />
           <Route path="/playground" element={<Need perm="read"><Playground /></Need>} />
           <Route path="/presets" element={<Need perm="read"><Presets /></Need>} />
+          <Route path="/mappings" element={<Need perm="read"><Mappings /></Need>} />
+          <Route path="/cdn" element={<Need perm="admin"><Cdn /></Need>} />
           <Route path="/watermarks" element={<Need perm="admin"><Watermarks /></Need>} />
           <Route path="/webhooks" element={<Need perm="admin"><Webhooks /></Need>} />
           <Route path="/keys" element={<Need perm="admin"><Keys /></Need>} />

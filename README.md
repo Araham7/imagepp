@@ -895,9 +895,11 @@ tablets in landscape, laptops and desktops, light and dark mode.
 | Trash | restore, delete for good, empty |
 | Playground | build a transformation with controls, live preview (private images too), copy the URL or a signed URL, save as `t_<name>` |
 | Presets & transforms | upload presets and named transformations |
+| Upload mappings | add / change / delete mappings, try a path (fetches and shows it), open the fetched pictures |
 | Watermarks | logo, position, opacity, size, which folders / tags, live preview, on / off |
 | Webhooks | add, events, on / off, test, deliveries with errors, send again, new secret |
 | API keys | add with permissions, change, new secret, revoke (secrets are shown once) |
+| CDN | provider, purges sent / failed, the last error; purge some ids or everything by hand |
 | Usage | images delivered, bytes served, uploads, API calls per day and per key |
 | Audit log | who did what, filter by key or action |
 | Settings | what this server can do, render cache, your login |

@@ -1061,7 +1061,7 @@ express::Router api(const Services &services) {
         if (!S.cdn) throw express::HttpError(501, "CDN mode is not set up");
         auto st = S.cdn->status();
         res.json(express::obj("provider", st.provider, "tags", st.tags, "url", st.url, "queued", static_cast<int64_t>(st.queued), "sent",
-                              static_cast<int64_t>(st.sent), "failed", static_cast<int64_t>(st.failed), "lastPurgeAt",
+                              static_cast<int64_t>(st.sent), "failed", static_cast<int64_t>(st.failed), "pending", static_cast<int64_t>(st.pending), "lastPurgeAt",
                               static_cast<int64_t>(st.lastPurgeAt), "lastError", st.lastError));
     });
     // {"ids": ["a", "b"]} or {"all": true}; "wait": true sends now and answers with the result

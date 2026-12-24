@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
-  Activity, BarChart3, Droplets, FolderTree, Home, Images, KeyRound, LogOut, Menu, ScrollText, Settings,
+  Activity, BarChart3, Cloud, Droplets, Link2, FolderTree, Home, Images, KeyRound, LogOut, Menu, ScrollText, Settings,
   ShieldCheck, SlidersHorizontal, Trash2, Upload, Wand2, Webhook, X,
 } from 'lucide-react';
 import { useEvents, useLiveRefresh, useSession } from './session.jsx';
@@ -16,9 +16,11 @@ export const NAV = [
   { to: '/trash', label: 'Trash', icon: Trash2, need: 'read' },
   { to: '/playground', label: 'Playground', icon: Wand2, need: 'read' },
   { to: '/presets', label: 'Presets & transforms', icon: SlidersHorizontal, need: 'read' },
+  { to: '/mappings', label: 'Upload mappings', icon: Link2, need: 'read' },
   { to: '/watermarks', label: 'Watermarks', icon: Droplets, need: 'admin' },
   { to: '/webhooks', label: 'Webhooks', icon: Webhook, need: 'admin' },
   { to: '/keys', label: 'API keys', icon: KeyRound, need: 'admin' },
+  { to: '/cdn', label: 'CDN', icon: Cloud, need: 'admin' },
   { to: '/usage', label: 'Usage', icon: BarChart3, need: 'admin' },
   { to: '/audit', label: 'Audit log', icon: ScrollText, need: 'admin' },
   { to: '/settings', label: 'Settings', icon: Settings, need: null },
