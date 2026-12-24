@@ -32,6 +32,7 @@ mkdir -p "$WORK/site/media/products" "$WORK/site/slow"
 cp "$FIX/photo.png" "$WORK/site/media/products/shoe.png"
 cp "$FIX/gps.jpg" "$WORK/site/media/products/gps.jpg"
 cp "$FIX/photo.jpg" "$WORK/site/slow/a.jpg"
+mkdir -p "$WORK/site/media/videos" && cp "$FIX/clip.mp4" "$WORK/site/media/videos/clip.mp4" && cp "$FIX/tone.mp3" "$WORK/site/media/videos/tone.mp3"
 echo "not a picture" > "$WORK/site/media/readme.txt"
 cat > "$WORK/origin.py" <<'EOF'
 import sys, os, time, http.server
@@ -92,6 +93,17 @@ ok "it is a normal image: id shop-<hash>, folder shop, context.source = the orig
 curl -fs -o "$WORK/g.jpg" "$B/img/@shop/products/gps.jpg"
 [ "$(grep -c -a -e SECRET -e PrivacyCam "$WORK/g.jpg" || true)" = 0 ] || fail "metadata kept"
 ok "GPS / camera data removed, like an upload"
+
+# ---- videos and sounds through a mapping (ffmpeg on the server)
+if grep -q "🎬 Video: on" "$WORK/log"; then
+    [ "$(curl -s -o "$O" -w '%{http_code} %{content_type}' "$B/img/@shop/videos/clip.mp4")" = "200 video/mp4" ] || fail "video mapping: $(head -c 200 "$O")"
+    [ "$(grep -c -a SECRET-TITLE "$O" || true)" = 0 ] || fail "video metadata kept"
+    [ "$(curl -s -o "$O" -w '%{http_code} %{content_type}' "$B/img/so_1,w_120,f_jpg/@shop/videos/clip.mp4")" = "200 image/jpeg" ] || fail "poster"
+    [ "$(curl -s -o "$O" -w '%{http_code} %{content_type}' "$B/img/w_160,du_1,f_mp4/@shop/videos/clip.mp4")" = "200 video/mp4" ] || fail "transcode"
+    [ "$(curl -s -o "$O" -w '%{http_code} %{content_type}' "$B/img/@shop/videos/tone.mp3")" = "200 audio/mpeg" ] || fail "sound mapping"
+    [ "$(curl -fs -H "$H" "$B/api/v1/images?folder=shop&kind=video" | J "d['total'],d['images'][0]['duration']")" = "1 3000" ] || fail "video record"
+    ok "videos and sounds through a mapping: fetched once, cleaned, then transcodes and posters work"
+fi
 
 # ---- many at once: one fetch
 for i in 1 2 3 4 5 6; do curl -s -o /dev/null -w '%{http_code}\n' "$B/img/w_10/@old/slow/a.jpg" & done > "$WORK/codes"

@@ -6,8 +6,8 @@
 
      STORAGE_DRIVER=s3 S3_BUCKET=imagepp S3_ENDPOINT=http://127.0.0.1:9000 S3_ACCESS_KEY_ID=... S3_SECRET_ACCESS_KEY=...
 
-   - put / putFile: one PUT (atomic: readers see the old or the new object), files streamed from disk
-     (up to 5 GB, the limit of one PUT)
+   - put / putFile: one PUT (atomic: readers see the old or the new object), files streamed from disk;
+     files over 64 MB go up as a multipart upload (16 MB parts, up to S3's 5 TB), aborted on failure
    - getRange: a ranged GET (video seeking); getToFile streams to disk
    - removePrefix: list + DeleteObjects in batches of 1000
    - network errors and 5xx answers are tried again (3 times, waiting longer each time)            */
@@ -28,6 +28,8 @@ struct S3Options {
     std::string prefix;      // "" or "folder/sub" (no slashes at the ends)
     bool pathStyle = true;   // https://host/bucket/key, else https://bucket.host/key
     long timeoutSeconds = 120;
+    std::uint64_t multipartThreshold = 64ull << 20;  // files bigger than this go up in parts
+    std::uint64_t partSize = 16ull << 20;            // at least 5 MB (S3's minimum), 16 MB by default
 };
 
 class S3Storage : public Storage {
@@ -69,6 +71,7 @@ class S3Storage : public Storage {
 
   private:
     std::string objectKey(const std::string &key) const;  // prefix + "/" + key
+    void putMultipart(const std::string &key, const std::string &path, std::uint64_t size);
     S3Options o_;
     std::string scheme_, host_, basePath_;
 };

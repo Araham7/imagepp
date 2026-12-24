@@ -734,14 +734,26 @@ express::Router api(const Services &services) {
                 rec.loop = 0;
                 rec.media = in.probe.json();
                 if (pending) rec.moderation = "pending";
-                if (modMode == "auto") {  // the AI looks at three frames; the worst one decides (audio: a person listens)
+                if (modMode == "auto") {
+                    // video: AI_MODERATION_FRAMES frames spread over the whole video, the worst one decides (a
+                    // frame without a score keeps it pending). Sound has no pictures: AI_MODERATION_AUDIO says
+                    // whether it waits for a person (default) or goes out unchecked.
                     auto rank = [](const std::string &d) { return d == "rejected" ? 2 : d == "pending" ? 1 : 0; };
                     std::optional<images::AnalysisResult> worst;
-                    for (const auto &f : video::sampleFrames(in.path, in.probe, 3)) {
-                        auto v = autoModerate(analyzer.get(), f, 1);
-                        if (!worst || rank(v.decision) > rank(worst->decision)) worst = v;
-                    }
-                    if (worst) {
+                    int frames = config::get().aiModerationFrames;
+                    if (in.probe.kind == "video")
+                        for (const auto &f : video::sampleFrames(in.path, in.probe, frames)) {
+                            auto v = autoModerate(analyzer.get(), f, 1);
+                            if (!worst || rank(v.decision) > rank(worst->decision) ||
+                                (rank(v.decision) == rank(worst->decision) && v.score > worst->score))
+                                worst = v;
+                        }
+                    if (!worst && in.probe.kind == "audio" && config::get().aiModerationAudio == "approve") {
+                        rec.moderation = "approved";
+                        rec.moderatedBy = "ai";
+                        rec.moderatedAt = nowSeconds();
+                        rec.moderationReason = "sound: not checked (AI_MODERATION_AUDIO=approve)";
+                    } else if (worst) {
                         rec.moderation = worst->decision;
                         if (worst->decision != "pending") {
                             rec.moderatedBy = "ai";
@@ -1119,15 +1131,48 @@ express::Router api(const Services &services) {
         for (auto &e : out) e["url"] = baseUrl(req) + "/img/" + e["transformation"].asString() + "/" + rec->id;
         res.json(express::obj("id", rec->id, "results", out));
     });
-    r.get("/media/jobs", need(Read), [S](express::Req, express::Res res) -> express::Task<> {
+    r.get("/media/jobs", need(Read), [S](express::Req req, express::Res res) -> express::Task<> {
         if (!S.media) {
             res.json(express::obj("available", false));
             co_return;
         }
         auto media = S.media;
         auto c = co_await express::offload([media] { return media->counts(); });
-        res.json(express::obj("available", true, "backend", c.backend, "waiting", static_cast<::Json::Int64>(c.waiting), "active",
-                              static_cast<::Json::Int64>(c.active), "failed", static_cast<::Json::Int64>(c.failed)));
+        auto j = express::obj("available", true, "backend", c.backend, "waiting", static_cast<::Json::Int64>(c.waiting), "active",
+                              static_cast<::Json::Int64>(c.active), "failed", static_cast<::Json::Int64>(c.failed));
+        if (req.query("list") == "true" || req.query("list") == "1") {  // the dashboard's Video jobs page
+            auto list = co_await express::offload([media] { return media->list(50); });
+            express::Json arr(::Json::arrayValue);
+            for (const auto &e : list)
+                arr.append(express::obj("key", e.key, "imageId", e.imageId, "transformation", e.transformation, "state", e.state, "error",
+                                        e.error, "progress", e.progress, "queuedAt", static_cast<::Json::Int64>(e.queuedAt), "startedAt",
+                                        static_cast<::Json::Int64>(e.startedAt), "finishedAt", static_cast<::Json::Int64>(e.finishedAt)));
+            j["jobs"] = arr;
+        }
+        res.json(j);
+    });
+    // a failed job again / a waiting one out of the queue: {"key": "..."} (keys come from ?list=true)
+    r.post("/media/jobs/retry", need(Write), [S](express::Req req, express::Res res) -> express::Task<> {
+        if (!S.media) throw express::HttpError(501, "Video and audio need ffmpeg on the server");
+        const auto &b = req.json();
+        if (!b.isObject() || !b["key"].isString()) throw express::HttpError(400, "Send {\"key\": \"...\"}");
+        auto media = S.media;
+        std::string key = b["key"].asString();
+        bool ok = co_await express::offload([media, key] { return media->retry(key); });
+        if (!ok) throw express::HttpError(404, "No failed job with this key on this server");
+        if (S.audit) S.audit->record(actorOf(req), "media.retry", "", req.ip(), key);
+        res.status(202).json(express::obj("queued", true));
+    });
+    r.post("/media/jobs/cancel", need(Write), [S](express::Req req, express::Res res) -> express::Task<> {
+        if (!S.media) throw express::HttpError(501, "Video and audio need ffmpeg on the server");
+        const auto &b = req.json();
+        if (!b.isObject() || !b["key"].isString()) throw express::HttpError(400, "Send {\"key\": \"...\"}");
+        auto media = S.media;
+        std::string key = b["key"].asString();
+        bool ok = co_await express::offload([media, key] { return media->cancel(key); });
+        if (!ok) throw express::HttpError(409, "Only a waiting job can be cancelled");
+        if (S.audit) S.audit->record(actorOf(req), "media.cancel", "", req.ip(), key);
+        res.json(express::obj("cancelled", true));
     });
 
     organizeRoutes(r, services);

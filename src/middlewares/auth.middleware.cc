@@ -30,6 +30,16 @@ express::Middleware authenticate(std::shared_ptr<security::Authenticator> auth, 
             req.set("principal", *p);
             return next();
         }
+        // the Media Library widget inside another site's page (an iframe has no cookies of ours): its
+        // short-lived token in a header. A header can't be added by another site's form or link, so no
+        // CSRF token is needed for it.
+        if (std::string t = req.header("x-imagepp-session"); sessions && !t.empty()) {
+            auto s = sessions->check(t);
+            if (!s) throw express::HttpError(401, "The media library's session has ended: open it again");
+            req.set("principal", s->principal);
+            req.set("session", *s);
+            return next();
+        }
         std::string token = sessions ? req.cookie(kSessionCookie) : std::string();
         if (!token.empty()) {
             if (auto s = sessions->check(token)) {

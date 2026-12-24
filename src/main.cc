@@ -253,9 +253,7 @@ int main() {
                 std::weak_ptr<imagepp::events::EventBus> busW = services.events;
                 std::weak_ptr<imagepp::images::Watermarks> wmW = services.watermarks;
                 std::weak_ptr<imagepp::images::NamedTransforms> namedW = services.named;
-                services.cluster = std::make_shared<imagepp::cluster::Cluster>(
-                    c.databaseUrl,
-                    imagepp::cluster::Cluster::Handlers{
+                imagepp::cluster::Cluster::Handlers handlers{
                         .onEvent = [busW](const std::string &type, const express::Json &data) {
                             if (auto b = busW.lock()) b->publish(type, data);
                         },
@@ -270,10 +268,12 @@ int main() {
                                 std::fprintf(stderr, "⚠️  cluster: reload %s failed: %s\n", what.c_str(), e.what());
                             }
                         },
-                        .onLeader = {}});
+                        .onLeader = {}};
+                services.cluster = c.clusterBus == "redis" ? imagepp::cluster::Cluster::redis(c.redisUrl, handlers)
+                                                           : std::make_shared<imagepp::cluster::Cluster>(c.databaseUrl, handlers);
                 services.cluster->start();
-                std::printf("🧩 Cluster: PostgreSQL shared; server id %s (the leader runs the background work)\n",
-                            services.cluster->instanceId().c_str());
+                std::printf("🧩 Cluster: PostgreSQL shared, messages + leader lock through %s; server id %s\n",
+                            c.clusterBus == "redis" ? "Redis" : "PostgreSQL", services.cluster->instanceId().c_str());
             }
             std::weak_ptr<imagepp::cluster::Cluster> clusterW = services.cluster;
             services.webhooks->setObserver(imagepp::webhooks::Webhooks::Observer{

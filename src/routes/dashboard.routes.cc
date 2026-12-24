@@ -259,6 +259,31 @@ void dashboardRoutes(express::Router &r, const Services &services) {
                                           "idleTimeout", sessions->options().idleSeconds, "app", whoJson(made.principal)));
     });
 
+    // Stage 9+: a short-lived session for the Media Library widget inside another site's page
+    // (iframe). The site's server asks with its app key and hands the token to its page.
+    r.post("/embed/token", [sessions, S](express::Req req, express::Res res) -> express::Task<> {
+        const auto &p = caller(req);
+        if (!p.can(security::Read)) throw express::HttpError(403, "This key may not read the library (needs 'read')");
+        if (middlewares::session(req)) throw express::HttpError(403, "Ask with an app key from your server, not from a browser session");
+        const auto &b = req.json();
+        if (!b.isObject() || !b["origin"].isString()) throw express::HttpError(400, "Send JSON like {\"origin\": \"https://shop.example.com\"}");
+        std::string origin = b["origin"].asString();
+        const auto &allowed = config::get().embedOrigins;
+        if (std::find(allowed.begin(), allowed.end(), origin) == allowed.end())
+            throw express::HttpError(403, "This origin is not in EMBED_ORIGINS on the server");
+        int ttl = b["ttl"].isInt() ? b["ttl"].asInt() : 1800;
+        if (ttl < 60 || ttl > 4 * 3600) throw express::HttpError(400, "ttl: 60..14400 seconds");
+        if (!sessions) throw express::HttpError(501, "Sessions are off");
+        security::Principal who = p;
+        auto ip = req.ip();
+        auto ua = req.header("user-agent");
+        auto made = co_await express::offload([sessions, who, ip, ua, ttl] { return sessions->issue(who, ip, ua, ttl); });
+        if (S.audit) S.audit->record(who.actor, "embed.token", "", ip, origin);
+        std::string url = baseUrl(req) + "/admin/embed?mode=inline&origin=" + express::detail::uriEncode(origin) + "#token=" + made.token;
+        res.set("Cache-Control", "no-store");
+        res.json(express::obj("token", made.token, "expiresAt", static_cast<int64_t>(made.expiresAt), "url", url));
+    });
+
     r.get("/session", [](express::Req req, express::Res res) {
         const auto *s = middlewares::session(req);
         if (!s) {

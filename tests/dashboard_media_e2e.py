@@ -30,6 +30,8 @@ passed = 0
 SITE_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Shop admin</title></head><body>
 <h1>Shop admin</h1>
 <button id="pick">Choose media</button>
+<button id="inline">Library in the page</button>
+<div id="lib"></div>
 <pre id="out">nothing yet</pre>
 <script src="%s/admin/media-library.js"></script>
 <script>
@@ -39,6 +41,13 @@ SITE_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Shop admi
     onClose() { document.title = 'closed'; },
   });
   document.getElementById('pick').onclick = () => lib.open();
+  const inline = imagepp.createMediaLibrary({
+    server: '%s', container: '#lib', height: '560px',
+    getToken: () => fetch('/token').then((r) => r.json()).then((d) => d.token),
+    onSelect(assets) { document.getElementById('out').textContent = JSON.stringify(assets); },
+    onClose() { document.title = 'inline closed'; },
+  });
+  document.getElementById('inline').onclick = () => inline.open();
 </script></body></html>"""
 
 
@@ -56,7 +65,16 @@ def api(method, path, body=None):
 
 class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = (SITE_PAGE % (BASE, BASE)).encode()
+        if self.path == '/token':  # "the site's server": asks imagepp for a widget token with its key
+            req = urllib.request.Request(BASE + '/api/v1/embed/token', method='POST', data=json.dumps({'origin': SITE}).encode(),
+                                         headers={'Authorization': 'Bearer ' + KEY, 'Content-Type': 'application/json'})
+            body = urllib.request.urlopen(req).read()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        body = (SITE_PAGE % (BASE, BASE, BASE)).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
@@ -175,6 +193,20 @@ async def run(p, view):
         assert urllib.request.urlopen(u).status == 200, u
     await expect(site).to_have_title('closed')
     ok(f'{w}px: widget: picked a video + a private picture on another site; the URLs work (private ones signed)')
+
+    # inline: the library inside the site's page (an iframe with a token, no popup, no login)
+    await site.goto(SITE)
+    await site.click('#inline')
+    fr = site.frame_locator('#lib iframe')
+    await expect(fr.locator('[data-testid=embed-search]')).to_be_visible(timeout=20000)
+    await fr.locator('[data-testid=embed-search]').fill('pic-e2e')
+    await fr.locator('.tile').filter(has_text='pic-e2e').click()
+    await shot(site, f'media-widget-inline-{tag}.png')
+    await fr.locator('[data-testid=embed-insert]').click()
+    await expect(site.locator('#out')).to_contain_text('pic-e2e', timeout=20000)
+    await expect(site.locator('#lib iframe')).to_have_count(0)
+    await expect(site).to_have_title('inline closed')
+    ok(f'{w}px: widget inline: inside the page with a token from the site\'s server, picks come back, then it closes')
 
     # a site that is not in EMBED_ORIGINS gets nothing
     bad = await ctx.new_page()

@@ -95,6 +95,14 @@ NewSession Sessions::login(const std::string &rawKey, const std::string &ip, con
     if (!(p->perms & (Admin | Moderate)))
         throw express::HttpError(403, "This key may not open the dashboard (it needs the 'admin' or 'moderate' permission)");
 
+    auto out = issue(*p, ip, userAgent, opt_.maxSeconds);
+    std::lock_guard<std::mutex> lk(m_);
+    fails_.erase(ip);
+    return out;
+}
+
+NewSession Sessions::issue(const Principal &principal, const std::string &ip, const std::string &userAgent, int maxSeconds) {
+    const Principal *p = &principal;
     std::string salt = auth_->sessionSalt(p->actor);
     if (salt.empty()) throw express::HttpError(401, "Wrong key: use API_KEY or an app's appId:secret");
     NewSession out;
@@ -102,7 +110,7 @@ NewSession Sessions::login(const std::string &rawKey, const std::string &ip, con
     out.csrf = crypto::randomBytes(24).toString("base64url");
     out.principal = *p;
     auto t = now();
-    out.expiresAt = t + opt_.maxSeconds;
+    out.expiresAt = t + std::min(maxSeconds, opt_.maxSeconds);
 
     metadata::SessionRecord rec;
     rec.tokenHash = hashToken(out.token);
@@ -117,7 +125,6 @@ NewSession Sessions::login(const std::string &rawKey, const std::string &ip, con
     meta_->trimSessions(p->actor, opt_.maxPerActor);
     {
         std::lock_guard<std::mutex> lk(m_);
-        fails_.erase(ip);
         if (cache_.size() > 10000) cache_.clear();
         cache_[rec.tokenHash] = Cached{rec, t};
     }

@@ -8,10 +8,15 @@
    - Messages between the servers with LISTEN / NOTIFY (no extra service): live events reach every
      dashboard whatever server it talks to, and a changed watermark / named transformation is read
      again everywhere at once (and every minute anyway).
-   With SQLite there is one server: it is always the leader and nothing is sent.                     */
+   With SQLite there is one server: it is always the leader and nothing is sent.
+
+   CLUSTER_BUS=redis (with REDIS_URL): the leader lock (SET NX PX, renewed) and the messages (PUBLISH /
+   SUBSCRIBE) go through Redis instead — for a PostgreSQL behind a transaction pooler (PgBouncer), where
+   advisory locks and LISTEN do not work.                                                             */
 
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -35,6 +40,9 @@ class Cluster {
         std::function<void(bool leader)> onLeader;
     };
     Cluster(std::string databaseUrl, Handlers h);
+    // the Redis transport: redisUrl like redis://:password@host:6379/0
+    static std::shared_ptr<Cluster> redis(std::string redisUrl, Handlers h);
+    const std::string &bus() const { return bus_; }
     ~Cluster();
     void start();
     const std::string &instanceId() const { return id_; }
@@ -48,7 +56,11 @@ class Cluster {
 
   private:
     void run();
+    void runRedis();
     void send(const express::Json &msg);
+    void handle(const std::string &payload);
+    std::string bus_ = "postgres";
+    void *redisSend_ = nullptr;  // redisContext*
     std::string url_, id_;
     Handlers h_;
     std::atomic<bool> leader_{false}, stop_{false};

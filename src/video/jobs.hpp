@@ -10,6 +10,7 @@
 #include <express/express.hpp>
 
 #include <chrono>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -56,6 +57,18 @@ class MediaJobs {
     Status request(const JobSpec &spec);  // blocking (storage / Redis): call inside offload
     Status status(const std::string &key);
     JobCounts counts();
+
+    // the dashboard's Video jobs page: what runs / waits now, and the last finished ones (this server)
+    struct Entry {
+        std::string key, imageId, transformation, state;  // state: waiting | active | done | failed
+        std::string error;
+        int progress = 0;
+        std::int64_t queuedAt = 0, startedAt = 0, finishedAt = 0;  // unix ms
+        express::Json spec;  // to try again
+    };
+    std::vector<Entry> list(std::size_t recent = 50);
+    bool retry(const std::string &key);   // a failed job: run it again
+    bool cancel(const std::string &key);  // a waiting job: take it out of the queue
     const std::string &backend() const { return backend_; }
 
     // the work itself (also used by tests): render spec into the cache
@@ -76,6 +89,9 @@ class MediaJobs {
         std::chrono::steady_clock::time_point at;
     };
     std::map<std::string, Known> known_;  // what this server saw happen
+    std::deque<Entry> history_;           // finished jobs, newest first (at most 100)
+    std::map<std::string, Entry> running_;  // started on this server
+    void finished(Entry e);
 };
 
 bullmq::Connection connectionFromUrl(const std::string &redisUrl);

@@ -65,6 +65,9 @@ class Sessions {
     NewSession login(const std::string &key, const std::string &ip, const std::string &userAgent);
     // nullopt: unknown, expired, idle too long, or its app was revoked / rotated. Counts as activity.
     std::optional<ActiveSession> check(const std::string &token);
+    // a session for a key that already proved itself (the Media Library widget's iframe token): any
+    // permissions, at most maxSeconds (and SESSION_MAX_HOURS)
+    NewSession issue(const Principal &p, const std::string &ip, const std::string &userAgent, int maxSeconds);
     void logout(const std::string &token);
     std::int64_t endAllOf(const std::string &actor);  // every session of a key (after rotate / revoke)
     std::int64_t prune();                             // forget expired sessions (janitor)

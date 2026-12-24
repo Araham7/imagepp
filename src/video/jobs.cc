@@ -1,5 +1,7 @@
 #include "video/jobs.hpp"
 
+#include <set>
+
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -156,6 +158,12 @@ void package(const JobSpec &s, const Probe &p, const std::string &in, cache::Tra
 
 }  // namespace
 
+namespace {
+std::int64_t nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
 MediaJobs::MediaJobs(std::shared_ptr<storage::Storage> storage, std::shared_ptr<cache::TransformCache> cache, const std::string &redisUrl,
                      int workers, int maxDimension)
     : storage_(std::move(storage)), cache_(std::move(cache)), maxDim_(maxDimension), backend_(redisUrl.empty() ? "memory" : "redis") {
@@ -168,13 +176,32 @@ MediaJobs::MediaJobs(std::shared_ptr<storage::Storage> storage, std::shared_ptr<
             {
                 std::lock_guard<std::mutex> lk(m_);
                 known_[spec.key] = {State::Pending, "", 0, std::chrono::steady_clock::now()};
+                Entry e;
+                e.key = spec.key;
+                e.imageId = spec.imageId;
+                e.transformation = spec.transformation;
+                e.state = "active";
+                e.queuedAt = job.timestamp;
+                e.startedAt = nowMs();
+                e.spec = job.data;
+                running_[spec.key] = e;
             }
             process(spec, [&](int pct) {
                 std::lock_guard<std::mutex> lk(m_);
                 known_[spec.key].progress = pct;
+                if (running_.count(spec.key)) running_[spec.key].progress = pct;
             });
             std::lock_guard<std::mutex> lk(m_);
             known_[spec.key] = {State::Done, "", 100, std::chrono::steady_clock::now()};
+            auto it = running_.find(spec.key);
+            if (it != running_.end()) {
+                Entry e = it->second;
+                running_.erase(it);
+                e.state = "done";
+                e.progress = 100;
+                e.finishedAt = nowMs();
+                finished(std::move(e));
+            }
             return express::obj("key", spec.key);
         },
         bullmq::WorkerOptions{.connection = conn, .concurrency = workers, .autorun = true, .lockDurationMs = 3600 * 1000});
@@ -182,6 +209,22 @@ MediaJobs::MediaJobs(std::shared_ptr<storage::Storage> storage, std::shared_ptr<
         std::lock_guard<std::mutex> lk(m_);
         std::string key = job.data["key"].asString();
         known_[key] = {State::Failed, job.failedReason, 0, std::chrono::steady_clock::now()};
+        Entry e;
+        auto it = running_.find(key);
+        if (it != running_.end()) {
+            e = it->second;
+            running_.erase(it);
+        } else {
+            e.key = key;
+            e.imageId = job.data["imageId"].asString();
+            e.transformation = job.data["transformation"].asString();
+            e.spec = job.data;
+            e.queuedAt = job.timestamp;
+        }
+        e.state = "failed";
+        e.error = job.failedReason;
+        e.finishedAt = nowMs();
+        finished(std::move(e));
         std::fprintf(stderr, "⚠️  video job %s failed: %s\n", key.c_str(), job.failedReason.c_str());
     });
 }
@@ -242,6 +285,67 @@ MediaJobs::Status MediaJobs::request(const JobSpec &spec) {
     o.removeOnFail = true;
     queue_->add("render", spec.toJson(), o);
     return {State::Pending, "", 0};
+}
+
+void MediaJobs::finished(Entry e) {  // m_ held
+    for (auto it = history_.begin(); it != history_.end(); ++it)
+        if (it->key == e.key) {
+            history_.erase(it);
+            break;
+        }
+    history_.push_front(std::move(e));
+    while (history_.size() > 100) history_.pop_back();
+}
+
+std::vector<MediaJobs::Entry> MediaJobs::list(std::size_t recent) {
+    std::vector<Entry> out;
+    std::set<std::string> seen;
+    for (const char *state : {"active", "waiting"}) {
+        for (const auto &j : queue_->getJobs(state, 0, 199)) {
+            if (!seen.insert(j.id).second) continue;
+            Entry e;
+            e.key = j.data["key"].asString();
+            e.imageId = j.data["imageId"].asString();
+            e.transformation = j.data["transformation"].asString();
+            e.state = state;
+            e.queuedAt = j.timestamp;
+            e.startedAt = j.processedOn;
+            e.spec = j.data;
+            std::lock_guard<std::mutex> lk(m_);
+            auto k = known_.find(e.key);
+            if (k != known_.end()) e.progress = k->second.progress;
+            out.push_back(std::move(e));
+        }
+    }
+    std::lock_guard<std::mutex> lk(m_);
+    for (const auto &[key, e] : running_)  // started here, maybe not reported as active yet
+        if (seen.insert(key).second) out.push_back(e);
+    for (std::size_t i = 0; i < history_.size() && i < recent; i++)
+        if (!seen.count(history_[i].key)) out.push_back(history_[i]);
+    return out;
+}
+
+bool MediaJobs::retry(const std::string &key) {
+    express::Json spec;
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        for (const auto &e : history_)
+            if (e.key == key && e.state == "failed") spec = e.spec;
+        if (spec.isNull()) return false;
+        known_.erase(key);
+    }
+    queue_->removeJob(key);
+    request(JobSpec::fromJson(spec));
+    return true;
+}
+
+bool MediaJobs::cancel(const std::string &key) {
+    auto j = queue_->getJob(key);
+    if (!j || (j->state != "waiting" && j->state != "delayed" && j->state != "prioritized")) return false;
+    if (!queue_->removeJob(key)) return false;
+    std::lock_guard<std::mutex> lk(m_);
+    known_.erase(key);
+    return true;
 }
 
 JobCounts MediaJobs::counts() {

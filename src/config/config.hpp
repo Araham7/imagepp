@@ -111,6 +111,7 @@ struct Config {
     std::string maxMediaSize = "500mb";  // biggest video / audio (resumable uploads); multipart stays MAX_UPLOAD_SIZE
     std::string uploadChunkSize = "8mb"; // biggest piece of a resumable upload
     int uploadSessionHours = 24;
+    std::string mappingMaxMediaSize = "100mb";  // MAPPING_MAX_MEDIA_SIZE: biggest video / sound an upload mapping fetches
     std::string uploadSessionsDir;       // UPLOAD_SESSIONS_DIR: unfinished resumable uploads ("" = TMP_DIR/uploads)         // unfinished resumable uploads are removed after this
     int maxVideoDimension = 4096;        // width / height of an uploaded video
     int maxMediaDuration = 3600;         // seconds
@@ -119,6 +120,9 @@ struct Config {
     int ffmpegThreads = 0;               // 0 = ffmpeg decides
     int mediaWorkers = 1;                // video jobs at once (per server)
     int mediaWait = 20;                  // seconds a request waits for a video job before 202 Processing
+    int aiModerationFrames = 8;          // AI_MODERATION_FRAMES: video frames the AI looks at (1..32)
+    std::string aiModerationAudio = "pending";  // AI_MODERATION_AUDIO: pending (a person listens) | approve
+    std::string clusterBus = "postgres"; // CLUSTER_BUS: postgres (LISTEN / NOTIFY) | redis (needs REDIS_URL)
     std::string redisUrl;                // REDIS_URL: shared job queue (several servers); empty = in memory
 
     // Stage 8b: CDN in front of imagepp

@@ -19,6 +19,7 @@ import Usage from './pages/Usage.jsx';
 import Audit from './pages/Audit.jsx';
 import SettingsPage from './pages/Settings.jsx';
 import Embed from './pages/Embed.jsx';
+import { isEmbedded } from './api.js';
 import Mappings from './pages/Mappings.jsx';
 import Cdn from './pages/Cdn.jsx';
 
@@ -31,6 +32,8 @@ function Need({ perm, children }) {
 function Routed() {
   const { loading, me, can } = useSession();
   if (loading) return <div className="center-screen"><Spinner label="Loading" /></div>;
+  if (!me && isEmbedded())
+    return <div className="center-screen">The media library&apos;s session has ended. Close it and open it again.</div>;
   if (!me) return <Login />;
   // the Media Library widget: a popup for another site, without the dashboard around it
   if (window.location.pathname.replace(/\/+$/, '') === '/admin/embed')

@@ -25,6 +25,7 @@
 #include "images/moderation.hpp"
 #include "metadata/metadata_store.hpp"
 #include "storage/storage.hpp"
+#include "video/ffmpeg.hpp"
 
 namespace imagepp::images {
 
@@ -68,6 +69,9 @@ class Mappings {
     std::function<void(const metadata::ImageRecord &)> onFetched;
 
   private:
+    template <class Remember>
+    metadata::ImageRecord storeMedia(const Mapping &m, const std::string &path, const std::string &id, std::string bytes,
+                                     const video::Sniff &sniffed, Remember &remember);
     std::shared_ptr<storage::Storage> store_;
     std::shared_ptr<metadata::MetadataStore> meta_;
     std::shared_ptr<Moderation> moderation_;

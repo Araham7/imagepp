@@ -89,6 +89,11 @@ jobs:
             sudo -u postgres createdb -O imagepp "t_$t"
             METADATA_DRIVER=postgres DATABASE_URL="postgres://imagepp:imagepp@127.0.0.1:5432/t_$t" tests/${t}_api.sh build/imagepp
           done
+          # the same two servers with the leader lock + messages through Redis (CLUSTER_BUS=redis)
+          sudo apt-get install -y --no-install-recommends redis-server && sudo systemctl start redis-server
+          sudo -u postgres createdb -O imagepp t_cluster_redis
+          CLUSTER_BUS=redis REDIS_URL=redis://127.0.0.1:6379/0 METADATA_DRIVER=postgres \
+            DATABASE_URL="postgres://imagepp:imagepp@127.0.0.1:5432/t_cluster_redis" tests/cluster_api.sh build/imagepp
 
       - name: S3 storage (moto) - the API tests again with STORAGE_DRIVER=s3
         run: |

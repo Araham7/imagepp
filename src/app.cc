@@ -84,18 +84,23 @@ void buildApp(express::App &app, const Services &services) {
         });
         // with CDN_URL the dashboard shows pictures and videos from the CDN's host too
         std::string cdnSrc = c.cdnUrl.empty() ? "" : " " + c.cdnUrl;
-        app.use("/admin", [cdnSrc](express::Req req, express::Res res, express::Next next) {
-            // the Media Library widget's popup answers its opener (another site) with postMessage, so
-            // that one page must keep window.opener: no COOP same-origin there (still never framed)
+        std::string frameAncestors = "'none'";
+        if (!c.embedOrigins.empty()) {
+            frameAncestors.clear();
+            for (const auto &o : c.embedOrigins) frameAncestors += (frameAncestors.empty() ? "" : " ") + o;
+        }
+        app.use("/admin", [cdnSrc, frameAncestors](express::Req req, express::Res res, express::Next next) {
+            // the Media Library widget: as a popup it answers its opener (another site) with postMessage,
+            // so that page keeps window.opener (no COOP same-origin); inline, it is framed by the sites in
+            // EMBED_ORIGINS only. Every other dashboard page: never framed.
             std::string url = req.originalUrl();
-            if (url == "/admin/embed" || url.rfind("/admin/embed?", 0) == 0 || url.rfind("/admin/embed/", 0) == 0)
-                res.set("Cross-Origin-Opener-Policy", "unsafe-none");
-            // the dashboard talks only to this server; nothing may frame it
+            bool embed = url == "/admin/embed" || url.rfind("/admin/embed?", 0) == 0 || url.rfind("/admin/embed#", 0) == 0;
+            if (embed) res.set("Cross-Origin-Opener-Policy", "unsafe-none");
             res.set("Content-Security-Policy",
                     "default-src 'self'; img-src 'self' data: blob:" + cdnSrc + "; media-src 'self' blob:" + cdnSrc +
-                        "; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
-                        "base-uri 'none'; form-action 'self'; object-src 'none'");
-            res.set("X-Frame-Options", "DENY");
+                        "; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; worker-src 'self' blob:; frame-ancestors " +
+                        (embed ? frameAncestors : std::string("'none'")) + "; base-uri 'none'; form-action 'self'; object-src 'none'");
+            if (!embed) res.set("X-Frame-Options", "DENY");
             res.set("Referrer-Policy", "same-origin");
             res.set("Cross-Origin-Resource-Policy", "same-origin");
             next();

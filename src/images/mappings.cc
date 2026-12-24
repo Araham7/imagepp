@@ -2,6 +2,7 @@
 
 #include <express/body.hpp>
 
+#include <algorithm>
 #include <ctime>
 #include <regex>
 
@@ -12,6 +13,7 @@
 #include "images/image_service.hpp"
 #include "images/organize.hpp"
 #include "net/remote_fetch.hpp"
+#include "video/ingest.hpp"
 
 namespace imagepp::images {
 
@@ -88,6 +90,56 @@ Mapping Mapping::fromJson(const std::string &name, const express::Json &j) {
     return m;
 }
 
+// a video / sound from the origin: probed, cleaned and stored like a video upload (Stage 11)
+template <class Remember>
+metadata::ImageRecord Mappings::storeMedia(const Mapping &m, const std::string &path, const std::string &id, std::string bytes,
+                                           const video::Sniff &sniffed, Remember &remember) {
+    const auto &c = config::get();
+    auto tmp = std::make_shared<video::TempFile>("mapped");
+    video::writeFile(tmp->path(), bytes);
+    bytes.clear();
+    bytes.shrink_to_fit();
+    video::Ingested in;
+    try {
+        in = video::ingest(tmp->path(), tmp, sniffed, c.stripMetadata);
+    } catch (const video::MediaError &e) {
+        throw remember(e.status(), e.what());
+    }
+    if ((in.probe.kind == "video" && !c.allowVideo) || (in.probe.kind == "audio" && !c.allowAudio))
+        throw remember(415, in.probe.kind == "video" ? "Videos are off on this server" : "Sounds are off on this server");
+    metadata::ImageRecord rec;
+    rec.id = id;
+    rec.format = in.probe.format;
+    rec.mime = in.probe.mime;
+    rec.width = in.probe.width;
+    rec.height = in.probe.height;
+    rec.bytes = in.size;
+    rec.durationMs = in.probe.durationMs;
+    rec.media = in.probe.json();
+    rec.pages = 1;
+    auto slash = path.find_last_of('/');
+    rec.originalName = slash == std::string::npos ? path : path.substr(slash + 1);
+    rec.createdAt = rec.updatedAt = static_cast<std::int64_t>(std::time(nullptr));
+    rec.access = m.access;
+    rec.folder = m.folder;
+    rec.context = express::stringify(express::obj("source", m.origin + path));
+    rec.contentHash = in.hash;
+    rec.placeholder = in.poster.empty() ? "" : ImageService::placeholderFor(in.poster);
+    if (moderation_ && !moderation_->mode(rec.folder, "").empty()) rec.moderation = "pending";
+    rec.storageKey = ImageService::newOriginalKey(in.probe.ext);
+    store_->putFile(rec.storageKey, in.path);
+    try {
+        meta_->insert(rec);
+    } catch (const std::exception &) {
+        store_->remove(rec.storageKey);
+        if (auto again = meta_->findAny(id)) return *again;
+        throw;
+    }
+    auto saved = meta_->find(id).value_or(rec);
+    if (onFetched) onFetched(saved);
+    return saved;
+}
+
 Mappings::Mappings(std::shared_ptr<storage::Storage> store, std::shared_ptr<metadata::MetadataStore> meta,
                    std::shared_ptr<Moderation> moderation)
     : store_(std::move(store)), meta_(std::move(meta)), moderation_(std::move(moderation)),
@@ -123,7 +175,8 @@ metadata::ImageRecord Mappings::resolve(const std::string &name, const std::stri
     net::Fetched f;
     try {
         net::FetchOptions fo;
-        fo.maxBytes = maxBytes_;
+        // videos / sounds may be bigger than pictures (they are held in memory while they come in)
+        fo.maxBytes = video::available() ? std::max<std::uint64_t>(maxBytes_, express::parseBytes(config::get().mappingMaxMediaSize)) : maxBytes_;
         fo.allowPrivate = m.allowPrivate || config::get().remoteUploadAllowPrivate;
         f = net::fetchRemote(m.origin + path, fo);
     } catch (const net::FetchError &e) {
@@ -134,8 +187,11 @@ metadata::ImageRecord Mappings::resolve(const std::string &name, const std::stri
     }
     // check + clean like an upload
     auto info = image::detect(f.bytes);
-    if (!info) throw remember(415, "The origin's file is not a picture imagepp accepts");
     const auto &c = config::get();
+    auto sniffed = info ? std::nullopt : video::sniff(std::string_view(f.bytes).substr(0, 64));
+    if (!info && sniffed && video::available()) return storeMedia(m, path, id, std::move(f.bytes), *sniffed, remember);
+    if (!info) throw remember(415, "The origin's file is not a picture, video or sound imagepp accepts");
+    if (f.bytes.size() > maxBytes_) throw remember(413, "The origin's picture is larger than MAX_UPLOAD_SIZE");
     if (info->width > c.maxDimension || info->height > c.maxDimension) throw remember(422, "The origin's picture is too large");
     try {
         image::probeUpload(f.bytes, *info);

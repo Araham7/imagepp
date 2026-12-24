@@ -2,7 +2,15 @@
 // Requests that change something carry the CSRF token from the login.
 
 let csrfToken = '';
+let embedToken = '';  // the Media Library widget inside another site's page (no cookies there)
 let onLoggedOut = () => {};
+
+export function setEmbedToken(token) {
+  embedToken = token || '';
+}
+export function isEmbedded() {
+  return !!embedToken;
+}
 
 export function setCsrf(token) {
   csrfToken = token || '';
@@ -33,6 +41,7 @@ function query(params) {
 export async function api(method, path, { body, params, form, signal } = {}) {
   const headers = { Accept: 'application/json' };
   if (method !== 'GET' && method !== 'HEAD' && csrfToken) headers['X-CSRF-Token'] = csrfToken;
+  if (embedToken) headers['X-Imagepp-Session'] = embedToken;
   let payload;
   if (form) payload = form;
   else if (body !== undefined) {
@@ -77,6 +86,7 @@ export function upload(path, formData, onProgress, method = 'POST') {
     xhr.withCredentials = true;
     xhr.setRequestHeader('Accept', 'application/json');
     if (csrfToken) xhr.setRequestHeader('X-CSRF-Token', csrfToken);
+    if (embedToken) xhr.setRequestHeader('X-Imagepp-Session', embedToken);
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
     };
@@ -102,6 +112,7 @@ export function upload(path, formData, onProgress, method = 'POST') {
 export async function postForBlob(path, body, signal) {
   const headers = { Accept: 'image/*, application/json', 'Content-Type': 'application/json' };
   if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+  if (embedToken) headers['X-Imagepp-Session'] = embedToken;
   let res;
   try {
     res = await fetch('/api/v1' + path, { method: 'POST', headers, body: JSON.stringify(body), credentials: 'same-origin', signal });
@@ -134,6 +145,7 @@ function sendPiece(url, offset, blob, onProgress) {
     xhr.setRequestHeader('Upload-Offset', String(offset));
     xhr.setRequestHeader('Content-Type', 'application/offset+octet-stream');
     if (csrfToken) xhr.setRequestHeader('X-CSRF-Token', csrfToken);
+    if (embedToken) xhr.setRequestHeader('X-Imagepp-Session', embedToken);
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress && onProgress(e.loaded);
     xhr.onload = () => {
       if (xhr.status === 204) resolve(Number(xhr.getResponseHeader('Upload-Offset')));
@@ -165,6 +177,7 @@ const b64 = (s) => btoa(unescape(encodeURIComponent(s)));
 export async function resumableUpload(file, fields, { chunkBytes = 8 * 1024 * 1024, onProgress, signal } = {}) {
   const headers = { 'Tus-Resumable': '1.0.0', 'Upload-Length': String(file.size), 'Upload-Metadata': 'filename ' + b64(file.name || 'upload') };
   if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+  if (embedToken) headers['X-Imagepp-Session'] = embedToken;
   const res = await fetch('/api/v1/uploads', { method: 'POST', headers, credentials: 'same-origin', signal });
   if (!res.ok) {
     let msg = 'Upload failed';

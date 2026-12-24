@@ -17,6 +17,7 @@ function readParams() {
   const kind = p.get('kind') || '';
   return {
     origin: p.get('origin') || '',
+    inline: p.get('mode') === 'inline',
     multiple: p.get('multiple') === '1',
     kind: KINDS[kind] ? kind : '',
     folder: p.get('folder') || '',
@@ -79,7 +80,13 @@ export default function Embed() {
   }, [q]);
 
   const embed = system && system.embed;
-  const allowed = embed && embed.origins.includes(opts.origin) && !!window.opener;
+  // popup: answers window.opener; inline (an iframe): answers the page around it
+  const target = opts.inline ? (window.parent !== window ? window.parent : null) : window.opener;
+  const allowed = embed && embed.origins.includes(opts.origin) && !!target;
+  const close = () => {
+    if (opts.inline) target && target.postMessage({ type: 'imagepp:close' }, opts.origin);
+    else window.close();
+  };
   const list = useLoad(
     () =>
       allowed
@@ -93,7 +100,7 @@ export default function Embed() {
     return (
       <div className="embed">
         <Empty icon={X} title="This site may not use the media library">
-          {!window.opener
+          {!target
             ? 'Open the media library from the site that uses it.'
             : `${opts.origin || 'The site'} is not in EMBED_ORIGINS on this server. An admin can add it there.`}
         </Empty>
@@ -112,8 +119,10 @@ export default function Embed() {
     try {
       const assets = [];
       for (const image of images) assets.push(await assetOf(image, opts, system.delivery && system.delivery.signedDelivery !== 'off'));
-      window.opener.postMessage({ type: 'imagepp:select', assets }, opts.origin);
-      window.close();
+      target.postMessage({ type: 'imagepp:select', assets }, opts.origin);
+      close();
+      setSending(false);
+      setPicked([]);
     } catch (e) {
       toast.error(e);
       setSending(false);
@@ -136,7 +145,7 @@ export default function Embed() {
           )}
         </div>
         <div className="row">
-          <Button small onClick={() => window.close()}>
+          <Button small onClick={close}>
             Cancel
           </Button>
           <Button small kind="primary" icon={Check} busy={sending} disabled={!picked.length} onClick={() => send(picked)} data-testid="embed-insert">

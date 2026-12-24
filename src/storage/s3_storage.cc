@@ -4,10 +4,12 @@
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -338,12 +340,76 @@ void S3Storage::put(const std::string &key, std::string_view bytes) {
 }
 
 void S3Storage::putFile(const std::string &key, const std::string &path) {
+    std::error_code ec;
+    auto size = std::filesystem::file_size(path, ec);
+    if (ec) throw StorageError("cannot read '" + path + "'");
+    if (size > o_.multipartThreshold) return putMultipart(key, path, size);
     Request r;
     r.method = "PUT";
     r.key = objectKey(key);
     r.bodyFile = path;
     auto res = send(r);
     if (res.status != 200) fail("put", res);
+}
+
+// a big file in parts (S3 multipart upload): any size up to 5 TB, parts of 16 MB or more (at most
+// 10000), one part in memory at a time; on any failure the upload is aborted (no half objects).
+void S3Storage::putMultipart(const std::string &key, const std::string &path, std::uint64_t size) {
+    std::string objKey = objectKey(key);
+    Request init;
+    init.method = "POST";
+    init.key = objKey;
+    init.query = "uploads=";
+    auto ir = send(init);
+    auto ids = xmlAll(ir.body, "UploadId");
+    if (ir.status != 200 || ids.empty()) fail("start multipart upload", ir);
+    std::string uploadId = xmlUnescape(ids[0]);
+    std::string qid = "uploadId=" + uriEncode(uploadId, false);
+    auto abort = [&] {
+        try {
+            Request a;
+            a.method = "DELETE";
+            a.key = objKey;
+            a.query = qid;
+            send(a);
+        } catch (...) {
+        }
+    };
+    try {
+        std::uint64_t partSize = std::max<std::uint64_t>(o_.partSize, (size + 9999) / 10000);
+        std::ifstream in(path, std::ios::binary);
+        if (!in) throw StorageError("cannot read '" + path + "'");
+        std::string xml = "<CompleteMultipartUpload>";
+        std::string buf;
+        int n = 0;
+        for (std::uint64_t off = 0; off < size; off += partSize) {
+            n++;
+            buf.resize(static_cast<std::size_t>(std::min(partSize, size - off)));
+            in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+            if (static_cast<std::uint64_t>(in.gcount()) != buf.size()) throw StorageError("could not read '" + path + "'");
+            Request p;
+            p.method = "PUT";
+            p.key = objKey;
+            p.query = "partNumber=" + std::to_string(n) + "&" + qid;
+            p.body = buf;
+            auto pr = send(p);
+            if (pr.status != 200 || pr.etag.empty()) fail("upload part", pr);
+            xml += "<Part><PartNumber>" + std::to_string(n) + "</PartNumber><ETag>" + pr.etag + "</ETag></Part>";
+        }
+        xml += "</CompleteMultipartUpload>";
+        Request done;
+        done.method = "POST";
+        done.key = objKey;
+        done.query = qid;
+        done.body = xml;
+        done.contentType = "application/xml";
+        auto dr = send(done);
+        // S3 may answer 200 with an <Error> inside
+        if (dr.status != 200 || dr.body.find("<Error>") != std::string::npos) fail("finish multipart upload", dr);
+    } catch (...) {
+        abort();
+        throw;
+    }
 }
 
 std::optional<std::string> S3Storage::get(const std::string &key) const {

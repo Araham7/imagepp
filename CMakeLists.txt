@@ -16,7 +16,8 @@ find_package(bullmqpp 0.2.1 CONFIG REQUIRED) # video jobs in the background (git
 # FindSQLite3.cmake, and loading both clashes ("SQLite3_lib already exists")
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)   # upload from URL
-pkg_check_modules(LIBPQ REQUIRED IMPORTED_TARGET libpq)    # METADATA_DRIVER=postgres (Stage 8b)
+pkg_check_modules(LIBPQ REQUIRED IMPORTED_TARGET libpq)
+pkg_check_modules(HIREDIS REQUIRED IMPORTED_TARGET hiredis)  # CLUSTER_BUS=redis (and bullmqpp's queue)    # METADATA_DRIVER=postgres (Stage 8b)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(QPDF REQUIRED IMPORTED_TARGET libqpdf)    # PDF metadata removal on upload (apt: libqpdf-dev)
 
@@ -27,7 +28,7 @@ add_library(imagepp_core STATIC ${IMAGEPP_SOURCES})
 target_include_directories(imagepp_core PUBLIC src)
 target_compile_definitions(imagepp_core PUBLIC IMAGEPP_VERSION="${PROJECT_VERSION}")
 target_compile_options(imagepp_core PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
-target_link_libraries(imagepp_core PUBLIC expresspp::expresspp vipspp::vipspp bullmqpp::bullmqpp PkgConfig::SQLITE3 PkgConfig::LIBPQ PkgConfig::CURL PkgConfig::QPDF)
+target_link_libraries(imagepp_core PUBLIC expresspp::expresspp vipspp::vipspp bullmqpp::bullmqpp PkgConfig::SQLITE3 PkgConfig::LIBPQ PkgConfig::HIREDIS PkgConfig::CURL PkgConfig::QPDF)
 
 # g_face: OpenCV face detection when available (apt: libopencv-objdetect-dev libopencv-imgproc-dev
 # opencv-data); without it g_face falls back to libvips' attention crop

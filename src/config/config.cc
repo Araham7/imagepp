@@ -134,6 +134,10 @@ const Config &load(const std::string &envFile) {
     c.uploadChunkSize = env::get("UPLOAD_CHUNK_SIZE", "8mb");
     c.uploadSessionHours = static_cast<int>(env::getInt("UPLOAD_SESSION_HOURS", 24));
     c.uploadSessionsDir = env::get("UPLOAD_SESSIONS_DIR");
+    c.mappingMaxMediaSize = env::get("MAPPING_MAX_MEDIA_SIZE", "100mb");
+    c.clusterBus = env::get("CLUSTER_BUS", "postgres");
+    c.aiModerationFrames = static_cast<int>(env::getInt("AI_MODERATION_FRAMES", 8));
+    c.aiModerationAudio = env::get("AI_MODERATION_AUDIO", "pending");
     c.maxVideoDimension = static_cast<int>(env::getInt("MAX_VIDEO_DIMENSION", 4096));
     c.maxMediaDuration = static_cast<int>(env::getInt("MAX_MEDIA_DURATION", 3600));
     c.mediaTimeout = static_cast<int>(env::getInt("MEDIA_TIMEOUT", 600));
@@ -225,6 +229,11 @@ const Config &load(const std::string &envFile) {
     if (c.loginRateLimit < 1 || c.loginRateLimit > 1000) throw std::runtime_error("LOGIN_RATE_LIMIT must be 1..1000");
     if (c.usageRetentionDays < 0) throw std::runtime_error("USAGE_RETENTION_DAYS must be >= 0 (0 = forever)");
     if (c.maxEventStreams < 0 || c.maxEventStreams > 1000) throw std::runtime_error("MAX_EVENT_STREAMS must be 0..1000 (0 = off)");
+    if (c.clusterBus != "postgres" && c.clusterBus != "redis") throw std::runtime_error("CLUSTER_BUS must be postgres or redis");
+    if (c.clusterBus == "redis" && c.redisUrl.empty()) throw std::runtime_error("CLUSTER_BUS=redis needs REDIS_URL");
+    if (c.aiModerationFrames < 1 || c.aiModerationFrames > 32) throw std::runtime_error("AI_MODERATION_FRAMES must be 1..32");
+    if (c.aiModerationAudio != "pending" && c.aiModerationAudio != "approve")
+        throw std::runtime_error("AI_MODERATION_AUDIO must be pending or approve");
     if (c.cdnProvider != "none" && c.cdnProvider != "cloudflare" && c.cdnProvider != "fastly" && c.cdnProvider != "webhook")
         throw std::runtime_error("CDN_PROVIDER must be none, cloudflare, fastly or webhook");
     if (c.cdnProvider == "cloudflare" && (c.cdnZoneId.empty() || c.cdnApiToken.empty()))

@@ -306,7 +306,11 @@ curl -fs -H "$H" -H "$JS" -d '{"transformations":["h_100,f_webm","f_jpg","w_9999
 [ "$(J "[e['status'] for e in d['results']]" < "$O")" = "['queued', 'on request', 'failed']" ] || { cat "$O"; fail "prepare"; }
 ok "POST /images/:id/prepare: queued / on request / failed (with the reason)"
 [ "$(curl -fs -H "$H" "$B/api/v1/media/jobs" | J "d['available'],d['backend']")" = "True memory" ] || fail "jobs"
-ok "GET /media/jobs: the queue (in memory)"
+curl -fs -H "$H" "$B/api/v1/media/jobs?list=true" > "$O"
+[ "$(J "len([j for j in d['jobs'] if j['state']=='done' and j['imageId']=='eager1'])>=2" < "$O")" = True ] || fail "jobs list: $(cat "$O")"
+[ "$(code -X POST -H "$H" -H "$JS" -d '{"key":"nope"}' "$B/api/v1/media/jobs/retry")" = 404 ] || fail "retry unknown"
+[ "$(code -X POST -H "$H" -H "$JS" -d '{"key":"nope"}' "$B/api/v1/media/jobs/cancel")" = 409 ] || fail "cancel unknown"
+ok "GET /media/jobs: the queue (in memory); ?list=true the jobs that ran; retry / cancel refuse unknown keys"
 
 # ---- the dashboard's helpers: thumbnails of videos / sounds are stills; /system tells what is on
 curl -fs -H "$H" "$B/api/v1/images?limit=100&thumb=w_120,h_120,c_fill,f_auto" > "$O"
@@ -342,6 +346,10 @@ ok "rename: the video answers under its new id"
 [ "$(code -X DELETE -H "$H" "$B/api/v1/images/renamed?permanent=true")" = 204 ] || fail "delete"
 [ "$(find "$WORK/storage/derived/renamed" -type f 2>/dev/null | wc -l)" = 0 ] || fail "derived files left"
 ok "delete for good: its made videos are gone too"
+
+# ---- the Media Library widget's token for an iframe (needs EMBED_ORIGINS: off here)
+[ "$(code -X POST -H "$H" -H "$JS" -d '{"origin":"https://shop.example"}' "$B/api/v1/embed/token")" = 403 ] || fail "embed token without EMBED_ORIGINS"
+ok "embed token: refused for an origin not in EMBED_ORIGINS"
 
 # ---- switched off
 kill $PID; wait $PID 2>/dev/null || true

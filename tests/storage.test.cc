@@ -147,6 +147,26 @@ int main() {
             for (int i = 0; i < 5; i++) s3.put("derived/a/p" + std::to_string(i), "x");
             check(s3.removePrefix("derived/a") == 6 && !s3.stat("derived/a/p1"), "s3 removePrefix");
             check(s3.remove("originals/a.bin") && !s3.remove("originals/a.bin"), "s3 remove");
+            // a big file in parts (multipart upload): 12 MB in 5 MB parts
+            S3Options mo = o;
+            mo.multipartThreshold = 6ull << 20;
+            mo.partSize = 5ull << 20;
+            S3Storage big(mo);
+            {
+                std::FILE *f = std::fopen(tmp.c_str(), "wb");
+                std::string chunk(1 << 20, 'a');
+                for (int i = 0; i < 12; i++) {
+                    chunk[0] = static_cast<char>('a' + i);
+                    std::fwrite(chunk.data(), 1, chunk.size(), f);
+                }
+                std::fclose(f);
+            }
+            big.putFile("originals/huge.bin", tmp.string());
+            fs::remove(tmp);
+            auto st = big.stat("originals/huge.bin");
+            check(st && st->size == 12u << 20, "s3 multipart: the whole size");
+            check(big.getRange("originals/huge.bin", 11u << 20, 1) == std::string("l"), "s3 multipart: bytes in the right order");
+            check(big.remove("originals/huge.bin"), "s3 multipart: remove");
         }
     }
 
