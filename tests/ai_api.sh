@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Stage 10d: AI on the CPU, against a real server with the real models.
 #   tests/ai_api.sh [path/to/imagepp] [models dir]      (models: tools/fetch-models.sh <dir>)
+# Needs python3 with OpenCV (pip install opencv-python-headless) for the pixel checks.
 # Covers: GET /ai, tags + text on upload (background), ?ocr= search, POST /analyze, MODERATION=auto
 # (thresholds set so safe test pictures exercise every outcome), e_background_removal, e_improve,
 # remove-object (preview + save as a new version), and a server without models (501, refuses to

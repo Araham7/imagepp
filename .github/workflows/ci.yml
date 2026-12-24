@@ -55,7 +55,9 @@ jobs:
         run: IMAGEPP_MODELS=$PWD/models ctest --test-dir build --output-on-failure
 
       - name: AI (tags, OCR, auto moderation, background removal, enhance, object removal, no models)
-        run: tests/ai_api.sh build/imagepp models
+        run: |
+          pip install --break-system-packages opencv-python-headless==4.10.0.84 || pip install opencv-python-headless==4.10.0.84
+          tests/ai_api.sh build/imagepp models
 
       - name: Dashboard API test (login, CSRF, stats, thumbnails, tags, bulk, events, usage, /admin)
         run: tests/dashboard_api.sh build/imagepp
