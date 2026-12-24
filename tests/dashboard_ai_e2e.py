@@ -162,8 +162,14 @@ async def run(p, view, n):
     await ai_idle(page)
     await expect(modal.locator('.chip').filter(has_text='2. Object removed')).to_be_visible()
     # the spot is gone in the preview
-    dark = await canvas.evaluate("""(c) => { const g = c.getContext('2d'); const d = g.getImageData(c.width/2 - 4, c.height/2 - 4, 8, 8).data;
-        let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] + d[i+1] + d[i+2]; return s / (d.length / 4) / 3; }""")
+    # the new preview is decoded and drawn a moment after the step shows up: wait for it (up to 30 s)
+    dark = 0
+    for _ in range(120):
+        dark = await canvas.evaluate("""(c) => { const g = c.getContext('2d'); const d = g.getImageData(c.width/2 - 4, c.height/2 - 4, 8, 8).data;
+            let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] + d[i+1] + d[i+2]; return s / (d.length / 4) / 3; }""")
+        if dark > 110:
+            break
+        await page.wait_for_timeout(250)
     assert dark > 110, dark
     ok(f'{w}px: editor: paint over the spot, Remove painted area: gone in the preview ({dark:.0f})')
     await shot(page, f'ai-editor-{tag}.png')
