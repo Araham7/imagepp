@@ -29,6 +29,7 @@ struct Config {
     std::string metadataDriver = "sqlite";       // "sqlite" | "postgres" (several imagepp servers share one)
     std::string dbPath = "./data/imagepp.db";    // sqlite driver: database file
     std::string databaseUrl;                     // postgres driver: DATABASE_URL=postgres://user:pass@host:5432/imagepp
+    int pgPoolSize = 4;                          // PG_POOL_SIZE: PostgreSQL connections one server keeps (1..64)
 
     // uploads
     std::string maxUploadSize = "5mb";           // biggest file POST /api/v1/upload accepts

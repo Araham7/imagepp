@@ -225,6 +225,46 @@ ok "resumable: finished with folder (from creation) + tags + id (at the end); th
 [ "$(code -X POST -H "$H" -H 'Upload-Length: 999999999999' "$B/api/v1/uploads")" = 413 ] || fail "too big session"
 [ "$(code -X PATCH -H 'Upload-Offset: 0' -H 'Content-Type: application/offset+octet-stream' --data-binary x "$B/api/v1/uploads/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")" = 404 ] || fail "unknown session"
 ok "resumable: no key 401, over MAX_MEDIA_SIZE 413, unknown session 404"
+# 0.22.0: one piece at a time per session, also between servers sharing UPLOAD_SESSIONS_DIR (a file lock)
+python3 - "$KEY" "$PORT" "$WORK/tmp/uploads" > "$O" <<'EOF'
+import sys, os, fcntl, json, threading, time, urllib.request, urllib.error
+K, port, folder = sys.argv[1], sys.argv[2], sys.argv[3]
+B = "http://localhost:" + port
+def session(n):
+    r = urllib.request.urlopen(urllib.request.Request(B + "/api/v1/uploads", method="POST",
+        headers={"Authorization": "Bearer " + K, "Upload-Length": str(n)}))
+    return r.headers["Location"]
+def patch(loc, data, off):
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(B + loc, data=data, method="PATCH",
+            headers={"Upload-Offset": str(off), "Content-Type": "application/offset+octet-stream"}))
+        return r.status, r.headers.get("Retry-After")
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get("Retry-After")
+out = {}
+# "another server" holds the lock: 423 Locked (with Retry-After), then it works once the lock is gone
+loc = session(10)
+fd = os.open(os.path.join(folder, loc.split("/")[-1] + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.lockf(fd, fcntl.LOCK_EX)
+t = time.time()
+out["locked"] = patch(loc, b"0123456789", 0)
+out["waited"] = time.time() - t >= 1.5
+os.close(fd)
+out["free"] = patch(loc, b"0123456789", 0)[0]
+# two requests send the same piece at the same moment: one lands, the other is told off; never twice
+loc = session(60000)
+piece = os.urandom(60000)
+codes = []
+th = [threading.Thread(target=lambda: codes.append(patch(loc, piece, 0)[0])) for _ in range(2)]
+[x.start() for x in th]; [x.join() for x in th]
+out["race"] = sorted(codes)
+out["offset"] = int(urllib.request.urlopen(urllib.request.Request(B + loc, method="HEAD")).headers["Upload-Offset"])
+print(json.dumps(out))
+EOF
+[ "$(J "d['locked'][0],d['locked'][1],d['waited'],d['free']" < "$O")" = "423 1 True 204" ] || { cat "$O"; fail "upload session lock"; }
+ok "resumable: a session locked by another server answers 423 Locked + Retry-After, then goes on"
+[ "$(J "d['race'][0],d['offset']" < "$O")" = "204 60000" ] && J "d['race'][1] in (409, 423)" < "$O" | grep -q True || { cat "$O"; fail "upload race"; }
+ok "resumable: the same piece sent twice at once is stored once (204 + 409/423)"
 # a signed browser upload, resumable: the signature's fields are used, no others
 APP=$(curl -fs -H "$H" -H "$JS" -d '{"name":"site","permissions":["upload","read"]}' "$B/api/v1/apps")
 AK="Authorization: Bearer $(echo "$APP" | J "d['id']+':'+d['secret']")"
@@ -303,6 +343,35 @@ SU=$(curl -fs -H "$AK" -H "$JS" -d '{"id":"secret","expiresIn":600}' "$B/api/v1/
 [ "$(code -H 'Range: bytes=0-9' "$SU")" = 206 ] || fail "signed private range"
 curl -s -D - -o /dev/null "$SU" | grep -qi "cache-control: private" || fail "private cache-control"
 ok "private video: 401 without a signature; a signed URL plays (Range, Cache-Control private)"
+# ---- 0.22.0: timeline pictures in one sheet (fl_sprite) + their WebVTT
+[ "$(code -D "$WORK/sh" "$B/img/fl_sprite/clip")" = 200 ] || { cat "$O"; fail "sprite"; }
+[ "$(vipsheader -f width "$O")x$(vipsheader -f height "$O")" = "480x120" ] || fail "sprite size: $(vipsheader "$O")"
+grep -qi '^content-type: image/jpeg' "$WORK/sh" || fail "sprite type"
+grep -qi '^x-sprite: interval=1000;count=3;columns=3;rows=1;width=160;height=120' "$WORK/sh" || { cat "$WORK/sh"; fail "X-Sprite header"; }
+ok "fl_sprite: one 480x120 JPEG with 3 pictures (every second), layout in X-Sprite"
+[ "$(code -D "$WORK/sh" "$B/img/fl_sprite,f_vtt/clip")" = 200 ] || { cat "$O"; fail "sprite vtt"; }
+grep -qi '^content-type: text/vtt' "$WORK/sh" || fail "vtt type"
+head -1 "$O" | grep -q '^WEBVTT' || fail "vtt header"
+[ "$(grep -c -- '-->' "$O")" = 3 ] || { cat "$O"; fail "vtt cues"; }
+grep -q '^00:00:02.000 --> 00:00:03.000$' "$O" || { cat "$O"; fail "vtt last cue time"; }
+grep -q "/img/v1/fl_sprite/clip#xywh=320,0,160,120$" "$O" || { cat "$O"; fail "vtt sheet url"; }
+SHEET=$(grep -m1 '#xywh=' "$O" | sed 's/#.*//')
+[ "$(code "$SHEET")" = 200 ] || fail "the vtt's sheet url"
+ok "fl_sprite,f_vtt: WebVTT with one cue per picture (#xywh=), pointing at the sheet of this version"
+[ "$(code "$B/img/fl_sprite,w_80,f_webp,q_60/clip")" = 200 ] && [ "$(vipsheader -f width "$O")x$(vipsheader -f height "$O")" = "240x60" ] ||
+    fail "sprite w_80 webp: $(vipsheader "$O" 2>&1)"
+[ "$(head -c 12 "$O" | tail -c 4)" = WEBP ] || fail "sprite webp bytes"
+ok "fl_sprite,w_80,f_webp: smaller pictures, WebP"
+for bad in fl_sprite/tone fl_sprite,h_50/clip fl_sprite,so_1/clip fl_sprite,w_20/clip fl_sprite,w_99,c_fill/clip f_vtt/clip fl_sprite,f_mp4/clip; do
+    [ "$(code "$B/img/$bad")" = 400 ] || { cat "$O"; fail "refused: $bad"; }
+done
+ok "fl_sprite refused on a sound, with other options, a tiny width; f_vtt alone refused"
+SV=$(curl -fs -H "$AK" -H "$JS" -d '{"id":"secret","transformation":"fl_sprite,f_vtt","expiresIn":600}' "$B/api/v1/sign/url" | J "d['url']")
+[ "$(code "$SV")" = 200 ] || { cat "$O"; fail "signed private vtt"; }
+SHEET=$(grep -m1 '#xywh=' "$O" | sed 's/#.*//')
+echo "$SHEET" | grep -q '/img/s--_sys\.' || fail "private sheet url is not signed: $SHEET"
+[ "$(code "$SHEET")" = 200 ] && [ "$(code "$B/img/v1/fl_sprite/secret")" = 401 ] || fail "private sheet"
+ok "private video: the signed VTT points at a signed sheet (expires with the link); unsigned 401"
 
 # ---- moderation: a video in a moderated folder waits
 curl -fs -H "$H" -F file=@$FIX/clip.mp4 -F id=waiting -F folder=queue -F onDuplicate=allow "$B/api/v1/upload" > "$O"
@@ -363,12 +432,29 @@ ok "AI edit / object removal refuse a video (415)"
 
 # ---- a slow job: 202 Processing, then the video
 kill $PID; wait $PID 2>/dev/null || true
-start MEDIA_WAIT=0
+start MEDIA_WAIT=0 MAX_UPLOAD_SIZE=20mb
 [ "$(code "$B/img/w_240,f_webm,q_80/clip")" = 202 ] || { cat "$O"; fail "202"; }
 [ "$(J "d['status']" < "$O")" = processing ] || fail "202 body"
 for _ in $(seq 1 60); do [ "$(code "$B/img/w_240,f_webm,q_80/clip")" = 200 ] && break; sleep 0.5; done
 [ "$(probe stream=codec_name "$O")" = "vp9 opus" ] || fail "after 202"
 ok "MEDIA_WAIT=0: 202 Processing (Retry-After) first, the video when it is ready"
+# 0.22.0: a running job shows real progress (ffmpeg's -progress), not just 5 / 95 / 100
+ffmpeg -v error -y -f lavfi -i "testsrc2=size=320x240:rate=25:duration=90" -c:v libx264 -preset ultrafast -crf 40 -pix_fmt yuv420p "$WORK/long.mp4"
+curl -fs -H "$H" -F file=@$WORK/long.mp4 -F id=long "$B/api/v1/upload" > /dev/null || fail "upload long"
+[ "$(code "$B/img/w_320,f_webm,q_90/long")" = 202 ] || { cat "$O"; fail "long job queued"; }
+SEEN=""
+for _ in $(seq 1 300); do
+    P=$(curl -fs -H "$H" "$B/api/v1/media/jobs?list=true" | J "' '.join(str(j['progress']) for j in d['jobs'] if j['imageId']=='long' and j['state']=='active')")
+    for p in $P; do [ "$p" -gt 5 ] && [ "$p" -lt 95 ] && ! echo " $SEEN " | grep -q " $p " && SEEN="$SEEN $p"; done
+    [ "$(echo $SEEN | wc -w)" -ge 3 ] && break
+    sleep 0.2
+done
+[ "$(echo $SEEN | wc -w)" -ge 3 ] || fail "progress did not move between 5 and 95 (got:$SEEN)"
+ok "a running job's progress moves (seen:$SEEN %)"
+[ "$(J "d['progress']" < "$O")" -ge 0 ] || fail "202 progress"
+for _ in $(seq 1 120); do [ "$(code "$B/img/w_320,f_webm,q_90/long")" = 200 ] && break; sleep 0.5; done
+[ "$(code "$B/img/w_320,f_webm,q_90/long")" = 200 ] || fail "long job done"
+ok "the long job finishes"
 # 0.21.1: a job that fails once is tried again (attempts: 2) and is not shown as failed meanwhile
 if [ "${STORAGE_DRIVER:-local}" != s3 ]; then
     curl -fs -H "$H" -F file=@$FIX/clip.webm -F id=once -F onDuplicate=allow "$B/api/v1/upload" > /dev/null || fail "upload once"

@@ -755,6 +755,9 @@ video is stored as shown (`width` / `height` already turned, `media.rotation`). 
 /img/sp_hls/<id>                            # adaptive HLS: master playlist (.m3u8), up to 4 sizes ≤ the source
 /img/sp_dash/<id>                           # the same as DASH (.mpd)
 /img/so_10,du_30,sp_hls/l_logo,g_south_east/<id>  # a stream of 0:10-0:40 with a logo (0.21.1)
+/img/w_360,h_640,c_fill,g_face,f_mp4/<id>   # a phone-shaped crop that keeps the face in the picture (0.22.0)
+/img/fl_sprite/<id>                         # timeline pictures: one sheet, a picture every second (0.22.0)
+/img/fl_sprite,f_vtt/<id>                   # their WebVTT (#xywh= per picture) for a player's hover preview
 /img/w_640,f_mp4/l_logo,g_south_east,w_0.2/<id>   # layers / text on a video (and automatic watermarks)
 ```
 
@@ -762,8 +765,22 @@ Options: `w_ h_ c_ (scale fit fill pad limit) g_ b_` size, `f_ q_ br_ fps_ vc_ (
 encoding, `so_ eo_ du_` trim (seconds, 1.5), `a_90/180/270`, `e_grayscale`, `e_volume:-100..400`,
 `ac_none`, `fl_waveform` (+ `co_` `b_`), `sp_hls` / `sp_dash` (with a trim `so_ eo_ du_` and `l_`
 layers; the server picks the sizes, so `w_`, `f_`, `vc_` … are refused there), `fl_no_watermark` (signed
-by an admin app), and `l_` layers. `g_face` / `g_auto` on a video crop act as `g_center` (no face
-detection on videos). Results are cached like pictures. Automatic watermarks of a folder / tag are
+by an admin app), and `l_` layers. Results are cached like pictures.
+
+**Smart crops on videos** (0.22.0): with `c_fill`, `g_face` (the biggest face), `g_faces` (all faces)
+and `g_auto` (libvips' attention point: skin tones, contrast, colour) look at 5 frames of the part
+that is kept (`so_` / `eo_` / `du_`) and centre the crop on the middle (median) of what they found.
+`g_face` / `g_faces` fall back to the attention point in frames without a face, or without OpenCV.
+The crop stays in one place for the whole clip (a window that follows a face would jump).
+
+**Timeline pictures** (0.22.0): `fl_sprite` makes one sheet of small pictures of the whole video in
+one ffmpeg run, a picture every second (longer steps for long videos, at most 100 pictures), 10 per
+row. `w_` (40..480, default 160) is the width of one picture, `q_` its quality, `f_webp` / `f_png`
+other formats. The answer's `X-Sprite` header gives the layout
+(`interval=1000;count=3;columns=3;rows=1;width=160;height=120`), and `fl_sprite,f_vtt` is a WebVTT
+file whose cues point at the sheet (`…/img/v3/fl_sprite/<id>#xywh=160,0,160,120`), the format video
+players use for hover previews. A signed VTT (private videos, `SIGNED_DELIVERY`) carries signed sheet
+URLs that expire with the link; automatic watermarks are drawn on every picture of the sheet. Automatic watermarks of a folder / tag are
 drawn on every delivery of a video, its original, posters and streams too.
 
 ```mermaid
@@ -817,8 +834,10 @@ except as `fl_waveform`; AI editing and object removal are for pictures (415).
 
 A job that fails is tried once more 5 s later; until that second try has failed too, requests get
 202 (Processing) and the Video jobs page shows it as waiting. A failed job's error is remembered for
-a minute. Job progress is coarse for now (5 %, 95 %, done), and a preview picture on the player's
-timeline costs one ffmpeg run per new time (both are on the roadmap).
+a minute. A job's **progress** follows ffmpeg itself (`-progress`: the output time against the
+result's length): 5 % when the file is ready, up to 95 % while ffmpeg works, 100 % when it is kept.
+It is kept with the job, so with `REDIS_URL` every server (and its jobs page and 202 answers) sees
+the progress of a job that runs on another one.
 
 Without local files (`STORAGE_DRIVER=s3`) a video is never read into memory whole: a range bigger
 than `REMOTE_RANGE_SIZE` (8 MB; browsers start a `<video>` with `bytes=0-`) is answered with its
@@ -863,8 +882,11 @@ changed watermark or named transformation is used by all servers at once (LISTEN
 jobs share one queue with `REDIS_URL`: set it on every server (without it each server has its own
 queue, two servers may make the same video at once, and the server says so at start). Resumable
 uploads keep their pieces in `UPLOAD_SESSIONS_DIR`: a shared folder, or sticky sessions at the load
-balancer (one upload's pieces are sent one after another, as tus clients do). Metadata on PostgreSQL
-uses one connection per server. With
+balancer. One request at a time works on an upload, on every server that shares the folder (a file
+lock per upload, `<id>.lock`, which works on NFS too): a second piece sent at the same moment waits up
+to 2 s, then gets **423 Locked** with `Retry-After: 1` (tus clients try again). Metadata on PostgreSQL
+uses a pool of `PG_POOL_SIZE` connections per server (4; calls from several threads run at the same
+time; a connection left broken or inside a transaction is closed, not reused). With
 `CLUSTER_BUS=redis` (and `REDIS_URL`) the leader lock (`SET NX PX`, renewed every 3 s) and the
 messages (pub/sub) go through Redis instead of PostgreSQL. On S3, files over 64 MB go up as
 multipart uploads (16 MB parts; a failed upload is aborted, nothing half-written stays).
@@ -946,7 +968,8 @@ Pages update by themselves (live events): an upload from your website shows up a
   loaded only when picked). While the server is still making a version (202) the player says so and
   starts it when it is there, at the same time and still playing.
 - A timeline with what is already loaded and a **preview picture** of the spot under the finger /
-  mouse; ±10 s, speed 0.25×–2×, volume, loop, picture in picture, full screen, save the current frame.
+  mouse (0.22.0: from one sheet of timeline pictures, `fl_sprite` + its WebVTT, loaded once in the
+  background; single frames only until the sheet is there); ±10 s, speed 0.25×–2×, volume, loop, picture in picture, full screen, save the current frame.
 - Keys: space / K play, ← → 5 s, J / L 10 s, ↑ ↓ volume, M mute, F full screen, P picture in picture,
   , / . one frame, < / > speed, 0–9 jump, ? the list. Phones: double-tap left / right for ±10 s.
 - Remembers volume and speed, and where you were in each video (this browser session); private
@@ -1075,7 +1098,7 @@ A Postman collection with every route is in [`docs/postman/`](docs/postman/).
 | `POST /api/v1/images/:id/analyze` 🔑 | tags / text / safety score now (`apply`) | 200 · 400 · 401 · 403 · 404 · 409 · 501 |
 | `POST /api/v1/images/:id/remove-object` 🔑 | paint out boxes / a mask; preview or `save=true` | 200 · 400 · 401 · 403 · 404 · 409 · 501 |
 | `POST /api/v1/images/:id/ai-edit` 🔑 | the editor's AI steps in order (preview)  | 200 · 400 · 401 · 403 · 404 · 501 |
-| `POST /api/v1/uploads` · `HEAD/PATCH/DELETE /api/v1/uploads/:sid` | resumable upload in pieces (tus 1.0); finish with `POST /api/v1/upload` + `upload=<sid>` | 201 · 204 · 400 · 401 · 403 · 404 · 409 · 413 · 415 · 507 |
+| `POST /api/v1/uploads` · `HEAD/PATCH/DELETE /api/v1/uploads/:sid` | resumable upload in pieces (tus 1.0); finish with `POST /api/v1/upload` + `upload=<sid>` | 201 · 204 · 400 · 401 · 403 · 404 · 409 · 413 · 415 · 423 · 507 |
 | `POST /api/v1/images/:id/prepare` 🔑 | queue video results ahead `{"transformations": [...]}` | 200 · 400 · 401 · 403 · 404 |
 | `GET /api/v1/media/jobs` 🔑    | the video job queue: waiting, active, failed; `?list=true` the jobs too | 200 · 401 |
 | `POST /api/v1/media/jobs/retry` 🔑 | a failed video job again `{"key"}` (write)   | 202 · 404                         |
@@ -1163,6 +1186,7 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `TMP_DIR`         | `./data/tmp`         | Drogon's temp files for big request bodies        |
 | `METADATA_DRIVER` | `sqlite`             | `sqlite` or `postgres` (needed for several servers) |
 | `DATABASE_URL`    | *(empty)*            | `postgres://user:password@host:5432/imagepp`      |
+| `PG_POOL_SIZE`    | `4`                  | PostgreSQL connections one server keeps (1..64)   |
 | `DB_PATH`         | `./data/imagepp.db`  | SQLite file (WAL mode)                            |
 | `MAX_UPLOAD_SIZE` | `5mb`                | biggest upload                                    |
 | `MAX_DIMENSION`   | `8000`               | biggest width / height in pixels                  |

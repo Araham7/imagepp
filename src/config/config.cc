@@ -41,6 +41,7 @@ const Config &load(const std::string &envFile) {
     c.metadataDriver = env::get("METADATA_DRIVER", "sqlite");
     c.dbPath = env::get("DB_PATH", "./data/imagepp.db");
     c.databaseUrl = env::get("DATABASE_URL");
+    c.pgPoolSize = static_cast<int>(env::getInt("PG_POOL_SIZE", 4));
     c.maxUploadSize = env::get("MAX_UPLOAD_SIZE", "5mb");
     c.maxDimension = static_cast<int>(env::getInt("MAX_DIMENSION", 8000));
     c.maxTransformDimension = static_cast<int>(env::getInt("MAX_TRANSFORM_DIMENSION", 2500));
@@ -257,6 +258,7 @@ const Config &load(const std::string &envFile) {
             throw std::runtime_error("S3_ENDPOINT must start with https:// or http://");
         if (!c.s3Prefix.empty()) storage::validateKey(c.s3Prefix);
     }
+    if (c.pgPoolSize < 1 || c.pgPoolSize > 64) throw std::runtime_error("PG_POOL_SIZE must be 1..64");
     if (c.metadataDriver != "sqlite" && c.metadataDriver != "postgres")
         throw std::runtime_error("METADATA_DRIVER must be sqlite or postgres (not '" + c.metadataDriver + "')");
     if (c.metadataDriver == "postgres" && c.databaseUrl.rfind("postgres://", 0) != 0 && c.databaseUrl.rfind("postgresql://", 0) != 0)

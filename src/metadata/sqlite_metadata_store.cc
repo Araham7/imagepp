@@ -5,7 +5,9 @@
 
 #include <cstdlib>
 #include <ctime>
+#include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <regex>
 #include <unordered_map>
 
@@ -26,14 +28,109 @@ namespace {
 
 struct Db {
     sqlite3 *lite = nullptr;
-    PGconn *pg = nullptr;
-    std::int64_t changes = 0;  // rows the last statement changed
+    PGconn *pg = nullptr;  // the first PostgreSQL connection (also says "this is PostgreSQL")
     std::string url;
+    // PostgreSQL (0.22.0): a pool of up to `poolMax` connections (PG_POOL_SIZE), opened when needed.
+    // Every call of the store leases one for its whole length (statements, transactions); before,
+    // one connection behind one mutex ran everything one after the other.
+    std::mutex poolM;
+    std::condition_variable poolCv;
+    std::vector<PGconn *> idle;
+    std::vector<PGconn *> all;
+    int poolMax = 4;
+    int opened = 0;   // connections open now (idle + leased)
+    int leased = 0;   // leased now (for tests / stats)
+    int highest = 0;  // most leased at once
 };
 
 namespace {
 
 bool isPg(const Db *db) { return db->pg != nullptr; }
+
+// what this thread is using right now: one leased connection, and the rows its last statement changed
+thread_local Db *tlsDb = nullptr;
+thread_local PGconn *tlsConn = nullptr;
+thread_local std::int64_t tlsChanges = 0;
+
+PGconn *openPg(const std::string &url) {
+    PGconn *c = PQconnectdb(url.c_str());
+    if (PQstatus(c) != CONNECTION_OK) {
+        std::string msg = PQerrorMessage(c);
+        PQfinish(c);
+        throw MetadataError("cannot connect to PostgreSQL: " + msg);
+    }
+    PGresult *r = PQexec(c, "SET client_min_messages = warning");
+    PQclear(r);
+    return c;
+}
+
+// SQLite: the store's mutex (one connection). PostgreSQL: a connection of the pool for this thread
+// until the end of the call (a call inside a call keeps using the same one).
+class Lease {
+  public:
+    Lease(Db *db, std::mutex &m) : db_(db) {
+        if (!isPg(db)) {
+            lock_ = std::unique_lock<std::mutex>(m);
+            return;
+        }
+        if (tlsDb == db && tlsConn) return;  // already leased by this thread
+        std::unique_lock<std::mutex> lk(db->poolM);
+        db->poolCv.wait(lk, [db] { return !db->idle.empty() || db->opened < db->poolMax; });
+        PGconn *c = nullptr;
+        if (!db->idle.empty()) {
+            c = db->idle.back();
+            db->idle.pop_back();
+        } else {
+            db->opened++;
+            lk.unlock();
+            try {
+                c = openPg(db->url);
+            } catch (...) {
+                lk.lock();
+                db->opened--;
+                db->poolCv.notify_one();
+                throw;
+            }
+            lk.lock();
+            db->all.push_back(c);
+        }
+        db->leased++;
+        db->highest = std::max(db->highest, db->leased);
+        lk.unlock();
+        tlsDb = db;
+        tlsConn = c;
+        owner_ = true;
+    }
+    ~Lease() {
+        if (!owner_) return;
+        PGconn *c = tlsConn;
+        tlsDb = nullptr;
+        tlsConn = nullptr;
+        // a connection left inside a transaction (a failed ROLLBACK) or broken is closed, not reused
+        bool bad = PQstatus(c) != CONNECTION_OK || PQtransactionStatus(c) != PQTRANS_IDLE;
+        if (bad && PQstatus(c) == CONNECTION_OK) {
+            PQclear(PQexec(c, "ROLLBACK"));
+            bad = PQtransactionStatus(c) != PQTRANS_IDLE;
+        }
+        std::lock_guard<std::mutex> lk(db_->poolM);
+        db_->leased--;
+        if (bad && c != db_->pg) {
+            db_->all.erase(std::remove(db_->all.begin(), db_->all.end(), c), db_->all.end());
+            db_->opened--;
+            PQfinish(c);
+        } else {
+            db_->idle.push_back(c);  // the first one is kept (pgCheck resets it on the next use)
+        }
+        db_->poolCv.notify_one();
+    }
+    Lease(const Lease &) = delete;
+    Lease &operator=(const Lease &) = delete;
+
+  private:
+    Db *db_;
+    std::unique_lock<std::mutex> lock_;
+    bool owner_ = false;
+};
 
 std::string pgSql(const std::string &in) {
     std::string s = in;
@@ -86,18 +183,22 @@ std::string pgSqlCached(const char *in) {
     return out;
 }
 
-void pgCheck(Db *db) {
-    if (PQstatus(db->pg) != CONNECTION_OK) {
-        PQreset(db->pg);
-        if (PQstatus(db->pg) != CONNECTION_OK) throw MetadataError(std::string("postgres: ") + PQerrorMessage(db->pg));
+void pgCheck(PGconn *c) {
+    if (PQstatus(c) != CONNECTION_OK) {
+        PQreset(c);
+        if (PQstatus(c) != CONNECTION_OK) throw MetadataError(std::string("postgres: ") + PQerrorMessage(c));
     }
 }
 
 PGresult *pgRun(Db *db, const std::string &sql, const std::vector<std::string> &params) {
-    pgCheck(db);
+    std::mutex unused;
+    std::optional<Lease> own;  // a statement outside a store call (the constructor): lease for it alone
+    if (!(tlsDb == db && tlsConn)) own.emplace(db, unused);
+    PGconn *c = tlsConn;
+    pgCheck(c);
     std::vector<const char *> values;
     for (const auto &p : params) values.push_back(p.c_str());
-    PGresult *r = PQexecParams(db->pg, sql.c_str(), static_cast<int>(values.size()), nullptr, values.data(), nullptr, nullptr, 0);
+    PGresult *r = PQexecParams(c, sql.c_str(), static_cast<int>(values.size()), nullptr, values.data(), nullptr, nullptr, 0);
     auto st = PQresultStatus(r);
     if (st != PGRES_COMMAND_OK && st != PGRES_TUPLES_OK) {
         std::string msg = PQresultErrorMessage(r);
@@ -105,7 +206,7 @@ PGresult *pgRun(Db *db, const std::string &sql, const std::vector<std::string> &
         throw MetadataError("postgres: " + msg);
     }
     const char *ct = PQcmdTuples(r);
-    db->changes = ct && *ct ? std::strtoll(ct, nullptr, 10) : 0;
+    tlsChanges = ct && *ct ? std::strtoll(ct, nullptr, 10) : 0;
     return r;
 }
 
@@ -152,7 +253,7 @@ class Stmt {
         int rc = sqlite3_step(s_);
         if (rc == SQLITE_ROW) return true;
         if (rc == SQLITE_DONE) {
-            db_->changes = sqlite3_changes(db_->lite);
+            tlsChanges = sqlite3_changes(db_->lite);
             return false;
         }
         throw MetadataError(std::string("sqlite: ") + sqlite3_errmsg(db_->lite));
@@ -187,7 +288,7 @@ class Stmt {
     int row_ = 0;
 };
 
-std::int64_t changes(Db *db) { return db->changes; }
+std::int64_t changes(Db *) { return tlsChanges; }
 
 const char *COLUMNS =
     "id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, updated_at, deleted_at, "
@@ -306,18 +407,22 @@ void transaction(Db *db, F &&f) {
 
 }  // namespace
 
-SqliteMetadataStore::SqliteMetadataStore(const std::string &path) : db_(new Db) {
+SqliteMetadataStore::SqliteMetadataStore(const std::string &path, int pgPool) : db_(new Db) {
+    std::optional<Lease> setup;  // PostgreSQL: the first connection for the whole setup (the advisory lock is per connection)
     if (path.rfind("postgres://", 0) == 0 || path.rfind("postgresql://", 0) == 0) {
         db_->url = path;
-        db_->pg = PQconnectdb(path.c_str());
-        if (PQstatus(db_->pg) != CONNECTION_OK) {
-            std::string msg = PQerrorMessage(db_->pg);
-            PQfinish(db_->pg);
+        db_->poolMax = std::clamp(pgPool, 1, 64);
+        try {
+            db_->pg = openPg(path);
+        } catch (...) {
             delete db_;
             db_ = nullptr;
-            throw MetadataError("cannot connect to PostgreSQL: " + msg);
+            throw;
         }
-        exec("SET client_min_messages = warning");
+        db_->all.push_back(db_->pg);
+        db_->idle.push_back(db_->pg);
+        db_->opened = 1;
+        setup.emplace(db_, m_);
         // one server makes the tables at a time (several imagepp servers may start together)
         exec("SELECT pg_advisory_lock(728374)");
     } else {
@@ -485,6 +590,18 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path) : db_(new Db) 
     if (isPg(db_)) exec("SELECT pg_advisory_unlock(728374)");
 }
 
+int SqliteMetadataStore::poolSize() const { return db_ && isPg(db_) ? db_->poolMax : 1; }
+int SqliteMetadataStore::poolHighest() const {
+    if (!db_ || !isPg(db_)) return 1;
+    std::lock_guard<std::mutex> lk(db_->poolM);
+    return db_->highest;
+}
+int SqliteMetadataStore::poolOpen() const {
+    if (!db_ || !isPg(db_)) return 1;
+    std::lock_guard<std::mutex> lk(db_->poolM);
+    return db_->opened;
+}
+
 std::string SqliteMetadataStore::driver() const { return isPg(db_) ? "postgres" : "sqlite"; }
 
 bool SqliteMetadataStore::hasColumn(const char *table, const char *column) const {
@@ -501,14 +618,14 @@ bool SqliteMetadataStore::hasColumn(const char *table, const char *column) const
 SqliteMetadataStore::~SqliteMetadataStore() {
     if (!db_) return;
     if (db_->lite) sqlite3_close(db_->lite);
-    if (db_->pg) PQfinish(db_->pg);
+    for (auto *c : db_->all) PQfinish(c);  // the pool (the first connection is one of them)
     delete db_;
 }
 
 void SqliteMetadataStore::exec(const char *sql) const { rawExec(db_, sql); }
 
 void SqliteMetadataStore::insert(const ImageRecord &r) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_,
            "INSERT INTO images (id, format, mime, width, height, bytes, storage_key, original_name, created_at, version, "
            "updated_at, deleted_at, access, folder, context, content_hash, placeholder, pages, duration_ms, loop_count, "
@@ -533,7 +650,7 @@ void SqliteMetadataStore::insert(const ImageRecord &r) {
 }
 
 std::optional<ImageRecord> SqliteMetadataStore::findWhere(const std::string &id, const char *extra) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images WHERE id = ?" + extra).c_str());
     s.bind(1, id);
     if (!s.step()) return std::nullopt;
@@ -547,7 +664,7 @@ std::optional<ImageRecord> SqliteMetadataStore::find(const std::string &id) cons
 std::optional<ImageRecord> SqliteMetadataStore::findAny(const std::string &id) const { return findWhere(id, ""); }
 
 bool SqliteMetadataStore::remove(const std::string &id) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "DELETE FROM images WHERE id = ?");
     s.bind(1, id);
     s.step();
@@ -555,7 +672,7 @@ bool SqliteMetadataStore::remove(const std::string &id) {
 }
 
 std::vector<ImageRecord> SqliteMetadataStore::list(int limit, int offset) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images WHERE deleted_at = 0 ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?").c_str());
     s.bind(1, std::int64_t{limit}).bind(2, std::int64_t{offset});
     std::vector<ImageRecord> out;
@@ -564,14 +681,14 @@ std::vector<ImageRecord> SqliteMetadataStore::list(int limit, int offset) const 
 }
 
 std::int64_t SqliteMetadataStore::count() const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "SELECT COUNT(*) FROM images WHERE deleted_at = 0");
     s.step();
     return s.int64(0);
 }
 
 bool SqliteMetadataStore::setDeleted(const std::string &id, std::int64_t when) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "UPDATE images SET deleted_at = ? WHERE id = ?");
     s.bind(1, when).bind(2, id);
     s.step();
@@ -579,7 +696,7 @@ bool SqliteMetadataStore::setDeleted(const std::string &id, std::int64_t when) {
 }
 
 std::vector<ImageRecord> SqliteMetadataStore::listTrash(int limit, int offset) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + COLUMNS +
                  " FROM images WHERE deleted_at != 0 ORDER BY deleted_at DESC, id DESC LIMIT ? OFFSET ?")
                     .c_str());
@@ -590,14 +707,14 @@ std::vector<ImageRecord> SqliteMetadataStore::listTrash(int limit, int offset) c
 }
 
 std::int64_t SqliteMetadataStore::countTrash() const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "SELECT COUNT(*) FROM images WHERE deleted_at != 0");
     s.step();
     return s.int64(0);
 }
 
 std::vector<ImageRecord> SqliteMetadataStore::trashedBefore(std::int64_t before, int limit) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + COLUMNS +
                  " FROM images WHERE deleted_at != 0 AND deleted_at < ? ORDER BY deleted_at ASC, id LIMIT ?")
                     .c_str());
@@ -608,7 +725,7 @@ std::vector<ImageRecord> SqliteMetadataStore::trashedBefore(std::int64_t before,
 }
 
 void SqliteMetadataStore::replaceCurrent(const ImageRecord &c, const VersionRecord &p) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     transaction(db_, [&] {
         Stmt v(db_, (std::string("INSERT INTO image_versions (") + VCOLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").c_str());
         v.bind(11, p.media);
@@ -631,7 +748,7 @@ void SqliteMetadataStore::replaceCurrent(const ImageRecord &c, const VersionReco
 }
 
 std::vector<VersionRecord> SqliteMetadataStore::versions(const std::string &id) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + VCOLUMNS + " FROM image_versions WHERE image_id = ? ORDER BY version DESC").c_str());
     s.bind(1, id);
     std::vector<VersionRecord> out;
@@ -640,7 +757,7 @@ std::vector<VersionRecord> SqliteMetadataStore::versions(const std::string &id) 
 }
 
 std::optional<VersionRecord> SqliteMetadataStore::findVersion(const std::string &id, int version) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + VCOLUMNS + " FROM image_versions WHERE image_id = ? AND version = ?").c_str());
     s.bind(1, id).bind(2, std::int64_t{version});
     if (!s.step()) return std::nullopt;
@@ -648,7 +765,7 @@ std::optional<VersionRecord> SqliteMetadataStore::findVersion(const std::string 
 }
 
 bool SqliteMetadataStore::removeVersion(const std::string &id, int version) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "DELETE FROM image_versions WHERE image_id = ? AND version = ?");
     s.bind(1, id).bind(2, std::int64_t{version});
     s.step();
@@ -656,7 +773,7 @@ bool SqliteMetadataStore::removeVersion(const std::string &id, int version) {
 }
 
 bool SqliteMetadataStore::rename(const std::string &from, const std::string &to) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     bool changed = false;
     transaction(db_, [&] {
         {
@@ -677,7 +794,7 @@ bool SqliteMetadataStore::rename(const std::string &from, const std::string &to)
 }
 
 void SqliteMetadataStore::upsertDerived(const DerivedRecord &r) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_,
            "INSERT INTO derived (key, image_id, bytes, created_at, last_access) VALUES (?, ?, ?, ?, ?) "
            "ON CONFLICT(key) DO UPDATE SET bytes = excluded.bytes, last_access = excluded.last_access");
@@ -687,7 +804,7 @@ void SqliteMetadataStore::upsertDerived(const DerivedRecord &r) {
 
 void SqliteMetadataStore::touchDerived(const std::vector<std::string> &keys, std::int64_t when) {
     if (keys.empty()) return;
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     exec("BEGIN");
     try {
         Stmt s(db_, "UPDATE derived SET last_access = ? WHERE key = ?");
@@ -704,14 +821,14 @@ void SqliteMetadataStore::touchDerived(const std::vector<std::string> &keys, std
 }
 
 DerivedStats SqliteMetadataStore::derivedStats() const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM derived");
     s.step();
     return {s.int64(0), s.int64(1)};
 }
 
 std::vector<DerivedRecord> SqliteMetadataStore::leastRecentlyUsed(int limit) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "SELECT key, image_id, bytes, created_at, last_access FROM derived ORDER BY last_access ASC, key LIMIT ?");
     s.bind(1, std::int64_t{limit});
     std::vector<DerivedRecord> out;
@@ -722,7 +839,7 @@ std::vector<DerivedRecord> SqliteMetadataStore::leastRecentlyUsed(int limit) con
 
 void SqliteMetadataStore::removeDerived(const std::vector<std::string> &keys) {
     if (keys.empty()) return;
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     exec("BEGIN");
     try {
         Stmt s(db_, "DELETE FROM derived WHERE key = ?");
@@ -739,7 +856,7 @@ void SqliteMetadataStore::removeDerived(const std::vector<std::string> &keys) {
 }
 
 std::int64_t SqliteMetadataStore::removeDerivedOf(const std::string &imageId) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "DELETE FROM derived WHERE image_id = ?");
     s.bind(1, imageId);
     s.step();
@@ -748,7 +865,7 @@ std::int64_t SqliteMetadataStore::removeDerivedOf(const std::string &imageId) {
 
 std::int64_t SqliteMetadataStore::removeDerivedPrefix(const std::string &prefix) {
     if (prefix.empty()) return 0;
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     // substr (not LIKE): ids and tokens may hold '_', which LIKE reads as a wildcard
     std::int64_t bytes = 0;
     {
@@ -763,26 +880,26 @@ std::int64_t SqliteMetadataStore::removeDerivedPrefix(const std::string &prefix)
 }
 
 std::int64_t SqliteMetadataStore::removeAllDerived() {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "DELETE FROM derived");
     s.step();
     return changes(db_);
 }
 
 void SqliteMetadataStore::healthCheck() const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "SELECT 1");
     s.step();
 }
 
 std::shared_ptr<MetadataStore> make(const config::Config &c) {
     if (c.metadataDriver == "sqlite") return std::make_shared<SqliteMetadataStore>(c.dbPath);
-    if (c.metadataDriver == "postgres") return std::make_shared<SqliteMetadataStore>(c.databaseUrl);
+    if (c.metadataDriver == "postgres") return std::make_shared<SqliteMetadataStore>(c.databaseUrl, c.pgPoolSize);
     throw MetadataError("unknown metadata driver '" + c.metadataDriver + "'");
 }
 
 bool SqliteMetadataStore::setAccess(const std::string &id, const std::string &access) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "UPDATE images SET access = ? WHERE id = ?");
     s.bind(1, access).bind(2, id);
     s.step();
@@ -790,7 +907,7 @@ bool SqliteMetadataStore::setAccess(const std::string &id, const std::string &ac
 }
 
 void SqliteMetadataStore::insertApp(const AppRecord &a) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("INSERT INTO apps (") + ACOLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?)").c_str());
     s.bind(1, a.id).bind(2, a.name).bind(3, a.permissions).bind(4, a.salt).bind(5, a.createdAt).bind(6, a.lastUsedAt);
     s.bind(7, a.revokedAt);
@@ -798,7 +915,7 @@ void SqliteMetadataStore::insertApp(const AppRecord &a) {
 }
 
 std::optional<AppRecord> SqliteMetadataStore::findApp(const std::string &id) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + ACOLUMNS + " FROM apps WHERE id = ?").c_str());
     s.bind(1, id);
     if (!s.step()) return std::nullopt;
@@ -806,7 +923,7 @@ std::optional<AppRecord> SqliteMetadataStore::findApp(const std::string &id) con
 }
 
 std::vector<AppRecord> SqliteMetadataStore::listApps() const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + ACOLUMNS + " FROM apps ORDER BY created_at DESC, id").c_str());
     std::vector<AppRecord> out;
     while (s.step()) out.push_back(readApp(s));
@@ -814,7 +931,7 @@ std::vector<AppRecord> SqliteMetadataStore::listApps() const {
 }
 
 bool SqliteMetadataStore::updateApp(const AppRecord &a) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "UPDATE apps SET name = ?, permissions = ?, salt = ?, revoked_at = ? WHERE id = ?");
     s.bind(1, a.name).bind(2, a.permissions).bind(3, a.salt).bind(4, a.revokedAt).bind(5, a.id);
     s.step();
@@ -822,7 +939,7 @@ bool SqliteMetadataStore::updateApp(const AppRecord &a) {
 }
 
 void SqliteMetadataStore::touchApp(const std::string &id, std::int64_t when) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "UPDATE apps SET last_used_at = ? WHERE id = ?");
     s.bind(1, when).bind(2, id);
     s.step();
@@ -830,7 +947,7 @@ void SqliteMetadataStore::touchApp(const std::string &id, std::int64_t when) {
 
 void SqliteMetadataStore::appendAudit(const std::vector<AuditEntry> &entries) {
     if (entries.empty()) return;
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     transaction(db_, [&] {
         for (const auto &e : entries) {
             Stmt s(db_, "INSERT INTO audit_log (at, actor, action, target, ip, detail) VALUES (?, ?, ?, ?, ?, ?)");
@@ -856,7 +973,7 @@ int bindAudit(Stmt &s, const AuditQuery &q) {
 }  // namespace
 
 std::vector<AuditEntry> SqliteMetadataStore::listAudit(const AuditQuery &q) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, ("SELECT id, at, actor, action, target, ip, detail FROM audit_log" + auditWhere(q) +
                  " ORDER BY id DESC LIMIT ? OFFSET ?")
                     .c_str());
@@ -878,7 +995,7 @@ std::vector<AuditEntry> SqliteMetadataStore::listAudit(const AuditQuery &q) cons
 }
 
 std::int64_t SqliteMetadataStore::countAudit(const AuditQuery &q) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, ("SELECT COUNT(*) FROM audit_log" + auditWhere(q)).c_str());
     bindAudit(s, q);
     s.step();
@@ -886,7 +1003,7 @@ std::int64_t SqliteMetadataStore::countAudit(const AuditQuery &q) const {
 }
 
 std::int64_t SqliteMetadataStore::pruneAudit(std::int64_t before) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "DELETE FROM audit_log WHERE at < ?");
     s.bind(1, before);
     s.step();
@@ -995,7 +1112,7 @@ std::vector<ImageRecord> SqliteMetadataStore::search(const SearchQuery &q) const
     std::string sort = "created_at";
     for (const char *c : sorts)
         if (q.sort == c) sort = c;
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Where w = searchWhere(q, isPg(db_));
     std::string dir = q.ascending ? " ASC" : " DESC";
     Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images" + w.sql + " ORDER BY " + sort + dir + ", id" + dir +
@@ -1009,7 +1126,7 @@ std::vector<ImageRecord> SqliteMetadataStore::search(const SearchQuery &q) const
 }
 
 std::int64_t SqliteMetadataStore::countSearch(const SearchQuery &q) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Where w = searchWhere(q, isPg(db_));
     Stmt s(db_, ("SELECT COUNT(*) FROM images" + w.sql).c_str());
     w.bind(s);
@@ -1018,7 +1135,7 @@ std::int64_t SqliteMetadataStore::countSearch(const SearchQuery &q) const {
 }
 
 bool SqliteMetadataStore::setFolder(const std::string &id, const std::string &folder) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "UPDATE images SET folder = ? WHERE id = ?");
     s.bind(1, folder).bind(2, id);
     s.step();
@@ -1026,7 +1143,7 @@ bool SqliteMetadataStore::setFolder(const std::string &id, const std::string &fo
 }
 
 std::int64_t SqliteMetadataStore::moveFolder(const std::string &from, const std::string &to) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     std::int64_t n = 0;
     transaction(db_, [&] {
         Stmt a(db_, "UPDATE images SET folder = ? WHERE folder = ?");
@@ -1045,7 +1162,7 @@ std::int64_t SqliteMetadataStore::moveFolder(const std::string &from, const std:
 }
 
 std::vector<FolderCount> SqliteMetadataStore::folders() const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "SELECT folder, COUNT(*) FROM images WHERE deleted_at = 0 GROUP BY folder ORDER BY folder");
     std::vector<FolderCount> out;
     while (s.step()) out.push_back(FolderCount{s.text(0), s.int64(1)});
@@ -1053,7 +1170,7 @@ std::vector<FolderCount> SqliteMetadataStore::folders() const {
 }
 
 void SqliteMetadataStore::setTags(const std::string &id, const std::vector<std::string> &tags) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     transaction(db_, [&] {
         Stmt d(db_, "DELETE FROM image_tags WHERE image_id = ?");
         d.bind(1, id);
@@ -1067,7 +1184,7 @@ void SqliteMetadataStore::setTags(const std::string &id, const std::vector<std::
 }
 
 void SqliteMetadataStore::addTags(const std::string &id, const std::vector<std::string> &tags) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     transaction(db_, [&] {
         for (const auto &t : tags) {
             Stmt a(db_, "INSERT OR IGNORE INTO image_tags (image_id, tag) VALUES (?, ?)");
@@ -1078,7 +1195,7 @@ void SqliteMetadataStore::addTags(const std::string &id, const std::vector<std::
 }
 
 void SqliteMetadataStore::removeTags(const std::string &id, const std::vector<std::string> &tags) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     transaction(db_, [&] {
         for (const auto &t : tags) {
             Stmt d(db_, "DELETE FROM image_tags WHERE image_id = ? AND tag = ?");
@@ -1089,7 +1206,7 @@ void SqliteMetadataStore::removeTags(const std::string &id, const std::vector<st
 }
 
 std::vector<std::pair<std::string, std::int64_t>> SqliteMetadataStore::tagCounts() const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "SELECT t.tag, COUNT(*) FROM image_tags t JOIN images i ON i.id = t.image_id WHERE i.deleted_at = 0 "
                 "GROUP BY t.tag ORDER BY t.tag");
     std::vector<std::pair<std::string, std::int64_t>> out;
@@ -1098,7 +1215,7 @@ std::vector<std::pair<std::string, std::int64_t>> SqliteMetadataStore::tagCounts
 }
 
 bool SqliteMetadataStore::setContext(const std::string &id, const std::string &json) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "UPDATE images SET context = ? WHERE id = ?");
     s.bind(1, json).bind(2, id);
     s.step();
@@ -1106,7 +1223,7 @@ bool SqliteMetadataStore::setContext(const std::string &id, const std::string &j
 }
 
 bool SqliteMetadataStore::setPlaceholder(const std::string &id, const std::string &dataUri) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "UPDATE images SET placeholder = ? WHERE id = ?");
     s.bind(1, dataUri).bind(2, id);
     s.step();
@@ -1115,7 +1232,7 @@ bool SqliteMetadataStore::setPlaceholder(const std::string &id, const std::strin
 
 std::vector<ImageRecord> SqliteMetadataStore::findByHash(const std::string &hash) const {
     if (hash.empty()) return {};
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images WHERE content_hash = ? AND deleted_at = 0 ORDER BY created_at").c_str());
     s.bind(1, hash);
     std::vector<ImageRecord> out;
@@ -1124,7 +1241,7 @@ std::vector<ImageRecord> SqliteMetadataStore::findByHash(const std::string &hash
 }
 
 void SqliteMetadataStore::upsertPreset(const PresetRecord &p) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     std::int64_t now = nowSecs();
     Stmt s(db_, "INSERT INTO presets (name, settings, created_at, updated_at) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(name) DO UPDATE SET settings = excluded.settings, updated_at = excluded.updated_at");
@@ -1133,7 +1250,7 @@ void SqliteMetadataStore::upsertPreset(const PresetRecord &p) {
 }
 
 std::optional<PresetRecord> SqliteMetadataStore::findPreset(const std::string &name) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + PCOLUMNS + " FROM presets WHERE name = ?").c_str());
     s.bind(1, name);
     if (!s.step()) return std::nullopt;
@@ -1141,7 +1258,7 @@ std::optional<PresetRecord> SqliteMetadataStore::findPreset(const std::string &n
 }
 
 std::vector<PresetRecord> SqliteMetadataStore::listPresets() const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + PCOLUMNS + " FROM presets ORDER BY name").c_str());
     std::vector<PresetRecord> out;
     while (s.step()) out.push_back(PresetRecord{s.text(0), s.text(1), s.int64(2), s.int64(3)});
@@ -1149,7 +1266,7 @@ std::vector<PresetRecord> SqliteMetadataStore::listPresets() const {
 }
 
 void SqliteMetadataStore::upsertMapping(const PresetRecord &p) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     std::int64_t now = nowSecs();
     Stmt s(db_, "INSERT INTO mappings (name, settings, created_at, updated_at) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(name) DO UPDATE SET settings = excluded.settings, updated_at = excluded.updated_at");
@@ -1158,7 +1275,7 @@ void SqliteMetadataStore::upsertMapping(const PresetRecord &p) {
 }
 
 std::optional<PresetRecord> SqliteMetadataStore::findMapping(const std::string &name) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + PCOLUMNS + " FROM mappings WHERE name = ?").c_str());
     s.bind(1, name);
     if (!s.step()) return std::nullopt;
@@ -1166,7 +1283,7 @@ std::optional<PresetRecord> SqliteMetadataStore::findMapping(const std::string &
 }
 
 std::vector<PresetRecord> SqliteMetadataStore::listMappings() const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + PCOLUMNS + " FROM mappings ORDER BY name").c_str());
     std::vector<PresetRecord> out;
     while (s.step()) out.push_back(PresetRecord{s.text(0), s.text(1), s.int64(2), s.int64(3)});
@@ -1174,7 +1291,7 @@ std::vector<PresetRecord> SqliteMetadataStore::listMappings() const {
 }
 
 bool SqliteMetadataStore::removeMapping(const std::string &name) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "DELETE FROM mappings WHERE name = ?");
     s.bind(1, name);
     s.step();
@@ -1182,7 +1299,7 @@ bool SqliteMetadataStore::removeMapping(const std::string &name) {
 }
 
 bool SqliteMetadataStore::removePreset(const std::string &name) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "DELETE FROM presets WHERE name = ?");
     s.bind(1, name);
     s.step();
@@ -1190,7 +1307,7 @@ bool SqliteMetadataStore::removePreset(const std::string &name) {
 }
 
 void SqliteMetadataStore::upsertNamedTransform(const NamedTransformRecord &n) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     std::int64_t now = nowSecs();
     Stmt s(db_, "INSERT INTO named_transforms (name, transformation, allow_unsigned, created_at, updated_at) VALUES (?, ?, ?, ?, ?) "
                 "ON CONFLICT(name) DO UPDATE SET transformation = excluded.transformation, "
@@ -1200,7 +1317,7 @@ void SqliteMetadataStore::upsertNamedTransform(const NamedTransformRecord &n) {
 }
 
 std::optional<NamedTransformRecord> SqliteMetadataStore::findNamedTransform(const std::string &name) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + NCOLUMNS + " FROM named_transforms WHERE name = ?").c_str());
     s.bind(1, name);
     if (!s.step()) return std::nullopt;
@@ -1208,7 +1325,7 @@ std::optional<NamedTransformRecord> SqliteMetadataStore::findNamedTransform(cons
 }
 
 std::vector<NamedTransformRecord> SqliteMetadataStore::listNamedTransforms() const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + NCOLUMNS + " FROM named_transforms ORDER BY name").c_str());
     std::vector<NamedTransformRecord> out;
     while (s.step()) out.push_back(NamedTransformRecord{s.text(0), s.text(1), s.int64(2) != 0, s.int64(3), s.int64(4)});
@@ -1216,7 +1333,7 @@ std::vector<NamedTransformRecord> SqliteMetadataStore::listNamedTransforms() con
 }
 
 bool SqliteMetadataStore::removeNamedTransform(const std::string &name) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "DELETE FROM named_transforms WHERE name = ?");
     s.bind(1, name);
     s.step();
@@ -1224,7 +1341,7 @@ bool SqliteMetadataStore::removeNamedTransform(const std::string &name) {
 }
 
 void SqliteMetadataStore::upsertWatermark(const WatermarkRecord &w) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     std::int64_t now = nowSecs();
     Stmt s(db_, "INSERT INTO watermarks (name, settings, created_at, updated_at) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(name) DO UPDATE SET settings = excluded.settings, updated_at = excluded.updated_at");
@@ -1233,7 +1350,7 @@ void SqliteMetadataStore::upsertWatermark(const WatermarkRecord &w) {
 }
 
 std::vector<WatermarkRecord> SqliteMetadataStore::listWatermarks() const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "SELECT name, settings, created_at, updated_at FROM watermarks ORDER BY name");
     std::vector<WatermarkRecord> out;
     while (s.step()) out.push_back(WatermarkRecord{s.text(0), s.text(1), s.int64(2), s.int64(3)});
@@ -1241,7 +1358,7 @@ std::vector<WatermarkRecord> SqliteMetadataStore::listWatermarks() const {
 }
 
 bool SqliteMetadataStore::removeWatermark(const std::string &name) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "DELETE FROM watermarks WHERE name = ?");
     s.bind(1, name);
     s.step();
@@ -1251,7 +1368,7 @@ bool SqliteMetadataStore::removeWatermark(const std::string &name) {
 // ---------------------------------------------------------------- AI analysis (Stage 10d)
 
 bool SqliteMetadataStore::setAnalysis(const std::string &id, int version, const std::string &analysis, const std::string &ocrText) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "UPDATE images SET analysis = ?, ocr_text = ? WHERE id = ? AND version = ?");
     s.bind(1, analysis).bind(2, ocrText).bind(3, id).bind(4, std::int64_t{version});
     s.step();
@@ -1262,7 +1379,7 @@ bool SqliteMetadataStore::setAnalysis(const std::string &id, int version, const 
 
 bool SqliteMetadataStore::setModeration(const std::string &id, const std::string &status, const std::string &by,
                                         std::int64_t at, const std::string &reason) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "UPDATE images SET moderation = ?, moderated_by = ?, moderated_at = ?, moderation_reason = ? WHERE id = ?");
     s.bind(1, status).bind(2, by).bind(3, at).bind(4, reason).bind(5, id);
     s.step();
@@ -1270,7 +1387,7 @@ bool SqliteMetadataStore::setModeration(const std::string &id, const std::string
 }
 
 std::vector<ImageRecord> SqliteMetadataStore::moderatedBefore(const std::string &status, std::int64_t before, int limit) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + COLUMNS +
                  " FROM images WHERE deleted_at = 0 AND moderation = ? AND moderated_at < ? ORDER BY moderated_at, id LIMIT ?")
                     .c_str());
@@ -1321,7 +1438,7 @@ WebhookDelivery readDelivery(const Stmt &s) {
 }  // namespace
 
 void SqliteMetadataStore::upsertWebhook(const WebhookRecord &w) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("INSERT INTO webhooks (") + WCOLUMNS +
                  ") VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET url = excluded.url, events = excluded.events, "
                  "enabled = excluded.enabled, description = excluded.description, salt = excluded.salt, "
@@ -1333,7 +1450,7 @@ void SqliteMetadataStore::upsertWebhook(const WebhookRecord &w) {
 }
 
 std::optional<WebhookRecord> SqliteMetadataStore::findWebhook(const std::string &id) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + WCOLUMNS + " FROM webhooks WHERE id = ?").c_str());
     s.bind(1, id);
     if (!s.step()) return std::nullopt;
@@ -1341,7 +1458,7 @@ std::optional<WebhookRecord> SqliteMetadataStore::findWebhook(const std::string 
 }
 
 std::vector<WebhookRecord> SqliteMetadataStore::listWebhooks() const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + WCOLUMNS + " FROM webhooks ORDER BY created_at, id").c_str());
     std::vector<WebhookRecord> out;
     while (s.step()) out.push_back(readWebhook(s));
@@ -1349,7 +1466,7 @@ std::vector<WebhookRecord> SqliteMetadataStore::listWebhooks() const {
 }
 
 bool SqliteMetadataStore::removeWebhook(const std::string &id) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     bool changed = false;
     transaction(db_, [&] {
         {
@@ -1372,7 +1489,7 @@ bool SqliteMetadataStore::removeWebhook(const std::string &id) {
 
 void SqliteMetadataStore::insertDeliveries(std::vector<WebhookDelivery> &deliveries) {
     if (deliveries.empty()) return;
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     transaction(db_, [&] {
         for (auto &d : deliveries) {
             Stmt s(db_,
@@ -1395,7 +1512,7 @@ void SqliteMetadataStore::insertDeliveries(std::vector<WebhookDelivery> &deliver
 }
 
 std::vector<WebhookDelivery> SqliteMetadataStore::dueDeliveries(std::int64_t now, int limit) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + DCOLUMNS +
                  " FROM webhook_deliveries WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at, id LIMIT ?")
                     .c_str());
@@ -1406,7 +1523,7 @@ std::vector<WebhookDelivery> SqliteMetadataStore::dueDeliveries(std::int64_t now
 }
 
 void SqliteMetadataStore::recordAttempt(const WebhookDelivery &d, const WebhookAttempt &a) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     transaction(db_, [&] {
         Stmt u(db_,
                "UPDATE webhook_deliveries SET status = ?, attempts = ?, next_attempt_at = ?, last_status = ?, last_error = ?, "
@@ -1427,7 +1544,7 @@ void SqliteMetadataStore::recordAttempt(const WebhookDelivery &d, const WebhookA
 }
 
 std::optional<WebhookDelivery> SqliteMetadataStore::findDelivery(std::int64_t id) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + DCOLUMNS + " FROM webhook_deliveries WHERE id = ?").c_str());
     s.bind(1, id);
     if (!s.step()) return std::nullopt;
@@ -1435,7 +1552,7 @@ std::optional<WebhookDelivery> SqliteMetadataStore::findDelivery(std::int64_t id
 }
 
 std::vector<WebhookDelivery> SqliteMetadataStore::listDeliveries(const std::string &webhookId, int limit, int offset) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     std::string where = webhookId.empty() ? "" : " WHERE webhook_id = ?";
     Stmt s(db_, (std::string("SELECT ") + DCOLUMNS + " FROM webhook_deliveries" + where + " ORDER BY id DESC LIMIT ? OFFSET ?").c_str());
     int i = 1;
@@ -1447,7 +1564,7 @@ std::vector<WebhookDelivery> SqliteMetadataStore::listDeliveries(const std::stri
 }
 
 std::int64_t SqliteMetadataStore::countDeliveries(const std::string &webhookId) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     std::string where = webhookId.empty() ? "" : " WHERE webhook_id = ?";
     Stmt s(db_, ("SELECT COUNT(*) FROM webhook_deliveries" + where).c_str());
     if (!webhookId.empty()) s.bind(1, webhookId);
@@ -1456,7 +1573,7 @@ std::int64_t SqliteMetadataStore::countDeliveries(const std::string &webhookId) 
 }
 
 std::vector<WebhookAttempt> SqliteMetadataStore::listAttempts(std::int64_t deliveryId) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "SELECT delivery_id, at, status, error, duration_ms FROM webhook_attempts WHERE delivery_id = ? ORDER BY at, rowid");
     s.bind(1, deliveryId);
     std::vector<WebhookAttempt> out;
@@ -1465,7 +1582,7 @@ std::vector<WebhookAttempt> SqliteMetadataStore::listAttempts(std::int64_t deliv
 }
 
 bool SqliteMetadataStore::resetDelivery(std::int64_t id, std::int64_t when) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "UPDATE webhook_deliveries SET status = 'pending', next_attempt_at = ?, attempts = 0 WHERE id = ?");
     s.bind(1, when).bind(2, id);
     s.step();
@@ -1473,7 +1590,7 @@ bool SqliteMetadataStore::resetDelivery(std::int64_t id, std::int64_t when) {
 }
 
 std::int64_t SqliteMetadataStore::pruneDeliveries(std::int64_t before) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     std::int64_t removed = 0;
     transaction(db_, [&] {
         {
@@ -1513,7 +1630,7 @@ SessionRecord readSession(const Stmt &s) {
 }  // namespace
 
 void SqliteMetadataStore::insertSession(const SessionRecord &r) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("INSERT INTO sessions (") + SCOLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").c_str());
     s.bind(1, r.tokenHash).bind(2, r.actor).bind(3, r.salt).bind(4, r.csrf).bind(5, r.ip).bind(6, r.userAgent);
     s.bind(7, r.createdAt).bind(8, r.lastSeenAt).bind(9, r.expiresAt).bind(10, r.kind.empty() ? std::string("login") : r.kind);
@@ -1521,7 +1638,7 @@ void SqliteMetadataStore::insertSession(const SessionRecord &r) {
 }
 
 std::optional<SessionRecord> SqliteMetadataStore::findSession(const std::string &tokenHash) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, (std::string("SELECT ") + SCOLUMNS + " FROM sessions WHERE token_hash = ?").c_str());
     s.bind(1, tokenHash);
     if (!s.step()) return std::nullopt;
@@ -1529,14 +1646,14 @@ std::optional<SessionRecord> SqliteMetadataStore::findSession(const std::string 
 }
 
 void SqliteMetadataStore::touchSession(const std::string &tokenHash, std::int64_t when) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "UPDATE sessions SET last_seen_at = ? WHERE token_hash = ? AND last_seen_at < ?");
     s.bind(1, when).bind(2, tokenHash).bind(3, when);
     s.step();
 }
 
 bool SqliteMetadataStore::removeSession(const std::string &tokenHash) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "DELETE FROM sessions WHERE token_hash = ?");
     s.bind(1, tokenHash);
     s.step();
@@ -1544,7 +1661,7 @@ bool SqliteMetadataStore::removeSession(const std::string &tokenHash) {
 }
 
 std::int64_t SqliteMetadataStore::removeSessionsOf(const std::string &actor) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "DELETE FROM sessions WHERE actor = ?");
     s.bind(1, actor);
     s.step();
@@ -1552,7 +1669,7 @@ std::int64_t SqliteMetadataStore::removeSessionsOf(const std::string &actor) {
 }
 
 std::int64_t SqliteMetadataStore::pruneSessions(std::int64_t now, std::int64_t idleBefore) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "DELETE FROM sessions WHERE expires_at <= ? OR (kind = 'login' AND last_seen_at < ?)");
     s.bind(1, now).bind(2, idleBefore);
     s.step();
@@ -1560,7 +1677,7 @@ std::int64_t SqliteMetadataStore::pruneSessions(std::int64_t now, std::int64_t i
 }
 
 void SqliteMetadataStore::trimSessions(const std::string &actor, int keep, const std::string &kind) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_,
            "DELETE FROM sessions WHERE actor = ? AND kind = ? AND token_hash NOT IN "
            "(SELECT token_hash FROM sessions WHERE actor = ? AND kind = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)");
@@ -1569,7 +1686,7 @@ void SqliteMetadataStore::trimSessions(const std::string &actor, int keep, const
 }
 
 LibraryStats SqliteMetadataStore::libraryStats(std::int64_t since) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     LibraryStats st;
     {
         Stmt s(db_,
@@ -1629,7 +1746,7 @@ LibraryStats SqliteMetadataStore::libraryStats(std::int64_t since) const {
 }
 
 std::vector<std::string> SqliteMetadataStore::renameTag(const std::string &from, const std::string &to) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     std::vector<std::string> ids;
     transaction(db_, [&] {
         {
@@ -1651,7 +1768,7 @@ std::vector<std::string> SqliteMetadataStore::renameTag(const std::string &from,
 }
 
 std::vector<std::string> SqliteMetadataStore::removeTag(const std::string &tag) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     std::vector<std::string> ids;
     transaction(db_, [&] {
         {
@@ -1668,7 +1785,7 @@ std::vector<std::string> SqliteMetadataStore::removeTag(const std::string &tag) 
 
 void SqliteMetadataStore::addUsage(const std::vector<UsageRow> &rows) {
     if (rows.empty()) return;
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     transaction(db_, [&] {
         for (const auto &r : rows) {
             Stmt s(db_,
@@ -1686,7 +1803,7 @@ void SqliteMetadataStore::addUsage(const std::vector<UsageRow> &rows) {
 }
 
 std::vector<UsageRow> SqliteMetadataStore::usageSince(const std::string &day) const {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_,
            "SELECT day, actor, api_calls, uploads, upload_bytes, deliveries, renders, cache_hits, bytes_served "
            "FROM usage_daily WHERE day >= ? ORDER BY day, actor");
@@ -1709,7 +1826,7 @@ std::vector<UsageRow> SqliteMetadataStore::usageSince(const std::string &day) co
 }
 
 std::int64_t SqliteMetadataStore::pruneUsage(const std::string &beforeDay) {
-    std::lock_guard<std::mutex> lk(m_);
+    Lease lk(db_, m_);
     Stmt s(db_, "DELETE FROM usage_daily WHERE day < ?");
     s.bind(1, beforeDay);
     s.step();

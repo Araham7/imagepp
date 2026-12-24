@@ -163,6 +163,20 @@ async def run(p, view):
     assert await video.evaluate('v => v.muted'), 'm does not mute'
     await page.keyboard.press('m')
     await expect(page.locator('[data-testid=video-bar]')).to_have_attribute('aria-valuemax', '3')
+    # 0.22.0: the hover picture comes from one sheet of timeline pictures (fl_sprite + its WebVTT)
+    bar = page.locator('[data-testid=video-bar]')
+    box = await bar.bounding_box()
+    sprite = page.locator('[data-testid=video-sprite]')
+    for _ in range(100):
+        await page.mouse.move(box['x'] + box['width'] * 0.7, box['y'] + box['height'] / 2)
+        await page.mouse.move(box['x'] + box['width'] * 0.75, box['y'] + box['height'] / 2)
+        if await sprite.count():
+            break
+        await page.wait_for_timeout(200)
+    await expect(sprite).to_be_visible()
+    style = await sprite.get_attribute('style')
+    assert 'fl_sprite' in style and 'background-position' in style, style
+    ok(f'{w}px: hovering the timeline shows a picture from the sprite sheet (no ffmpeg run per position)')
     await player.hover()
     await page.locator('[data-testid=video-quality]').click()
     await expect(page.locator('[data-testid=quality-original]')).to_be_visible()

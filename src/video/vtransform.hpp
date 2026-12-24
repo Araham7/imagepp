@@ -44,13 +44,19 @@ struct VideoTransform {
     int volume = 0;              // percent change: -100 (silent) .. 400
     bool mute = false;           // ac_none
     bool waveform = false;       // fl_waveform
+    bool sprite = false;         // fl_sprite: a sheet of small pictures for a player's timeline (0.22.0)
     std::string color;           // waveform colour
     std::string streaming;       // "" | hls | dash
     bool noWatermark = false;    // fl_no_watermark
     std::vector<std::string> layerComponents;  // "l_logo,g_south_east,o_60" ... (image layer syntax)
     std::string imageText;       // poster / waveform: the options for the image renderer
+    // c_fill with g_face / g_faces / g_auto: the crop's centre found in the frames (0..1 of the frame
+    // after a_; -1 = none, then center). Set by the job (video/focus.hpp), not part of canonical():
+    // it follows from the file and the text.
+    double focusX = -1, focusY = -1;
 
-    bool isPicture() const { return waveform || format == "jpg" || format == "png" || format == "webp" || format == "avif"; }
+    bool isPicture() const { return !sprite && (waveform || format == "jpg" || format == "png" || format == "webp" || format == "avif"); }
+    bool isSprite() const { return sprite; }
     bool isAudioOut() const;
     bool isStreaming() const { return !streaming.empty(); }
     std::string canonical() const;  // stable text: same result -> same text (cache key)
@@ -64,6 +70,20 @@ struct Output {
     int width = 0, height = 0;  // video outputs: final frame size
 };
 Output outputOf(const VideoTransform &t, const Probe &source);
+
+// fl_sprite (0.22.0): pictures every intervalMs, `columns` side by side, as many rows as needed
+//   /img/fl_sprite/<id>          the sheet (JPEG; f_webp / f_png, q_, w_ = width of one picture, 40..480)
+//   /img/fl_sprite,f_vtt/<id>    WebVTT: which part of the sheet shows which time (#xywh=), for players
+// One ffmpeg run makes the whole sheet, so a timeline preview costs one request, not one per position.
+struct SpriteLayout {
+    std::int64_t intervalMs = 1000;
+    int count = 1, columns = 1, rows = 1;
+    int width = 160, height = 90;  // one picture
+    std::string header() const;    // X-Sprite: interval=2000;count=28;columns=10;rows=3;width=160;height=90
+};
+SpriteLayout spriteLayout(const VideoTransform &t, const Probe &source);
+// the WebVTT text: one cue per picture, pointing at spriteUrl#xywh=x,y,w,h
+std::string spriteVtt(const SpriteLayout &l, std::int64_t durationMs, const std::string &spriteUrl);
 
 // time of the poster frame: so_, else a tenth of the way in (at most 5 s)
 std::int64_t posterTimeMs(const VideoTransform &t, const Probe &source);

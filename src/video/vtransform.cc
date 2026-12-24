@@ -134,6 +134,11 @@ VideoTransform parseVideoTransform(const std::string &text, const Probe &src, in
             } else if (k == "co") t.color = color("co_", v);
             else if (k == "f") {
                 std::string f = v == "jpeg" ? "jpg" : v;
+                if (f == "vtt") {  // fl_sprite's WebVTT (checked below)
+                    t.format = "vtt";
+                    imageToo = false;
+                    continue;
+                }
                 if (f == "auto") f = src.kind == "video" ? "mp4" : "mp3";
                 if (f == "hls" || f == "m3u8" || f == "dash" || f == "mpd") throw VideoTransformError("streaming is sp_hls / sp_dash");
                 if (!videoOut().count(f) && !audioOut().count(f) && !pictureOut().count(f))
@@ -197,6 +202,7 @@ VideoTransform parseVideoTransform(const std::string &text, const Probe &src, in
             } else if (k == "fl") {
                 for (const auto &flag : split(v, '.')) {
                     if (flag == "waveform") t.waveform = true;
+                    else if (flag == "sprite") t.sprite = true;
                     else if (flag == "no_watermark") t.noWatermark = true;
                     else if (flag != "animated") throw VideoTransformError("fl_" + flag + " is not a video flag");
                 }
@@ -223,6 +229,26 @@ VideoTransform parseVideoTransform(const std::string &text, const Probe &src, in
         }
     }
 
+    if (t.sprite) {
+        if (src.kind != "video") throw VideoTransformError("fl_sprite is for videos");
+        if (t.waveform) throw VideoTransformError("fl_sprite and fl_waveform don't go together");
+        if (t.height || !t.crop.empty() || !t.gravity.empty() || !t.background.empty() || t.bitrate || t.fps || t.startMs >= 0 ||
+            t.endMs >= 0 || t.durationMs >= 0 || t.angle || t.grayscale || t.volume || t.mute || !t.videoCodec.empty() ||
+            t.isStreaming() || !t.layerComponents.empty() || !t.color.empty())
+            throw VideoTransformError("fl_sprite takes only w_ (the width of one picture), q_ and f_ (jpg, webp, png or vtt)");
+        for (const auto &comp : comps)
+            for (const auto &p : split(comp, ','))
+                if (p.rfind("r_", 0) == 0 || p.rfind("bo_", 0) == 0 || p.rfind("e_", 0) == 0 || p.rfind("o_", 0) == 0 ||
+                    p.rfind("x_", 0) == 0 || p.rfind("y_", 0) == 0 || p.rfind("d_", 0) == 0 || p.rfind("dpr_", 0) == 0)
+                    throw VideoTransformError("fl_sprite takes only w_ (the width of one picture), q_ and f_ (jpg, webp, png or vtt)");
+        if (t.width && (t.width < 40 || t.width > 480)) throw VideoTransformError("w_ with fl_sprite must be 40..480 (one picture)");
+        if (t.format.empty()) t.format = "jpg";
+        if (t.format != "jpg" && t.format != "webp" && t.format != "png" && t.format != "vtt")
+            throw VideoTransformError("fl_sprite makes jpg, webp or png (or f_vtt)");
+        t.imageText.clear();
+        return t;
+    }
+    if (t.format == "vtt") throw VideoTransformError("f_vtt goes with fl_sprite (the timeline pictures)");
     bool picture = t.isPicture();
     if (t.waveform && !t.format.empty() && !pictureOut().count(t.format))
         throw VideoTransformError("fl_waveform makes a picture: f_ must be png, jpg, webp or avif");
@@ -321,6 +347,7 @@ std::string VideoTransform::canonical() const {
     add("vol", volume ? std::to_string(volume) : "");
     add("mute", mute ? "1" : "");
     add("wave", waveform ? "1" : "");
+    add("sprite", sprite ? "1" : "");
     add("co", color);
     add("sp", streaming);
     add("nowm", noWatermark ? "1" : "");
@@ -334,9 +361,54 @@ std::int64_t posterTimeMs(const VideoTransform &t, const Probe &src) {
     return std::min<std::int64_t>(5000, src.durationMs / 10);
 }
 
+SpriteLayout spriteLayout(const VideoTransform &t, const Probe &src) {
+    SpriteLayout l;
+    std::int64_t dur = std::max<std::int64_t>(1, src.durationMs);
+    // at most 100 pictures: every second for short videos, longer steps for long ones (whole seconds)
+    l.intervalMs = std::max<std::int64_t>(1000, (dur / 100 + 999) / 1000 * 1000);
+    while ((dur + l.intervalMs - 1) / l.intervalMs > 100) l.intervalMs += 1000;
+    l.count = static_cast<int>(std::max<std::int64_t>(1, (dur + l.intervalMs - 1) / l.intervalMs));
+    l.columns = std::min(10, l.count);
+    l.rows = (l.count + l.columns - 1) / l.columns;
+    int sw = std::max(2, src.width), sh = std::max(2, src.height);
+    l.width = even(std::min(t.width ? t.width : 160, sw));
+    l.height = even(static_cast<double>(l.width) * sh / sw);
+    return l;
+}
+
+std::string SpriteLayout::header() const {
+    return "interval=" + std::to_string(intervalMs) + ";count=" + std::to_string(count) + ";columns=" + std::to_string(columns) +
+           ";rows=" + std::to_string(rows) + ";width=" + std::to_string(width) + ";height=" + std::to_string(height);
+}
+
+std::string spriteVtt(const SpriteLayout &l, std::int64_t durationMs, const std::string &url) {
+    auto stamp = [](std::int64_t ms) {
+        char b[32];
+        std::snprintf(b, sizeof b, "%02lld:%02lld:%02lld.%03lld", static_cast<long long>(ms / 3600000), static_cast<long long>(ms / 60000 % 60),
+                      static_cast<long long>(ms / 1000 % 60), static_cast<long long>(ms % 1000));
+        return std::string(b);
+    };
+    std::string out = "WEBVTT\n";
+    for (int i = 0; i < l.count; i++) {
+        std::int64_t from = i * l.intervalMs, to = std::min<std::int64_t>((i + 1) * l.intervalMs, std::max<std::int64_t>(durationMs, from + 1));
+        int x = (i % l.columns) * l.width, y = (i / l.columns) * l.height;
+        out += "\n" + stamp(from) + " --> " + stamp(to) + "\n" + url + "#xywh=" + std::to_string(x) + "," + std::to_string(y) + "," +
+               std::to_string(l.width) + "," + std::to_string(l.height) + "\n";
+    }
+    return out;
+}
+
 Output outputOf(const VideoTransform &t, const Probe &src) {
     Output o;
     o.format = t.format;
+    if (t.sprite) {  // the sheet; width / height = one picture (layers / watermarks are drawn on each)
+        auto l = spriteLayout(t, src);
+        o.ext = t.format == "vtt" ? "vtt" : t.format;
+        o.mime = t.format == "vtt" ? "text/vtt" : t.format == "jpg" ? "image/jpeg" : "image/" + t.format;
+        o.width = l.width;
+        o.height = l.height;
+        return o;
+    }
     if (t.format == "mp4") o.ext = "mp4", o.mime = "video/mp4", o.muxer = "mp4";
     else if (t.format == "webm") o.ext = "webm", o.mime = "video/webm", o.muxer = "webm";
     else if (t.format == "mp3") o.ext = "mp3", o.mime = "audio/mpeg", o.muxer = "mp3";
@@ -429,6 +501,14 @@ std::vector<std::string> ffmpegArgs(const VideoTransform &t, const Probe &src, c
         if (g.find("east") != std::string::npos) x = "iw-ow";
         if (g.find("north") != std::string::npos) y = "0";
         if (g.find("south") != std::string::npos) y = "ih-oh";
+        if (t.focusX >= 0 && t.focusY >= 0) {  // g_face / g_faces / g_auto: around the point found in the frames
+            auto at = [](double f, int full, int part) {
+                int v = static_cast<int>(std::lround(f * full - part / 2.0));
+                return std::to_string(std::clamp(v, 0, std::max(0, full - part)) / 2 * 2);
+            };
+            x = at(t.focusX, cw, W);
+            y = at(t.focusY, ch, H);
+        }
         f.push_back("crop=" + std::to_string(W) + ":" + std::to_string(H) + ":" + x + ":" + y);
     } else if (crop == "pad" && t.width && t.height) {
         double s = std::min(W / sw, H / sh);

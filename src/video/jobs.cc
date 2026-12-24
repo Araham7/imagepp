@@ -8,6 +8,9 @@
 #include <regex>
 #include <sstream>
 
+#include <vipspp/vipspp.hpp>
+
+#include "video/focus.hpp"
 #include "video/vtransform.hpp"
 
 namespace fs = std::filesystem;
@@ -93,8 +96,16 @@ void storeTree(cache::TransformCache &cache, const std::string &dir, const std::
     }
 }
 
+// how long the result is (what ffmpeg's out_time grows towards): the trim, else the rest of the file
+std::int64_t resultLengthMs(const VideoTransform &t, const Probe &p) {
+    std::int64_t start = std::max<std::int64_t>(0, t.startMs);
+    std::int64_t rest = std::max<std::int64_t>(0, p.durationMs - start);
+    std::int64_t len = t.durationMs > 0 ? t.durationMs : t.endMs > 0 ? t.endMs - start : rest;
+    return rest > 0 ? std::min(len, rest) : len;
+}
+
 void package(const JobSpec &s, const Probe &p, const VideoTransform &t, const std::string &in, cache::TransformCache &cache,
-             const std::string &overlay) {
+             const std::string &overlay, const std::function<void(double)> &onFraction) {
     const std::string &mode = t.streaming;
     TempDir dir;
     auto rungs = ladder(p);
@@ -146,7 +157,7 @@ void package(const JobSpec &s, const Probe &p, const VideoTransform &t, const st
                            "init-$RepresentationID$.m4s", "-media_seg_name", "chunk-$RepresentationID$-$Number%05d$.m4s",
                            dir.path() + "/manifest.mpd"});
     }
-    run(a);
+    runWithProgress(a, resultLengthMs(t, p), onFraction);
 
     // the main file points at the package's own URL path (it is served from another address)
     std::string mainName = mode == "hls" ? "master.m3u8" : "manifest.mpd";
@@ -202,9 +213,15 @@ MediaJobs::MediaJobs(std::shared_ptr<storage::Storage> storage, std::shared_ptr<
                 running_[spec.key] = e;
             }
             process(spec, [&](int pct) {
-                std::lock_guard<std::mutex> lk(m_);
-                known_[spec.key].progress = pct;
-                if (running_.count(spec.key)) running_[spec.key].progress = pct;
+                {
+                    std::lock_guard<std::mutex> lk(m_);
+                    known_[spec.key].progress = pct;
+                    if (running_.count(spec.key)) running_[spec.key].progress = pct;
+                }
+                try {
+                    job.updateProgress(pct);  // kept with the job: other servers (REDIS_URL) see it too
+                } catch (const std::exception &) {
+                }
             });
             std::lock_guard<std::mutex> lk(m_);
             known_[spec.key] = {State::Done, "", 100, std::chrono::steady_clock::now()};
@@ -273,13 +290,59 @@ void MediaJobs::process(const JobSpec &s, const std::function<void(int)> &progre
         overlay = std::make_shared<TempFile>("png");
         writeFile(overlay->path(), *o);
     }
-    if (t.isStreaming()) {
-        package(s, probe, t, src.path, *cache_, overlay ? overlay->path() : "");
+    // 5 % when the file is here, then ffmpeg's own progress (its output time against the result's
+    // length) up to 95 %, 100 % when the result is kept
+    int lastPct = 5;
+    auto onFraction = [&](double f) {
+        int pct = 5 + static_cast<int>(f * 90);
+        if (!progress || pct <= lastPct) return;
+        lastPct = pct;
+        progress(pct);
+    };
+    if (t.isSprite()) {  // fl_sprite: every picture of the timeline in one sheet, one ffmpeg run (0.22.0)
+        auto l = spriteLayout(t, probe);
+        std::string chain = "[0:V:0]fps=1000/" + std::to_string(l.intervalMs) + ",scale=" + std::to_string(l.width) + ":" +
+                            std::to_string(l.height) + ",setsar=1";
+        std::string tile = "tile=" + std::to_string(l.columns) + "x" + std::to_string(l.rows);
+        std::vector<std::string> a = {"-protocol_whitelist", "file", "-f", probe.demuxer, "-i", src.path};
+        if (overlay) {
+            a.insert(a.end(), {"-protocol_whitelist", "file", "-f", "png_pipe", "-i", overlay->path()});
+            chain += "[v];[v][1:v]overlay=0:0:format=auto," + tile + "[o]";  // watermarks on every picture
+        } else
+            chain += "," + tile + "[o]";
+        TempFile sheet("png");
+        a.insert(a.end(), {"-filter_complex", chain, "-map", "[o]", "-frames:v", "1", "-an", "-sn", "-dn", "-map_metadata", "-1", "-f", "image2",
+                           "-c:v", "png", sheet.path()});
+        runWithProgress(a, std::max<std::int64_t>(1, probe.durationMs), onFraction);
+        if (progress) progress(95);
+        std::string bytes;
+        try {
+            auto img = vipspp::Image::load(readFile(sheet.path()));
+            int q = t.quality ? t.quality : 70;
+            if (t.format == "webp") bytes = img.webp({.quality = q}).toBuffer();
+            else if (t.format == "png") bytes = img.png({.compression = 6}).toBuffer();
+            else bytes = img.jpeg({.quality = q, .progressive = false}).toBuffer();
+        } catch (const vipspp::Error &e) {
+            throw MediaError(422, std::string("The timeline pictures could not be made: ") + e.what());
+        }
+        cache_->store(s.key, s.imageId, bytes);
         return;
+    }
+    if (t.isStreaming()) {
+        package(s, probe, t, src.path, *cache_, overlay ? overlay->path() : "", onFraction);
+        if (progress) progress(99);
+        return;
+    }
+    if (needsFocus(t)) {  // g_face / g_faces / g_auto: find the crop's centre in a few frames (0.22.0)
+        if (auto f = findFocus(src.path, probe, t)) {
+            auto p = turned(*f, t.angle);
+            t.focusX = p.x;
+            t.focusY = p.y;
+        }
     }
     auto out = outputOf(t, probe);
     TempFile result(out.ext);
-    run(ffmpegArgs(t, probe, src.path, overlay ? overlay->path() : "", result.path()));
+    runWithProgress(ffmpegArgs(t, probe, src.path, overlay ? overlay->path() : "", result.path()), resultLengthMs(t, probe), onFraction);
     if (progress) progress(95);
     std::error_code ec;
     if (fs::file_size(result.path(), ec) == 0) throw MediaError(422, "ffmpeg made an empty file");
@@ -295,20 +358,40 @@ MediaJobs::Status MediaJobs::status(const std::string &key) {
 
 MediaJobs::Status MediaJobs::request(const JobSpec &spec) {
     if (cache_->lookupAny(spec.key)) return {State::Done, "", 100};
-    bool recheck = false;
+    bool recheck = false, peek = false;
     {
         std::lock_guard<std::mutex> lk(m_);
         auto it = known_.find(spec.key);
-        auto age = it == known_.end() ? std::chrono::hours(1) : std::chrono::steady_clock::now() - it->second.at;
+        auto now = std::chrono::steady_clock::now();
+        auto age = it == known_.end() ? std::chrono::hours(1) : now - it->second.at;
         if (it != known_.end() && it->second.state == State::Failed && age < std::chrono::seconds(60))
             return {State::Failed, it->second.error, 0};
         if (it != known_.end() && it->second.state == State::Pending && age < std::chrono::hours(2)) {
-            if (age < std::chrono::seconds(60)) return {State::Pending, "", it->second.progress};
-            recheck = true;  // a minute on: is the job really still in the queue?
+            if (age < std::chrono::seconds(60)) {
+                // shared Redis queue: the job may run on another server, whose progress only the queue knows
+                // (asked at most every 2 s per key)
+                if (backend_ != "redis" || running_.count(spec.key) || now - it->second.peekedAt < std::chrono::seconds(2))
+                    return {State::Pending, "", it->second.progress};
+                it->second.peekedAt = now;
+                peek = true;
+            } else
+                recheck = true;  // a minute on: is the job really still in the queue?
         } else {
             if (it != known_.end() && it->second.state == State::Done) known_.erase(it);  // evicted from the cache since
             known_[spec.key] = {State::Pending, "", 0, std::chrono::steady_clock::now()};
         }
+    }
+    if (peek) {
+        int pct = 0;
+        try {
+            auto j = queue_->getJob(spec.key);
+            if (j && j->progress.isNumeric()) pct = std::clamp(j->progress.asInt(), 0, 99);
+        } catch (const std::exception &) {
+        }
+        std::lock_guard<std::mutex> lk(m_);
+        auto &k = known_[spec.key];
+        k.progress = std::max(k.progress, pct);
+        return {State::Pending, "", k.progress};
     }
     if (recheck) {
         // several servers share a Redis queue, but each one only hears of its own jobs: a job that failed on
@@ -370,9 +453,10 @@ std::vector<MediaJobs::Entry> MediaJobs::list(std::size_t recent) {
             e.queuedAt = j.timestamp;
             e.startedAt = j.processedOn;
             e.spec = j.data;
+            if (j.progress.isNumeric()) e.progress = std::clamp(j.progress.asInt(), 0, 100);  // any server's
             std::lock_guard<std::mutex> lk(m_);
             auto k = known_.find(e.key);
-            if (k != known_.end()) e.progress = k->second.progress;
+            if (k != known_.end()) e.progress = std::max(e.progress, k->second.progress);
             out.push_back(std::move(e));
         }
     }

@@ -2,6 +2,7 @@
 
 #include <express/express.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <random>
 #include <set>
@@ -54,8 +56,10 @@ struct Result {
     std::string out, err;
 };
 
-// fork + exec with limits; stdout / stderr collected (each capped), killed after timeoutMs
-Result spawn(const std::string &program, const std::vector<std::string> &args, int timeoutMs, std::size_t maxOut) {
+// fork + exec with limits; stdout / stderr collected (each capped), killed after timeoutMs. With
+// onLine, stdout is not kept but handed over line by line (ffmpeg -progress pipe:1)
+Result spawn(const std::string &program, const std::vector<std::string> &args, int timeoutMs, std::size_t maxOut,
+             const std::function<void(std::string_view)> &onLine = {}) {
     Result r;
     std::vector<std::string> all;
     all.push_back(program);
@@ -97,6 +101,7 @@ Result spawn(const std::string &program, const std::vector<std::string> &args, i
     pollfd fds[2] = {{outPipe[0], POLLIN, 0}, {errPipe[0], POLLIN, 0}};
     int open = 2;
     char buf[65536];
+    std::string pending;  // onLine: the start of a line not finished yet
     while (open > 0) {
         auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
         if (left <= 0) {
@@ -117,6 +122,17 @@ Result spawn(const std::string &program, const std::vector<std::string> &args, i
                 close(fds[i].fd);
                 fds[i].fd = -1;
                 open--;
+                continue;
+            }
+            if (i == 0 && onLine) {
+                pending.append(buf, static_cast<std::size_t>(got));
+                std::size_t start = 0, nl;
+                while ((nl = pending.find('\n', start)) != std::string::npos) {
+                    onLine(std::string_view(pending).substr(start, nl - start));
+                    start = nl + 1;
+                }
+                pending.erase(0, start);
+                if (pending.size() > 4096) pending.clear();  // not ffmpeg's progress lines
                 continue;
             }
             std::string &dst = i == 0 ? r.out : r.err;
@@ -390,6 +406,43 @@ Probe probe(const std::string &path, const Sniff &s) {
 }
 
 void run(const std::vector<std::string> &args, int timeoutMs) { runOutput(args, timeoutMs); }
+
+std::optional<std::int64_t> progressTimeUs(std::string_view line) {
+    // "out_time_us=1234567" (newer ffmpeg) or "out_time_ms=1234567" (also microseconds, the old name)
+    for (std::string_view k : {std::string_view("out_time_us="), std::string_view("out_time_ms=")}) {
+        if (line.substr(0, k.size()) != k) continue;
+        auto v = line.substr(k.size());
+        if (v.empty() || v.size() > 18) return std::nullopt;
+        std::int64_t n = 0;
+        for (char c : v) {
+            if (c < '0' || c > '9') return std::nullopt;  // "N/A" before the first frame
+            n = n * 10 + (c - '0');
+        }
+        return n;
+    }
+    return std::nullopt;
+}
+
+void runWithProgress(const std::vector<std::string> &args, std::int64_t lengthMs, const std::function<void(double)> &onFraction,
+                     int timeoutMs) {
+    if (!available()) throw MediaError(501, "Video and audio need ffmpeg on the server (not found)");
+    auto all = baseArgs();
+    all.insert(all.end(), {"-progress", "pipe:1", "-nostats"});
+    all.insert(all.end(), args.begin(), args.end());
+    double last = -1;
+    auto onLine = [&](std::string_view line) {
+        if (!onFraction || lengthMs <= 0) return;
+        auto us = progressTimeUs(line);
+        if (!us) return;
+        double f = std::clamp(static_cast<double>(*us) / 1000.0 / static_cast<double>(lengthMs), 0.0, 1.0);
+        if (f - last < 0.01 && f < 1.0) return;  // whole percents are enough
+        last = f;
+        onFraction(f);
+    };
+    auto r = spawn(gFfmpegPath, all, timeoutMs > 0 ? timeoutMs : gOpt.timeoutMs, 64 << 20, onLine);
+    if (r.timedOut) throw MediaError(503, "The video took too long to process (MEDIA_TIMEOUT)");
+    if (r.status != 0) throw MediaError(422, "ffmpeg could not process the file" + (r.err.empty() ? "" : ": " + lastLines(r.err)));
+}
 
 std::string runOutput(const std::vector<std::string> &args, int timeoutMs) {
     if (!available()) throw MediaError(501, "Video and audio need ffmpeg on the server (not found)");

@@ -1,6 +1,8 @@
 #pragma once
-// SqliteMetadataStore: one SQLite file (WAL mode). One connection guarded by a mutex: plenty for
+// SqliteMetadataStore: one SQLite file (WAL mode), one connection guarded by a mutex: plenty for
 // metadata (tiny rows, microsecond queries); the heavy work is image bytes, which never touch SQLite.
+// PostgreSQL (METADATA_DRIVER=postgres): a pool of PG_POOL_SIZE connections (0.22.0), so calls from
+// several threads run at the same time.
 #include <mutex>
 
 #include "metadata/metadata_store.hpp"
@@ -11,7 +13,11 @@ struct Db;  // a SQLite or PostgreSQL connection
 
 class SqliteMetadataStore : public MetadataStore {
   public:
-    explicit SqliteMetadataStore(const std::string &path);  // a file (SQLite) or postgres://... ; creates the tables
+    // a file (SQLite) or postgres://... ; creates the tables. pgPool: most PostgreSQL connections at once
+    explicit SqliteMetadataStore(const std::string &path, int pgPool = 4);
+    int poolSize() const;     // PG_POOL_SIZE (1 for SQLite)
+    int poolOpen() const;     // connections open now
+    int poolHighest() const;  // most connections in use at once so far
     ~SqliteMetadataStore() override;
     SqliteMetadataStore(const SqliteMetadataStore &) = delete;
     SqliteMetadataStore &operator=(const SqliteMetadataStore &) = delete;

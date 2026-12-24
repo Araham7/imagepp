@@ -6,7 +6,11 @@
 
 #include "check.hpp"
 #include "video/ffmpeg.hpp"
+#include "video/focus.hpp"
 #include "video/vtransform.hpp"
+#include "image/faces.hpp"
+#include <vips/vips.h>
+#include <cmath>
 
 using namespace imagepp::video;
 
@@ -145,6 +149,80 @@ int main() {
             refusedFake = true;
         }
         check(refusedFake, "probe refuses a broken file");
+
+        // ---- 0.22: real progress from ffmpeg's -progress (was only 5 / 95 / 100)
+        check(progressTimeUs("out_time_us=1500000") == 1500000, "progress line: out_time_us");
+        check(progressTimeUs("out_time_ms=250000") == 250000, "progress line: out_time_ms (microseconds too)");
+        check(!progressTimeUs("out_time_us=N/A") && !progressTimeUs("frame=12") && !progressTimeUs("out_time=00:00:01.0"),
+              "progress line: others ignored");
+        {
+            std::vector<double> seen;
+            auto t = parseVideoTransform("w_160,fps_10", p, 4096);
+            auto out2 = (tmp / "progress.mp4").string();
+            runWithProgress(ffmpegArgs(t, p, path, "", out2), 3000, [&](double f) { seen.push_back(f); });
+            bool rising = !seen.empty();
+            for (std::size_t i = 1; i < seen.size(); i++) rising = rising && seen[i] >= seen[i - 1];
+            check(rising && seen.back() > 0.9 && seen.back() <= 1.0, "runWithProgress: fractions rise to the end (" +
+                                                                       std::to_string(seen.size()) + " reports)");
+            check(std::filesystem::file_size(out2) > 1000, "runWithProgress: the file is made");
+            bool threw = false;
+            try {
+                runWithProgress({"-f", "lavfi", "-i", "nullsrc", "-frames:v", "1", "-f", "no-such-muxer", (tmp / "x").string()}, 1000, {});
+            } catch (const MediaError &e) {
+                threw = e.status() == 422;
+            }
+            check(threw, "runWithProgress: a failing ffmpeg is a 422");
+        }
+
+        // ---- 0.22: g_face / g_faces / g_auto on a video crop follow the frames (were center)
+        {
+            auto wide = (tmp / "wide.mp4").string();
+            run({"-f", "lavfi", "-i", "color=c=black:s=640x240:d=2:r=10", "-protocol_whitelist", "file", "-i",
+                 std::string(IMAGEPP_FIXTURES) + "/face.jpg", "-filter_complex", "[1:v]scale=-2:120[f];[0:v][f]overlay=420:60,format=yuv420p",
+                 "-c:v", "libx264", "-preset", "veryfast", "-t", "2", "-f", "mp4", wide});
+            Sniff sn{"mov", false};
+            auto wp = probe(wide, sn);
+            auto pick = [&](const std::string &tx) {
+                auto t = parseVideoTransform(tx, wp, 4096);
+                if (auto f = findFocus(wide, wp, t)) {
+                    auto q = turned(*f, t.angle);
+                    t.focusX = q.x;
+                    t.focusY = q.y;
+                }
+                auto o = (tmp / "crop.mp4").string();
+                run(ffmpegArgs(t, wp, wide, "", o));
+                Sniff s2{"mov", false};
+                auto op = probe(o, s2);
+                auto png = frame(o, op, 500);
+                double avg = 0;
+                if (VipsImage *im = vips_image_new_from_buffer(png.data(), png.size(), "", nullptr)) {
+                    vips_avg(im, &avg, nullptr);
+                    g_object_unref(im);
+                }
+                return std::make_pair(t, avg);
+            };
+            auto t0 = parseVideoTransform("w_120,h_240,c_fill,g_face", wp, 4096);
+            check(needsFocus(t0) && !needsFocus(parseVideoTransform("w_120,h_240,c_fill,g_north", wp, 4096)) &&
+                      !needsFocus(parseVideoTransform("w_120,g_face", wp, 4096)),
+                  "needsFocus: c_fill with g_face / g_faces / g_auto only");
+            auto times = focusTimes(parseVideoTransform("so_1,du_1,w_120,h_240,c_fill,g_auto", wp, 4096), wp, 5);
+            check(times.size() == 5 && times.front() >= 1000 && times.back() < 2000, "focusTimes: inside the kept part");
+            auto r90 = turned({0.9, 0.2, 1, false}, 90);
+            check(std::abs(r90.x - 0.8) < 1e-9 && std::abs(r90.y - 0.9) < 1e-9, "turned: 90 degrees clockwise");
+            auto r270 = turned({0.9, 0.2, 1, false}, 270);
+            check(std::abs(r270.x - 0.2) < 1e-9 && std::abs(r270.y - 0.1) < 1e-9, "turned: 270 degrees");
+            auto [tc, center] = pick("w_120,h_240,c_fill");
+            auto [ta, attentionAvg] = pick("w_120,h_240,c_fill,g_auto");
+            check(ta.focusX > 0.6, "g_auto on a video: the attention point is on the right (" + std::to_string(ta.focusX) + ")");
+            check(attentionAvg > center + 20, "g_auto on a video: the crop shows the picture, not the black middle");
+            if (imagepp::image::FaceDetector::instance().available()) {
+                auto [tf, faceAvg] = pick("w_120,h_240,c_fill,g_face");
+                check(tf.focusX > 0.6, "g_face on a video: the face is found on the right (" + std::to_string(tf.focusX) + ")");
+                check(faceAvg > center + 20, "g_face on a video: the crop shows the face");
+            } else {
+                std::printf("(no face detector: g_face video check skipped)\n");
+            }
+        }
     } else {
         std::printf("(ffmpeg not found: probe / clean checks skipped)\n");
     }

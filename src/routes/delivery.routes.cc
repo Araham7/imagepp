@@ -771,6 +771,41 @@ express::Task<> serveMedia(std::shared_ptr<Ctx> ctx, express::Req req, express::
     if (!ctx->media) throw express::HttpError(501, "Video and audio transformations need ffmpeg on the server");
     if (transforms.empty()) transforms = "q_90";  // watermarked original: close to the upload
     auto plan = co_await planMedia(ctx, rec, transforms, access);
+    if (plan.vt.isSprite()) {  // 0.22.0: the timeline pictures (one sheet) and their WebVTT
+        auto probe = video::Probe::fromJson(rec.media, rec.format);
+        auto layout = video::spriteLayout(plan.vt, probe);
+        res.set("X-Sprite", layout.header());
+        res.set("Access-Control-Expose-Headers", "X-Sprite");
+        if (plan.vt.format == "vtt") {
+            Caching caching{"\"" + versionTag(rec) + "-" + plan.fp.substr(0, 16) + "\"", pinned, ctx->maxAge, privateOrHidden, access.expires};
+            if (req.header("if-none-match") == caching.etag) {
+                notModified(res, caching);
+                co_return;
+            }
+            // the sheet: this version, the same size / quality; signed (by the server) when the file needs a signature
+            std::string sheetTx = "fl_sprite";
+            if (plan.vt.width) sheetTx += ",w_" + std::to_string(plan.vt.width);
+            if (plan.vt.quality) sheetTx += ",q_" + std::to_string(plan.vt.quality);
+            std::string rest = "v" + std::to_string(rec.version) + "/" + sheetTx + "/" + rec.id;
+            std::string base = deliveryBase(req);
+            std::string url = base + "/img/" + encodePath(rest);
+            bool open = !access.isSigned && rec.access != "private" && rec.deliverable() && ctx->signedDelivery == "off";
+            if (!open && ctx->auth)
+                if (auto secret = ctx->auth->systemSecret())
+                    url = base + "/img/" + security::urlToken(security::Authenticator::kSystemSigner, *secret, rest, access.expires) + "/" +
+                          encodePath(rest);
+            // ask for the sheet now: it is often ready before the player first needs it
+            try {
+                auto sheet = co_await planMedia(ctx, rec, sheetTx, access);
+                co_await express::offload([ctx, sheet] { requestJob(ctx, sheet); });
+            } catch (const std::exception &e) {
+                std::fprintf(stderr, "⚠️  sprite for %s: %s\n", rec.id.c_str(), e.what());
+            }
+            cacheHeaders(res, caching);
+            res.type("text/vtt").send(video::spriteVtt(layout, probe.durationMs, url));
+            co_return;
+        }
+    }
     if (plan.picture) {
         auto probe = video::Probe::fromJson(rec.media, rec.format);
         PosterSpec ps;

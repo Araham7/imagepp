@@ -517,8 +517,10 @@ express::Router api(const Services &services) {
 
         // ---- Stage 11: the end of a resumable upload (upload=<session id>): its fields and its uploader
         std::optional<UploadSession> session;
+        std::shared_ptr<UploadSessionLock> sessionLock;  // held until the end: no piece lands while it is made into an image
         if (!field("upload").empty()) {
             std::string sid = field("upload");
+            sessionLock = co_await express::offload([sid] { return lockUploadSession(sid); });
             session = co_await express::offload([sid] { return loadUploadSession(sid); });
             if (!session) throw express::HttpError(404, "Upload session not found (finished, cancelled or expired)");
             if (!session->complete())

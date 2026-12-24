@@ -14,6 +14,7 @@
      auto png = video::frame(path, p, 1500);           // one picture at 1.5 s
 */
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -96,6 +97,12 @@ std::string waveform(const std::string &path, const Probe &p, int width, int hei
 // last lines of ffmpeg's messages when it fails
 void run(const std::vector<std::string> &args, int timeoutMs = 0);
 std::string runOutput(const std::vector<std::string> &args, int timeoutMs = 0);  // stdout
+// the same with ffmpeg's -progress: onFraction(0..1) as the output time grows towards lengthMs (the
+// length of the result), at most once per whole percent. The output must not be stdout.
+void runWithProgress(const std::vector<std::string> &args, std::int64_t lengthMs, const std::function<void(double)> &onFraction,
+                     int timeoutMs = 0);
+// one line of -progress output: the output time in microseconds (out_time_us= / out_time_ms=)
+std::optional<std::int64_t> progressTimeUs(std::string_view line);
 
 // a temporary file name in TMP_DIR (removed by TempFile's destructor)
 class TempFile {

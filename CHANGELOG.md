@@ -6,6 +6,41 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-24 — The limits left in 0.21.1, now done
+
+### Added
+- **Timeline pictures** for videos: `fl_sprite` makes one sheet of small pictures of the whole video
+  in one ffmpeg run (a picture every second, longer steps for long videos, at most 100; 10 per row;
+  `w_` 40..480 is the width of one picture, `q_`, `f_webp` / `f_png`). Its `X-Sprite` header gives the
+  layout. `fl_sprite,f_vtt` is a WebVTT file with one cue per picture
+  (`…/img/v3/fl_sprite/<id>#xywh=x,y,w,h`), the format players use for hover previews; asking for it
+  also starts making the sheet. A signed VTT (private videos, `SIGNED_DELIVERY`) carries sheet URLs
+  signed by the server that expire with the link. Automatic watermarks are drawn on every picture.
+- **The dashboard's video player** takes its timeline preview from that sheet (loaded once, quietly):
+  a picture for every position at once, without one ffmpeg run per new time on long videos. Single
+  frames are used only until the sheet is there.
+- `PG_POOL_SIZE` (default 4, 1..64): PostgreSQL connections one server keeps.
+
+### Changed
+- **Job progress is real**: ffmpeg runs with `-progress`, and the output time against the result's
+  length moves a job from 5 % to 95 % (transcodes, HLS / DASH packages, sprite sheets); 100 % when it
+  is kept. The progress is kept with the job, so with `REDIS_URL` other servers (their jobs page and
+  their 202 answers) see the progress of a job that runs elsewhere. Before: only 5 / 95 / 100.
+- **`g_face` / `g_faces` / `g_auto` on a video crop** (`c_fill`) find the crop's centre in 5 frames of
+  the part that is kept: the biggest face / all faces (OpenCV), else libvips' attention point; the
+  middle (median) of the frames decides, and the crop stays in one place for the whole clip. Before,
+  they acted as `g_center`.
+- **PostgreSQL metadata uses a pool of connections** (`PG_POOL_SIZE`): every call of the store leases
+  one for its whole length (transactions included), so calls from several threads run at the same
+  time. Before, one connection behind one mutex ran everything one after the other. A connection left
+  broken or inside a transaction is closed, not reused. SQLite is unchanged.
+- **Resumable uploads: one request at a time per upload, on every server** that shares
+  `UPLOAD_SESSIONS_DIR`: a file lock per upload (`<id>.lock`, an open-file-description `fcntl` lock
+  that also works on NFS). A piece sent while another one is written waits up to 2 s, then gets
+  **423 Locked** with `Retry-After: 1` (tus clients try again). Finishing an upload and cancelling it
+  hold the lock too, so no piece lands while the file is made into an image. Before, two servers could
+  both append the same piece.
+
 ## [0.21.1] - 2026-12-24 — Bug fixes for video, streams, embed tokens and scale out
 
 ### Fixed

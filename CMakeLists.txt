@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(imagepp VERSION 0.21.1 LANGUAGES CXX)
+project(imagepp VERSION 0.22.0 LANGUAGES CXX)
 include(${CMAKE_SOURCE_DIR}/.expresspp/deps.cmake OPTIONAL)  # packages from `expresspp install` (if you use the CLI)
 
 set(CMAKE_CXX_STANDARD 20)

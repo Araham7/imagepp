@@ -89,6 +89,9 @@ jobs:
             sudo -u postgres createdb -O imagepp "t_$t"
             METADATA_DRIVER=postgres DATABASE_URL="postgres://imagepp:imagepp@127.0.0.1:5432/t_$t" tests/${t}_api.sh build/imagepp
           done
+          # 0.22.0: the store's pool of PostgreSQL connections (8 threads at once, PG_POOL_SIZE 4 and 1)
+          sudo -u postgres createdb -O imagepp t_meta
+          IMAGEPP_TEST_PG="postgres://imagepp:imagepp@127.0.0.1:5432/t_meta" build/metadata_test
           # the same two servers with the leader lock + messages through Redis (CLUSTER_BUS=redis)
           sudo apt-get install -y --no-install-recommends redis-server && sudo systemctl start redis-server
           sudo -u postgres createdb -O imagepp t_cluster_redis

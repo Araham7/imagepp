@@ -87,6 +87,7 @@ class MediaJobs {
         std::string error;
         int progress = 0;
         std::chrono::steady_clock::time_point at;
+        std::chrono::steady_clock::time_point peekedAt{};  // Redis: when the queue was last asked for its progress
     };
     std::map<std::string, Known> known_;  // what this server saw happen
     std::deque<Entry> history_;           // finished jobs, newest first (at most 100)

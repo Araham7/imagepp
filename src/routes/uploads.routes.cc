@@ -21,6 +21,12 @@
 #include <fstream>
 #include <mutex>
 #include <regex>
+#include <thread>
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#include <cerrno>
 
 #include "config/config.hpp"
 #include "middlewares/auth.middleware.hpp"
@@ -103,10 +109,25 @@ void sweep() {
                 fs::path part = e.path();
                 part.replace_extension(".part");
                 fs::remove(part, ec);
+                part.replace_extension(".lock");
+                fs::remove(part, ec);
             }
         } catch (...) {
         }
     }
+}
+
+// fcntl lock on a whole file, held by this open file (OFD locks: also between threads of one
+// process); kernels / file systems without them: classic flock
+bool tryLock(int fd) {
+#ifdef F_OFD_SETLK
+    struct flock fl {};
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    if (fcntl(fd, F_OFD_SETLK, &fl) == 0) return true;
+    if (errno != EINVAL) return false;  // EAGAIN / EACCES: someone else has it
+#endif
+    return flock(fd, LOCK_EX | LOCK_NB) == 0;
 }
 
 void tusHeaders(express::Res &res) {
@@ -148,6 +169,35 @@ void dropUploadSession(const std::string &sid) {
     std::error_code ec;
     fs::remove(dir() + "/" + sid + ".json", ec);
     fs::remove(dir() + "/" + sid + ".part", ec);
+    fs::remove(dir() + "/" + sid + ".lock", ec);  // whoever waits on it finds the session gone (404)
+}
+
+class UploadSessionLock {
+  public:
+    explicit UploadSessionLock(int fd) : fd_(fd) {}
+    ~UploadSessionLock() { ::close(fd_); }  // closing the file lets go of the lock
+    UploadSessionLock(const UploadSessionLock &) = delete;
+    UploadSessionLock &operator=(const UploadSessionLock &) = delete;
+
+  private:
+    int fd_;
+};
+
+std::shared_ptr<UploadSessionLock> lockUploadSession(const std::string &sid, int waitMs) {
+    if (!validSid(sid)) return nullptr;
+    std::error_code ec;
+    std::string base = dir() + "/" + sid;
+    if (!fs::exists(base + ".json", ec)) return nullptr;
+    int fd = ::open((base + ".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) throw express::HttpError(500, "Cannot open the upload's lock file");
+    auto lock = std::make_shared<UploadSessionLock>(fd);  // closes fd on every way out
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(0, waitMs));
+    while (!tryLock(fd)) {
+        if (std::chrono::steady_clock::now() >= deadline)
+            throw express::HttpError(423, "Another request is adding to this upload right now; try again").header("Retry-After", "1");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return lock;
 }
 
 void uploadRoutes(express::Router &r, const Services &services) {
@@ -265,6 +315,10 @@ void uploadRoutes(express::Router &r, const Services &services) {
         auto body = std::make_shared<std::string>(req.body());
         if (body->size() > maxChunk) throw express::HttpError(413, "A piece may be at most " + std::to_string(maxChunk) + " bytes");
         auto newOffset = co_await express::offload([sid, offset, body]() -> std::uint64_t {
+            // 0.22.0: one piece at a time per session, also between servers sharing UPLOAD_SESSIONS_DIR
+            // (before, two servers could both append at the same offset)
+            auto held = lockUploadSession(sid);
+            if (!held) throw express::HttpError(404, "Upload not found (finished, cancelled or expired)");
             std::lock_guard<std::mutex> lk(gMutex);
             auto s = loadUploadSession(sid);
             if (!s) throw express::HttpError(404, "Upload not found (finished, cancelled or expired)");
@@ -287,6 +341,7 @@ void uploadRoutes(express::Router &r, const Services &services) {
     r.del("/uploads/:sid", [](express::Req req, express::Res res) -> express::Task<> {
         std::string sid = req.param("sid");
         bool found = co_await express::offload([sid] {
+            auto held = lockUploadSession(sid);  // not while a piece is being written
             bool f = loadUploadSession(sid).has_value();
             dropUploadSession(sid);
             return f;

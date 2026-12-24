@@ -4,7 +4,8 @@
 //    Safari plays it itself, other browsers through hls.js, loaded only when picked)
 //  - the server may still be making a version (202 Processing): the player waits, then plays it,
 //    keeping the time and play / pause
-//  - timeline with what is buffered, a preview picture while hovering / dragging, ±10 s, speed,
+//  - timeline with what is buffered, a preview picture while hovering / dragging (one sheet of
+//    timeline pictures from the server, fl_sprite + its WebVTT; single frames as a fallback), ±10 s, speed,
 //    volume, loop, picture-in-picture, fullscreen, a still of the current frame
 //  - keys: space / k play, ← → 5 s, j l 10 s, ↑ ↓ volume, m mute, f fullscreen, p picture in picture,
 //    , . one frame (paused), 0-9 jump to 0-90 %, ? the key list; phones: double tap the sides ±10 s
@@ -14,6 +15,7 @@ import {
   AlertTriangle, Camera, Check, Gauge, Loader2, Maximize, Minimize, Pause, PictureInPicture2, Play, Redo2, Repeat, RotateCcw,
   Settings2, Undo2, Volume1, Volume2, VolumeX,
 } from 'lucide-react';
+import { cueAt, cueStyle, parseSpriteVtt } from './sprite.js';
 
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const LADDER = [360, 480, 720, 1080, 1440, 2160];
@@ -79,7 +81,8 @@ export default function VideoPlayer({ image, urlFor, poster }) {
   const [menu, setMenu] = useState('');  // '' | 'quality' | 'speed' | 'help'
   const [controls, setControls] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
-  const [hover, setHover] = useState(null);  // { x, time, url }
+  const [hover, setHover] = useState(null);  // { x, time, url, cue }
+  const [sprite, setSprite] = useState(null);  // the timeline pictures, once the sheet is there
   const [scrubbing, setScrubbing] = useState(false);
   const [flash, setFlash] = useState('');  // a short note in the middle (+10 s, 1.5×, …)
   const resume = useRef({ time: 0, play: false });
@@ -386,6 +389,39 @@ export default function VideoPlayer({ image, urlFor, poster }) {
     }
   };
 
+  // ---- timeline pictures: one sheet (fl_sprite) + its WebVTT, loaded quietly in the background
+  useEffect(() => {
+    const ctrl = new AbortController();
+    let off = false;
+    setSprite(null);
+    (async () => {
+      try {
+        const vttUrl = await urlFor('fl_sprite,f_vtt');
+        if (off) return;
+        const res = await fetch(vttUrl, { credentials: 'same-origin', signal: ctrl.signal });
+        if (!res.ok) return;
+        const s = parseSpriteVtt(await res.text(), new URL(vttUrl, window.location.href).href);
+        if (!s || off) return;
+        for (let i = 0; i < 80 && !off; i++) {  // the server may still be making the sheet (202)
+          const r = await fetch(s.url, { credentials: 'same-origin', signal: ctrl.signal });
+          if (r.status === 200) {
+            await r.blob();  // in the browser's cache now
+            if (!off) setSprite(s);
+            return;
+          }
+          if (r.status !== 202) return;
+          await new Promise((done) => setTimeout(done, 1500));
+        }
+      } catch {
+        /* no sheet: single frames stay the preview */
+      }
+    })();
+    return () => {
+      off = true;
+      ctrl.abort();
+    };
+  }, [urlFor, image.id, image.version]);
+
   // ---- timeline: hover preview + drag
   const bar = useRef(null);
   const previewFor = useRef({ t: -1, url: '' });
@@ -409,6 +445,11 @@ export default function VideoPlayer({ image, urlFor, poster }) {
   const onBarMove = async (e) => {
     if (!duration) return;
     const { t, x, w } = timeAt(e.clientX);
+    if (sprite) {  // the sheet is here: the picture for this time at once, no request
+      setHover({ x: Math.max(60, Math.min(w - 60, x)), time: t, url: '', cue: cueAt(sprite, t) });
+      if (scrubbing) setTime(t);
+      return;
+    }
     const h = { x: Math.max(60, Math.min(w - 60, x)), time: t, url: previewFor.current.url };
     setHover(h);
     if (scrubbing) setTime(t);
@@ -628,7 +669,13 @@ export default function VideoPlayer({ image, urlFor, poster }) {
           </div>
           {hover && (
             <div className="vp-preview" style={{ left: hover.x }} aria-hidden="true">
-              {hover.url ? <img src={hover.url} alt="" /> : <span className="vp-preview-empty" />}
+              {hover.cue && sprite ? (
+                <span className="vp-sprite" style={cueStyle(sprite, hover.cue, 120)} data-testid="video-sprite" />
+              ) : hover.url ? (
+                <img src={hover.url} alt="" />
+              ) : (
+                <span className="vp-preview-empty" />
+              )}
               <span>{clock(hover.time)}</span>
             </div>
           )}

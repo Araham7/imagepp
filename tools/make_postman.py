@@ -285,6 +285,12 @@ items.append(folder("12b · Video and sound (0.19)", [
     req("HLS stream (master playlist)", "GET", "/img/sp_hls/{{videoId}}", auth="none"),
     req("DASH stream (manifest)", "GET", "/img/sp_dash/{{videoId}}", auth="none"),
     req("Logo on the video", "GET", "/img/w_640,f_mp4/l_{{imageId}},g_south_east,w_0.2/{{videoId}}", auth="none"),
+    req("Crop around the face (0.22)", "GET", "/img/w_360,h_640,c_fill,g_face,f_mp4/{{videoId}}", auth="none",
+        desc="g_face / g_faces / g_auto look at 5 frames of the kept part; one steady crop."),
+    req("Timeline pictures (sprite sheet, 0.22)", "GET", "/img/fl_sprite/{{videoId}}", auth="none",
+        desc="One sheet, a picture every second (at most 100); layout in the X-Sprite header."),
+    req("Timeline pictures WebVTT (0.22)", "GET", "/img/fl_sprite,f_vtt/{{videoId}}", auth="none",
+        desc="One cue per picture: …/img/v<n>/fl_sprite/<id>#xywh=x,y,w,h (for hover previews in players)."),
 ], "Stage 11: needs ffmpeg on the server. Big files go up in pieces (resumable, tus 1.0); slow results come from a job queue."))
 
 items.append(folder("12c · Scale out: CDN + upload mappings (0.20)", [
@@ -312,7 +318,7 @@ collection = {
     "info": {
         "_postman_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "github.com/Araham7/imagepp/postman")),
         "name": "imagepp API",
-        "description": "Every imagepp route (v0.21.1). Set baseUrl and apiKey in the 'imagepp local' environment.\n\n"
+        "description": "Every imagepp route (v0.22.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\n"
                        "Key requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses "
                        "only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).",
         "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
