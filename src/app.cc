@@ -1,5 +1,8 @@
 #include "app.hpp"
 
+#include <memory>
+#include <optional>
+
 #include "config/config.hpp"
 #include "middlewares/error.middleware.hpp"
 #include "routes/ids.hpp"
@@ -32,9 +35,14 @@ void buildApp(express::App &app, const Services &services) {
     // the images themselves (transforms: Stage 2); every image sent counts for /api/v1/stats/usage
     if (auto usage = services.usage) {
         app.use("/img", [usage](express::Req, express::Res res, express::Next next) {
-            res.onFinish([usage, res](const express::FinishInfo &i) {
+            // 0.24.1: the hook must not hold `res` for good. `res` owns its hooks, so a hook that
+            // captured `res` was a cycle (Express++ before 0.5.2 kept the hooks after the answer) and
+            // every /img answer, ~5 KB, stayed in memory. Now the hook lets go of it when it runs.
+            auto held = std::make_shared<std::optional<express::Res>>(res);
+            res.onFinish([usage, held](const express::FinishInfo &i) {
+                std::string x = *held ? (*held)->get("X-Cache") : std::string();
+                held->reset();
                 if (i.status != 200) return;
-                std::string x = res.get("X-Cache");
                 usage->delivery(static_cast<std::int64_t>(i.bytes), x == "MISS", x == "HIT");
             });
             next();

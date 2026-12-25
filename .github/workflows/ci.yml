@@ -70,6 +70,9 @@ jobs:
       - name: Dashboard API test (login, CSRF, stats, thumbnails, tags, bulk, events, usage, /admin)
         run: tests/dashboard_api.sh build/imagepp
 
+      - name: Memory stays flat under many /img answers (the 0.24.0 leak)
+        run: tests/memory_api.sh build/imagepp
+
       - name: Editing uploaded images (signed replace, ifVersion)
         run: tests/replace_api.sh build/imagepp
 
