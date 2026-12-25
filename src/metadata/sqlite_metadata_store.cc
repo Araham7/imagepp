@@ -587,6 +587,13 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path, int pgPool) : 
          "  api_calls INTEGER NOT NULL DEFAULT 0, uploads INTEGER NOT NULL DEFAULT 0, upload_bytes INTEGER NOT NULL DEFAULT 0,"
          "  deliveries INTEGER NOT NULL DEFAULT 0, renders INTEGER NOT NULL DEFAULT 0, cache_hits INTEGER NOT NULL DEFAULT 0,"
          "  bytes_served INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, actor))");
+    // 0.24.0: subtitles / captions / chapters of a video or sound (clean WebVTT)
+    exec("CREATE TABLE IF NOT EXISTS media_tracks ("
+         "  image_id   TEXT NOT NULL REFERENCES images(id) ON DELETE CASCADE ON UPDATE CASCADE,"
+         "  track_id   TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'subtitles', lang TEXT NOT NULL DEFAULT '',"
+         "  label      TEXT NOT NULL DEFAULT '', is_default INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL,"
+         "  cues       INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,"
+         "  PRIMARY KEY (image_id, track_id))");
     if (isPg(db_)) exec("SELECT pg_advisory_unlock(728374)");
 }
 
@@ -1263,6 +1270,73 @@ std::vector<PresetRecord> SqliteMetadataStore::listPresets() const {
     std::vector<PresetRecord> out;
     while (s.step()) out.push_back(PresetRecord{s.text(0), s.text(1), s.int64(2), s.int64(3)});
     return out;
+}
+
+// ---- text tracks (0.24.0)
+
+namespace {
+constexpr const char *TCOLUMNS = "image_id, track_id, kind, lang, label, is_default, cues, created_at, updated_at";
+TrackRecord readTrack(Stmt &s, bool withBody) {
+    TrackRecord t;
+    t.imageId = s.text(0);
+    t.trackId = s.text(1);
+    t.kind = s.text(2);
+    t.lang = s.text(3);
+    t.label = s.text(4);
+    t.isDefault = s.int64(5) != 0;
+    t.cues = static_cast<int>(s.int64(6));
+    t.createdAt = s.int64(7);
+    t.updatedAt = s.int64(8);
+    if (withBody) t.body = s.text(9);
+    return t;
+}
+}  // namespace
+
+void SqliteMetadataStore::upsertTrack(const TrackRecord &t) {
+    Lease lk(db_, m_);
+    std::int64_t now = nowSecs();
+    Stmt s(db_, "INSERT INTO media_tracks (image_id, track_id, kind, lang, label, is_default, body, cues, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(image_id, track_id) DO UPDATE SET kind = excluded.kind, lang = excluded.lang, label = excluded.label, "
+                "is_default = excluded.is_default, body = excluded.body, cues = excluded.cues, updated_at = excluded.updated_at");
+    s.bind(1, t.imageId).bind(2, t.trackId).bind(3, t.kind).bind(4, t.lang).bind(5, t.label).bind(6, std::int64_t{t.isDefault ? 1 : 0});
+    s.bind(7, t.body).bind(8, std::int64_t{t.cues}).bind(9, now).bind(10, now);
+    transaction(db_, [&] {
+        if (t.isDefault) {  // one default per kind (subtitles and captions share it: a player turns on one)
+            Stmt u(db_, t.kind == "chapters" ? "UPDATE media_tracks SET is_default = 0 WHERE image_id = ? AND track_id <> ? AND kind = 'chapters'"
+                                             : "UPDATE media_tracks SET is_default = 0 WHERE image_id = ? AND track_id <> ? AND kind <> 'chapters'");
+            u.bind(1, t.imageId).bind(2, t.trackId);
+            u.step();
+        }
+        s.step();
+    });
+}
+
+std::optional<TrackRecord> SqliteMetadataStore::findTrack(const std::string &imageId, const std::string &trackId) const {
+    Lease lk(db_, m_);
+    Stmt s(db_, (std::string("SELECT ") + TCOLUMNS + ", body FROM media_tracks WHERE image_id = ? AND track_id = ?").c_str());
+    s.bind(1, imageId).bind(2, trackId);
+    if (!s.step()) return std::nullopt;
+    return readTrack(s, true);
+}
+
+std::vector<TrackRecord> SqliteMetadataStore::listTracks(const std::string &imageId, bool withBody) const {
+    Lease lk(db_, m_);
+    Stmt s(db_, (std::string("SELECT ") + TCOLUMNS + (withBody ? ", body" : "") +
+                 " FROM media_tracks WHERE image_id = ? ORDER BY CASE kind WHEN 'chapters' THEN 1 ELSE 0 END, track_id")
+                    .c_str());
+    s.bind(1, imageId);
+    std::vector<TrackRecord> out;
+    while (s.step()) out.push_back(readTrack(s, withBody));
+    return out;
+}
+
+bool SqliteMetadataStore::removeTrack(const std::string &imageId, const std::string &trackId) {
+    Lease lk(db_, m_);
+    Stmt s(db_, "DELETE FROM media_tracks WHERE image_id = ? AND track_id = ?");
+    s.bind(1, imageId).bind(2, trackId);
+    s.step();
+    return changes(db_) > 0;
 }
 
 void SqliteMetadataStore::upsertMapping(const PresetRecord &p) {

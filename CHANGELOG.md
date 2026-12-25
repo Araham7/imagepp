@@ -6,6 +6,47 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-25 — Waveform data, subtitles and chapters
+
+### Added
+- **The waveform as data**: `/img/fl_waveform,f_json[,w_<points>]/<id>` decodes the sound once (a
+  media job, cached) to mono 8000 Hz and answers BBC audiowaveform's JSON (version 2, 8 bits: min /
+  max of each of `w_` parts, 16..4000, default 800, plus `duration_ms`), the format wavesurfer.js and
+  peaks.js read. For sounds and for videos with sound; only `w_` goes with it.
+- **Subtitles and chapters** (text tracks) for videos and sounds: `PUT /api/v1/images/:id/tracks/:track`
+  takes WebVTT or SubRip (JSON `text`, or the file as the body with `?kind=&lang=&label=&default=`),
+  chapters also as JSON (`[{"start": 0, "title": "Intro"}, {"start": "1:30", ...}]`, missing ends
+  filled in). Kept as clean WebVTT in a new table `media_tracks` (cues sorted, `NOTE` / `STYLE` /
+  `REGION` dropped, only standard cue settings, no `-->` in cue text, SubRip `<font>` / `{\an8}`
+  removed). Kinds `subtitles`, `captions`, `chapters`; up to 20 tracks per file, 512 KB each, one
+  chapter list; the first subtitle track is the default one, `default: true` moves the mark.
+  `GET /api/v1/images/:id/tracks`, `GET /api/v1/images/:id/tracks/:track` (with `text`, chapters also
+  as `chapters`), `DELETE /api/v1/images/:id/tracks/:track`; `GET /api/v1/images/:id` lists `tracks`
+  for videos and sounds. Audit actions `track.save`, `track.delete`.
+- **Delivery**: `/img/fl_subtitles/<id>` (the default track), `/img/fl_subtitles:<track>/<id>`
+  (WebVTT, `Content-Language`), `/img/fl_chapters/<id>` (WebVTT for `<track kind="chapters">`),
+  `/img/fl_chapters,f_json/<id>` (`{"chapters": [{start, end, title}]}`). Tracks are not part of a
+  version: `max-age=60` (at most `DELIVERY_MAX_AGE`) and an ETag of the text, also on `/img/v<n>/`
+  URLs; a private or unapproved file's tracks need a signed URL and are `Cache-Control: private`.
+- Tracks follow their file: a rename moves them, a permanent delete removes them (the trash keeps
+  them), on SQLite and PostgreSQL.
+- **Dashboard**: an **audio player** on a sound's page with the waveform data as its scrub bar
+  (click / drag, hover time + chapter name), chapters as gaps in the wave and a list, the current
+  subtitle line, ±10 s, speed, volume, loop, keys; "Play as MP3" when the browser can't play the file.
+  The **video player** shows subtitles (a CC menu, the C key, drawn by the player so they look the
+  same in full screen) and chapters (marks on the timeline, the name over the preview picture and
+  next to the time, a list to jump). A **Subtitles and chapters** card on media pages adds `.vtt` /
+  `.srt` files (language, name, captions, default), marks the default, deletes, and edits chapters
+  as lines like `1:30 The second part`.
+- **Media Library widget**: a picked video / sound also brings `subtitles` (`[{id, kind, lang, label,
+  default, url}]`), `chaptersUrl`, `chaptersJsonUrl` and `waveformUrl` (signed like the rest when the
+  file needs it).
+- Postman: the new requests (140 in all).
+
+### Changed
+- The dashboard's sound page uses its own audio player instead of the PNG waveform above a plain
+  `<audio>` (the PNG waveform URL itself, `fl_waveform` without `f_json`, is unchanged).
+
 ## [0.23.0] - 2026-12-24 — Video on the GPU, the CPU always behind it
 
 ### Added

@@ -27,6 +27,51 @@ static ImageRecord rec(const std::string &id, std::int64_t created) {
     return r;
 }
 
+// 0.24.0: subtitles / chapters follow their file (rename, permanent delete); one default per kind
+static void trackChecks(SqliteMetadataStore &m, const std::string &who) {
+    m.insert(rec("trk0000000000001", 50));
+    TrackRecord en;
+    en.imageId = "trk0000000000001";
+    en.trackId = "en";
+    en.lang = "en";
+    en.label = "English";
+    en.isDefault = true;
+    en.body = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n";
+    en.cues = 1;
+    m.upsertTrack(en);
+    auto hi = en;
+    hi.trackId = "hi";
+    hi.lang = "hi";
+    hi.label = "Hindi";
+    hi.isDefault = false;
+    m.upsertTrack(hi);
+    auto ch = en;
+    ch.trackId = "chapters";
+    ch.kind = "chapters";
+    ch.isDefault = true;
+    m.upsertTrack(ch);
+    auto list = m.listTracks("trk0000000000001");
+    test::check(list.size() == 3 && list[0].trackId == "en" && list[1].trackId == "hi" && list[2].trackId == "chapters" && list[0].body.empty(),
+                who + "tracks: listed subtitles first, then chapters, without their text");
+    auto full = m.findTrack("trk0000000000001", "en");
+    test::check(full && full->label == "English" && full->lang == "en" && full->isDefault && full->cues == 1 && full->body.find("Hi") != std::string::npos &&
+                    full->createdAt > 0,
+                who + "tracks: findTrack returns every field");
+    hi.isDefault = true;
+    hi.label = "Hindi (new)";
+    m.upsertTrack(hi);  // takes the mark from en; chapters keep theirs
+    auto en2 = m.findTrack("trk0000000000001", "en"), hi2 = m.findTrack("trk0000000000001", "hi"), ch2 = m.findTrack("trk0000000000001", "chapters");
+    test::check(en2 && !en2->isDefault && hi2 && hi2->isDefault && hi2->label == "Hindi (new)" && ch2 && ch2->isDefault,
+                who + "tracks: one default subtitle track; replacing keeps one row");
+    test::check(m.rename("trk0000000000001", "trk0000000000002") && m.listTracks("trk0000000000002").size() == 3 &&
+                    m.listTracks("trk0000000000001").empty(),
+                who + "tracks: a rename moves them");
+    test::check(m.removeTrack("trk0000000000002", "hi") && !m.removeTrack("trk0000000000002", "hi") && m.listTracks("trk0000000000002").size() == 2,
+                who + "tracks: removeTrack true, then false");
+    m.remove("trk0000000000002");
+    test::check(!m.findTrack("trk0000000000002", "en").has_value(), who + "tracks: deleting the file deletes them");
+}
+
 int main() {
     fs::path dir = fs::temp_directory_path() / ("imagepp-meta-" + std::to_string(::getpid()));
     fs::remove_all(dir);
@@ -83,12 +128,14 @@ int main() {
     {
         SqliteMetadataStore again(db);  // reopen: data persisted
         test::check(again.count() == 2, "data survives reopening the file");
+        trackChecks(again, "");
     }
     // 0.22.0: PostgreSQL with a pool of connections (IMAGEPP_TEST_PG=postgres://... an empty database)
     if (const char *pg = std::getenv("IMAGEPP_TEST_PG"); pg && *pg) {
         {
             SqliteMetadataStore m(pg, 4);
             test::check(m.driver() == "postgres" && m.poolSize() == 4, "postgres: pool of 4");
+            trackChecks(m, "postgres ");
             std::atomic<int> errors{0}, removedOk{0};
             std::vector<std::thread> threads;
             for (int t = 0; t < 8; t++)

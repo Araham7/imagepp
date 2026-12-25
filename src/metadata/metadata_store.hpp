@@ -101,6 +101,19 @@ struct FolderCount {
     std::int64_t images = 0;  // directly in this folder
 };
 
+// a text track of a video / sound (0.24.0): subtitles, captions or chapters, kept as clean WebVTT
+struct TrackRecord {
+    std::string imageId;
+    std::string trackId;              // "en", "hi-sdh", "chapters" (a-z 0-9 _ -)
+    std::string kind = "subtitles";   // "subtitles" | "captions" | "chapters"
+    std::string lang;                 // "en", "pt-BR" ("" = not given)
+    std::string label;                // what a player shows ("English")
+    bool isDefault = false;           // the subtitle track a player turns on first (one per file)
+    std::string body;                 // the WebVTT text
+    int cues = 0;
+    std::int64_t createdAt = 0, updatedAt = 0;
+};
+
 // a stored upload preset (Stage 5): settings is a JSON object, validated by the API
 struct PresetRecord {
     std::string name;
@@ -303,6 +316,13 @@ class MetadataStore {
     virtual std::optional<PresetRecord> findPreset(const std::string &name) const = 0;
     virtual std::vector<PresetRecord> listPresets() const = 0;
     virtual bool removePreset(const std::string &name) = 0;
+
+    // ---- text tracks (0.24.0). They follow the file: a permanent delete removes them, a rename moves them.
+    // upsertTrack with isDefault takes the mark from the file's other tracks of the same kind.
+    virtual void upsertTrack(const TrackRecord &t) = 0;
+    virtual std::optional<TrackRecord> findTrack(const std::string &imageId, const std::string &trackId) const = 0;
+    virtual std::vector<TrackRecord> listTracks(const std::string &imageId, bool withBody = false) const = 0;  // kind, then id
+    virtual bool removeTrack(const std::string &imageId, const std::string &trackId) = 0;
 
     // Stage 8b: upload mappings (fetch from an origin on first request); same shape: name + JSON settings
     virtual void upsertMapping(const PresetRecord &m) = 0;

@@ -9,13 +9,18 @@
 //    volume, loop, picture-in-picture, fullscreen, a still of the current frame
 //  - keys: space / k play, ← → 5 s, j l 10 s, ↑ ↓ volume, m mute, f fullscreen, p picture in picture,
 //    , . one frame (paused), 0-9 jump to 0-90 %, ? the key list; phones: double tap the sides ±10 s
+//  - subtitles (0.24.0: fl_subtitles:<track>, drawn by the player, the same in full screen) with a menu,
+//    chapters (fl_chapters,f_json) as marks on the timeline, their names while hovering and a list to jump;
+//    key c turns subtitles on / off
 //  - volume, mute and speed are remembered; the position of each video for this browser session
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, Camera, Check, Gauge, Loader2, Maximize, Minimize, Pause, PictureInPicture2, Play, Redo2, Repeat, RotateCcw,
+  AlertTriangle, Camera, Captions, Check, Gauge, ListOrdered, Loader2, Maximize, Minimize, Pause, PictureInPicture2, Play, Redo2, Repeat, RotateCcw,
   Settings2, Undo2, Volume1, Volume2, VolumeX,
 } from 'lucide-react';
 import { cueAt, cueStyle, parseSpriteVtt } from './sprite.js';
+import { trackLabel, useMediaTracks } from './tracks.js';
+import { activeCues, chapterAt } from './vtt.js';
 
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const LADDER = [360, 480, 720, 1080, 1440, 2160];
@@ -78,7 +83,7 @@ export default function VideoPlayer({ image, urlFor, poster }) {
   const [muted, setMuted] = useState(() => store.get('muted', false));
   const [speed, setSpeed] = useState(() => store.get('speed', 1));
   const [loop, setLoop] = useState(false);
-  const [menu, setMenu] = useState('');  // '' | 'quality' | 'speed' | 'help'
+  const [menu, setMenu] = useState('');  // '' | 'quality' | 'speed' | 'captions' | 'chapters' | 'help'
   const [controls, setControls] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
   const [hover, setHover] = useState(null);  // { x, time, url, cue }
@@ -86,6 +91,8 @@ export default function VideoPlayer({ image, urlFor, poster }) {
   const [scrubbing, setScrubbing] = useState(false);
   const [flash, setFlash] = useState('');  // a short note in the middle (+10 s, 1.5×, …)
   const resume = useRef({ time: 0, play: false });
+  const tracks = useMediaTracks(image, urlFor);  // 0.24.0: subtitles + chapters
+  const chapters = tracks.chapters;
 
   const height = image.height || 0;
   const qualities = useMemo(() => {
@@ -368,6 +375,11 @@ export default function VideoPlayer({ image, urlFor, poster }) {
     } else if (k === 'm') setMuted((x) => !x);
     else if (k === 'f') fullscreenToggle();
     else if (k === 'p') pip();
+    else if (k === 'c' && tracks.subtitles.length) {
+      const on = tracks.toggle();
+      const t = tracks.subtitles.find((x) => x.id === on);
+      say(t ? `Subtitles: ${trackLabel(t)}` : 'Subtitles off');
+    }
     else if ((k === ',' || k === '.') && v.paused) {
       const fps = (image.media && image.media.fps) || 25;
       v.currentTime = Math.max(0, v.currentTime + (k === '.' ? 1 : -1) / fps);
@@ -507,6 +519,9 @@ export default function VideoPlayer({ image, urlFor, poster }) {
   };
 
   const progress = duration ? (time / duration) * 100 : 0;
+  const lines = activeCues(tracks.cues, time);
+  const chapter = chapterAt(chapters, time);
+  const hoverChapter = hover ? chapterAt(chapters, hover.time) : null;
   const VolIcon = muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
   const show = controls || !playing || !!menu || scrubbing;
   const qLabel = (qualities.find((x) => x.key === quality) || {}).label;
@@ -602,6 +617,7 @@ export default function VideoPlayer({ image, urlFor, poster }) {
             ['M', 'sound on / off'],
             ['F', 'full screen'],
             ['P', 'picture in picture'],
+            ['C', 'subtitles on / off'],
             [', .', 'one frame (paused)'],
             ['< >', 'slower / faster'],
             ['0 … 9', 'jump to 0 … 90 %'],
@@ -618,6 +634,38 @@ export default function VideoPlayer({ image, urlFor, poster }) {
             <button key={q.key} type="button" role="menuitemradio" aria-checked={q.key === quality} onClick={() => pickQuality(q.key)} data-testid={`quality-${q.key}`}>
               <span className="vp-tick">{q.key === quality && <Check size={14} />}</span>
               {q.label} <small>{q.sub}</small>
+            </button>
+          ))}
+        </div>
+      )}
+      {menu === 'captions' && (
+        <div className="vp-menu" role="menu" aria-label="Subtitles">
+          <button type="button" role="menuitemradio" aria-checked={!tracks.active} onClick={() => { tracks.setActive(''); setMenu(''); }} data-testid="cc-off">
+            <span className="vp-tick">{!tracks.active && <Check size={14} />}</span>
+            Off
+          </button>
+          {tracks.subtitles.map((t) => (
+            <button key={t.id} type="button" role="menuitemradio" aria-checked={t.id === tracks.active} onClick={() => { tracks.setActive(t.id); setMenu(''); }}
+              data-testid={`cc-${t.id}`}>
+              <span className="vp-tick">{t.id === tracks.active && <Check size={14} />}</span>
+              {trackLabel(t)} {t.kind === 'captions' && <small>captions</small>}
+            </button>
+          ))}
+        </div>
+      )}
+      {menu === 'chapters' && (
+        <div className="vp-menu" role="menu" aria-label="Chapters">
+          {chapters.map((c, i) => (
+            <button key={i} type="button" role="menuitem" aria-current={chapter === c ? 'true' : undefined}
+              onClick={() => {
+                video.current.currentTime = c.start;
+                setTime(c.start);
+                setMenu('');
+              }}
+              data-testid={`chapter-${i}`}>
+              <span className="vp-tick">{chapter === c && <Check size={14} />}</span>
+              <span className="vp-chapter-title">{c.title}</span>
+              <small>{clock(c.start)}</small>
             </button>
           ))}
         </div>
@@ -642,6 +690,13 @@ export default function VideoPlayer({ image, urlFor, poster }) {
         </div>
       )}
 
+      {tracks.active && lines.length > 0 && (
+        <div className="vp-captions" aria-live="polite" data-testid="video-captions">
+          {lines.map((c, i) => (
+            <span key={i}>{c.text}</span>
+          ))}
+        </div>
+      )}
       <div className="vp-bottom" onClick={(e) => e.stopPropagation()}>
         <div
           ref={bar}
@@ -665,6 +720,10 @@ export default function VideoPlayer({ image, urlFor, poster }) {
               <span key={a} className="vp-buffered" style={{ left: `${(a / (duration || 1)) * 100}%`, width: `${((b - a) / (duration || 1)) * 100}%` }} />
             ))}
             <span className="vp-played" style={{ width: `${progress}%` }} />
+            {duration > 0 &&
+              chapters
+                .filter((c) => c.start > 0 && c.start < duration)
+                .map((c) => <span key={c.start} className="vp-chapter-mark" style={{ left: `${(c.start / duration) * 100}%` }} data-testid="chapter-mark" />)}
             <span className="vp-knob" style={{ left: `${progress}%` }} />
           </div>
           {hover && (
@@ -676,6 +735,7 @@ export default function VideoPlayer({ image, urlFor, poster }) {
               ) : (
                 <span className="vp-preview-empty" />
               )}
+              {hoverChapter && <b>{hoverChapter.title}</b>}
               <span>{clock(hover.time)}</span>
             </div>
           )}
@@ -707,6 +767,11 @@ export default function VideoPlayer({ image, urlFor, poster }) {
           <span className="vp-time" data-testid="video-time">
             {clock(time)} <span className="vp-dim">/ {clock(duration)}</span>
           </span>
+          {chapter && (
+            <span className="vp-chapter vp-wide-only" data-testid="video-chapter">
+              {chapter.title}
+            </span>
+          )}
           <span className="vp-grow" />
           <button type="button" className={'vp-btn vp-wide-only' + (loop ? ' vp-on' : '')} onClick={() => setLoop((x) => !x)} aria-label="Loop" aria-pressed={loop}>
             <Repeat size={18} />
@@ -714,6 +779,18 @@ export default function VideoPlayer({ image, urlFor, poster }) {
           <button type="button" className="vp-btn vp-wide-only" onClick={snapshot} aria-label="Save this frame as a picture">
             <Camera size={18} />
           </button>
+          {chapters.length > 0 && (
+            <button type="button" className={'vp-btn' + (menu === 'chapters' ? ' vp-on' : '')} onClick={() => setMenu((m) => (m === 'chapters' ? '' : 'chapters'))}
+              aria-label="Chapters" aria-expanded={menu === 'chapters'} data-testid="video-chapters">
+              <ListOrdered size={18} />
+            </button>
+          )}
+          {tracks.subtitles.length > 0 && (
+            <button type="button" className={'vp-btn' + (tracks.active ? ' vp-on' : '')} onClick={() => setMenu((m) => (m === 'captions' ? '' : 'captions'))}
+              aria-label="Subtitles" aria-expanded={menu === 'captions'} data-testid="video-cc">
+              <Captions size={18} />
+            </button>
+          )}
           <button type="button" className="vp-btn" onClick={() => setMenu((m) => (m === 'speed' ? '' : 'speed'))} aria-label={`Speed ${speed}×`} aria-expanded={menu === 'speed'}>
             <Gauge size={18} />
             {speed !== 1 && <small>{speed}×</small>}

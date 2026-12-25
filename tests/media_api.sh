@@ -372,6 +372,87 @@ SHEET=$(grep -m1 '#xywh=' "$O" | sed 's/#.*//')
 echo "$SHEET" | grep -q '/img/s--_sys\.' || fail "private sheet url is not signed: $SHEET"
 [ "$(code "$SHEET")" = 200 ] && [ "$(code "$B/img/v1/fl_sprite/secret")" = 401 ] || fail "private sheet"
 ok "private video: the signed VTT points at a signed sheet (expires with the link); unsigned 401"
+# ---- 0.24.0: the waveform as data (fl_waveform,f_json), subtitles (WebVTT / SubRip) and chapters
+for _ in $(seq 60); do [ "$(code -D "$WORK/wh" "$B/img/fl_waveform,f_json,w_100/tone")" = 200 ] && break; sleep 0.3; done
+grep -qi '^content-type: application/json' "$WORK/wh" || { cat "$WORK/wh"; fail "waveform json type"; }
+[ "$(J "d['version'],d['channels'],d['bits'],d['sample_rate'],d['length'],len(d['data']),d['duration_ms']//100" < "$O")" = "2 1 8 8000 100 200 30" ] ||
+    { head -c 300 "$O"; fail "waveform json"; }
+J "max(abs(v) for v in d['data']) > 5 and all(-128 <= v <= 127 for v in d['data'])" < "$O" | grep -q True || fail "waveform json values"
+ok "fl_waveform,f_json,w_100: audiowaveform JSON (version 2, 8 bits, 100 min / max points) from the sound"
+for _ in $(seq 60); do [ "$(code "$B/img/fl_waveform,f_json/clip")" = 200 ] && break; sleep 0.3; done
+[ "$(J "d['length']" < "$O")" = 800 ] || { head -c 300 "$O"; fail "waveform json of a video (default 800 points)"; }
+ok "fl_waveform,f_json of a video: its sound, 800 points by default"
+for bad in fl_waveform,f_json,h_10/tone fl_waveform,f_json,w_9/tone fl_waveform,f_json,so_1/tone f_json/tone fl_sprite,f_json/clip; do
+    [ "$(code "$B/img/$bad")" = 400 ] || { cat "$O"; fail "refused: $bad"; }
+done
+ok "fl_waveform,f_json refused with other options, too few points; f_json alone refused"
+VTT=$'WEBVTT\n\nNOTE made by hand\n\n1\n00:00.200 --> 00:01.500 align:start bogus:1\nHello <b>there</b>\n\n00:01.500 --> 00:02.900\nSecond line\n'
+[ "$(code -X PUT -H "$H" -H "$JS" -d "$(python3 -c 'import json,sys;print(json.dumps({"lang":"en","label":"English","text":sys.argv[1]}))' "$VTT")" "$B/api/v1/images/clip/tracks/en")" = 200 ] ||
+    { cat "$O"; fail "put en"; }
+[ "$(J "d['id'],d['kind'],d['lang'],d['default'],d['cues']" < "$O")" = "en subtitles en True 2" ] || { cat "$O"; fail "en track"; }
+J "d['url']" < "$O" | grep -q '/img/fl_subtitles:en/clip$' || fail "en url"
+printf '1\r\n00:00:00,100 --> 00:00:01,000\r\n<font color="red">Namaste</font>\r\n\r\n2\r\n00:00:01,000 --> 00:00:02,000\r\n{\\an8}Dhanyavaad\r\n' > "$WORK/hi.srt"
+[ "$(code -X PUT -H "$H" -H 'Content-Type: application/x-subrip' --data-binary @"$WORK/hi.srt" "$B/api/v1/images/clip/tracks/hi?lang=hi&label=Hindi")" = 200 ] ||
+    { cat "$O"; fail "put srt"; }
+[ "$(J "d['default'],d['cues']" < "$O")" = "False 2" ] || { cat "$O"; fail "hi track"; }
+ok "subtitles: WebVTT in JSON and a SubRip file as the body; the first track is the default one"
+[ "$(code -D "$WORK/th" "$B/img/fl_subtitles/clip")" = 200 ] || { cat "$O"; fail "default subtitles"; }
+grep -qi '^content-type: text/vtt' "$WORK/th" && grep -qi '^content-language: en' "$WORK/th" && grep -qi '^cache-control: public, max-age=60' "$WORK/th" &&
+    grep -qi '^access-control-allow-origin: \*' "$WORK/th" || { cat "$WORK/th"; fail "subtitle headers"; }
+[ "$(head -1 "$O")" = WEBVTT ] && grep -q '^00:00:00.200 --> 00:00:01.500 align:start$' "$O" && ! grep -q NOTE "$O" && grep -q 'Hello <b>there</b>' "$O" ||
+    { cat "$O"; fail "clean webvtt"; }
+ETAG=$(grep -i '^etag:' "$WORK/th" | cut -d' ' -f2 | tr -d '\r')
+[ "$(code -H "If-None-Match: $ETAG" "$B/img/fl_subtitles/clip")" = 304 ] || fail "subtitles 304"
+ok "/img/fl_subtitles/clip: the default track as clean WebVTT (no NOTE, only standard settings), short cache, ETag, CORS"
+[ "$(code "$B/img/fl_subtitles:hi/clip")" = 200 ] && grep -q '^00:00:00.100 --> 00:00:01.000$' "$O" && grep -q '^Namaste$' "$O" && grep -q '^Dhanyavaad$' "$O" ||
+    { cat "$O"; fail "srt as vtt"; }
+[ "$(code "$B/img/v1/fl_subtitles:hi/clip")" = 200 ] || fail "subtitles on a version URL"
+ok "/img/fl_subtitles:hi/clip: the SubRip track as WebVTT (<font> and {\\an8} gone); also on /img/v1/"
+[ "$(code -X PUT -H "$H" -H "$JS" -d '{"kind":"chapters","chapters":[{"start":0,"title":"Shuru"},{"start":"0:01.5","title":"Beech <i>mein</i>"}]}' "$B/api/v1/images/clip/tracks/chapters")" = 200 ] ||
+    { cat "$O"; fail "put chapters"; }
+[ "$(code "$B/img/fl_chapters,f_json/clip")" = 200 ] && [ "$(J "[(c['start'],c['end'],c['title']) for c in d['chapters']]" < "$O")" = "[(0.0, 1.5, 'Shuru'), (1.5, 3.0, 'Beech mein')]" ] ||
+    { cat "$O"; fail "chapters json"; }
+[ "$(code "$B/img/fl_chapters/clip")" = 200 ] && grep -q '^00:00:01.500 --> 00:00:03.000$' "$O" && grep -q '^Beech mein$' "$O" || { cat "$O"; fail "chapters vtt"; }
+ok "chapters from JSON: ends filled in (the last one at the file's end), titles as plain text; WebVTT and JSON"
+curl -fs -H "$H" "$B/api/v1/images/clip" > "$O"
+[ "$(J "[(t['id'],t['kind'],t['default']) for t in d['tracks']]" < "$O")" = "[('en', 'subtitles', True), ('hi', 'subtitles', False), ('chapters', 'chapters', False)]" ] ||
+    { cat "$O"; fail "tracks in image info"; }
+curl -fs -H "$H" "$B/api/v1/images/clip/tracks/chapters" > "$O"
+[ "$(J "len(d['chapters']),d['text'][:6]" < "$O")" = "2 WEBVTT" ] || { cat "$O"; fail "track detail"; }
+ok "GET /images/clip lists its tracks; GET .../tracks/chapters has the text and the chapters"
+[ "$(code -X PUT -H "$H" -H "$JS" -d '{"lang":"hi","label":"Hindi","default":true,"text":"WEBVTT\n\n00:00.000 --> 00:01.000\nNaya\n"}' "$B/api/v1/images/clip/tracks/hi")" = 200 ] || fail "hi default"
+curl -fs -H "$H" "$B/api/v1/images/clip/tracks" > "$O"
+[ "$(J "[t['id'] for t in d['tracks'] if t['default']]" < "$O")" = "['hi']" ] || { cat "$O"; fail "one default"; }
+[ "$(code "$B/img/fl_subtitles/clip")" = 200 ] && grep -q '^Naya$' "$O" || fail "new default served"
+ok "marking hi as the default takes the mark from en; fl_subtitles now serves hi"
+for bad in 'fl_subtitles,w_100/clip' 'fl_subtitles,f_json/clip' 'fl_subtitles:Bad/clip' 'fl_chapters/fl_subtitles/clip'; do
+    [ "$(code "$B/img/$bad")" = 400 ] || { cat "$O"; fail "refused: $bad"; }
+done
+[ "$(code "$B/img/fl_subtitles:fr/clip")" = 404 ] && [ "$(code "$B/img/fl_chapters/web")" = 404 ] && [ "$(code "$B/img/fl_subtitles/web")" = 404 ] ||
+    fail "missing tracks 404"
+curl -fs -H "$H" -F file=@$FIX/logo.png -F id=trkpic -F onDuplicate=allow "$B/api/v1/upload" > /dev/null
+[ "$(code -X PUT -H "$H" -H "$JS" -d '{"text":"WEBVTT\n\n00:00.000 --> 00:01.000\nx\n"}' "$B/api/v1/images/trkpic/tracks/en")" = 400 ] &&
+    grep -q "Only videos and sounds" "$O" && [ "$(code "$B/img/fl_subtitles/trkpic")" = 400 ] || { cat "$O"; fail "subtitles on a picture"; }
+ok "fl_subtitles with other options / JSON / a bad name: 400; a missing track: 404"
+[ "$(code -X PUT -H "$H" -H "$JS" -d '{"text":"WEBVTT\n\n00:02.000 --> 00:01.000\nx\n"}' "$B/api/v1/images/clip/tracks/bad")" = 400 ] &&
+    grep -q "end must come after its start" "$O" || { cat "$O"; fail "bad cue"; }
+[ "$(code -X PUT -H "$H" -H "$JS" -d '{"text":"no cues here"}' "$B/api/v1/images/clip/tracks/bad")" = 400 ] || fail "no cues"
+[ "$(code -X PUT -H "$H" -H "$JS" -d '{"kind":"chapters","chapters":[{"start":9,"title":"late"}]}' "$B/api/v1/images/clip/tracks/ch2")" = 409 ] || { cat "$O"; fail "second chapters"; }
+[ "$(code -X PUT -H "$H" -H "$JS" -d '{"kind":"chapters","chapters":[{"start":9,"title":"late"}]}' "$B/api/v1/images/clip/tracks/chapters")" = 400 ] &&
+    grep -q "after the end" "$O" || { cat "$O"; fail "chapter after the end"; }
+[ "$(code -X PUT -H "$H" -H "$JS" -d '{"lang":"en_US","text":"WEBVTT\n\n00:00.000 --> 00:01.000\nx\n"}' "$B/api/v1/images/clip/tracks/x")" = 400 ] || fail "bad lang"
+[ "$(code -X PUT -H "$H" -H "$JS" -d '{"kind":"karaoke","text":"WEBVTT\n\n00:00.000 --> 00:01.000\nx\n"}' "$B/api/v1/images/clip/tracks/x")" = 400 ] || fail "bad kind"
+[ "$(code -X PUT -H "$H" -H "$JS" -d '{"text":"WEBVTT\n\n00:00.000 --> 00:01.000\nx\n"}' "$B/api/v1/images/clip/tracks/Bad!")" = 400 ] || fail "bad track name"
+[ "$(code -X PUT -H "$AK" -H "$JS" -d '{"text":"WEBVTT\n\n00:00.000 --> 00:01.000\nx\n"}' "$B/api/v1/images/clip/tracks/x")" = 403 ] || fail "read-only app may add"
+ok "refused: a cue ending before it starts, no cues, a second chapter list (409), a chapter after the end, bad lang / kind / name, no write permission"
+SS=$(curl -fs -H "$AK" -H "$JS" -d '{"id":"secret","transformation":"fl_subtitles","expiresIn":600}' "$B/api/v1/sign/url" | J "d['url']")
+[ "$(code -X PUT -H "$H" -H "$JS" -d '{"lang":"en","text":"WEBVTT\n\n00:00.000 --> 00:01.000\nSecret line\n"}' "$B/api/v1/images/secret/tracks/en")" = 200 ] || fail "put on private"
+[ "$(code "$B/img/fl_subtitles/secret")" = 401 ] && [ "$(code -D "$WORK/sh" "$SS")" = 200 ] && grep -q 'Secret line' "$O" && grep -qi 'cache-control: private' "$WORK/sh" ||
+    { cat "$O"; fail "private subtitles"; }
+ok "private video: its subtitles need a signed URL too (Cache-Control private)"
+[ "$(code -X DELETE -H "$H" "$B/api/v1/images/clip/tracks/en")" = 204 ] && [ "$(code -X DELETE -H "$H" "$B/api/v1/images/clip/tracks/en")" = 404 ] &&
+    [ "$(code "$B/img/fl_subtitles:en/clip")" = 404 ] || fail "delete track"
+ok "DELETE a track: 204, then 404, and it is gone from /img"
 
 # ---- moderation: a video in a moderated folder waits
 curl -fs -H "$H" -F file=@$FIX/clip.mp4 -F id=waiting -F folder=queue -F onDuplicate=allow "$B/api/v1/upload" > "$O"
@@ -480,7 +561,8 @@ fi
 curl -fs -X POST -H "$H" -H "$JS" -d '{"id":"renamed"}' "$B/api/v1/images/clip/rename" > /dev/null
 for _ in $(seq 1 60); do [ "$(code "$B/img/w_160,so_1,du_1.5,f_mp4/renamed")" = 200 ] && break; sleep 0.5; done
 [ "$(code "$B/img/w_160,so_1,du_1.5,f_mp4/renamed")" = 200 ] && [ "$(code "$B/img/clip")" = 404 ] || fail "rename"
-ok "rename: the video answers under its new id"
+[ "$(code "$B/img/fl_chapters,f_json/renamed")" = 200 ] && [ "$(J "d['chapters'][0]['title']" < "$O")" = Shuru ] || fail "chapters after rename"
+ok "rename: the video answers under its new id (its chapters moved along)"
 [ "$(code -X DELETE -H "$H" "$B/api/v1/images/renamed?permanent=true")" = 204 ] || fail "delete"
 [ "$(find "$WORK/storage/derived/renamed" -type f 2>/dev/null | wc -l)" = 0 ] || fail "derived files left"
 ok "delete for good: its made videos are gone too"

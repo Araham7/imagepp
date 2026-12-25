@@ -6,6 +6,7 @@
      /img/f_mp3,br_128k/<id>                      the sound only, MP3
      /img/so_3,w_400,f_jpg/<id>                   a poster: the picture at 3 s, then any image option
      /img/fl_waveform,w_800,h_120,co_4f46e5/<id>  the sound wave as a PNG
+     /img/fl_waveform,f_json,w_1000/<id>          the sound wave as data: 1000 min / max points (0.24.0)
      /img/sp_hls/<id>   /img/sp_dash/<id>         adaptive streaming (HLS playlist / DASH manifest)
 
    Video options: w_ h_ c_(scale|fit|fill|pad|limit) g_ (with fill) b_ (pad colour) f_ q_(1..100|auto)
@@ -56,7 +57,10 @@ struct VideoTransform {
     // it follows from the file and the text.
     double focusX = -1, focusY = -1;
 
-    bool isPicture() const { return !sprite && (waveform || format == "jpg" || format == "png" || format == "webp" || format == "avif"); }
+    bool isPicture() const {
+        return !sprite && !isPeaks() && (waveform || format == "jpg" || format == "png" || format == "webp" || format == "avif");
+    }
+    bool isPeaks() const { return waveform && format == "json"; }  // fl_waveform,f_json (0.24.0)
     bool isSprite() const { return sprite; }
     bool isAudioOut() const;
     bool isStreaming() const { return !streaming.empty(); }

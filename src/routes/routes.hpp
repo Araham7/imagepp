@@ -44,6 +44,10 @@ std::string encodePath(const std::string &path);
 // Stage 10d (ai.routes.cc): GET /ai, POST /images/:id/analyze, POST /images/:id/remove-object; inside api()
 void aiRoutes(express::Router &r, const Services &services);
 void uploadRoutes(express::Router &r, const Services &services);  // resumable uploads (Stage 11)
+// 0.24.0 (tracks.routes.cc): subtitles / captions / chapters of a video or sound, inside api()
+void trackRoutes(express::Router &r, const Services &services);
+express::Json trackJson(const metadata::TrackRecord &t, const std::string &base);
+express::Json tracksJson(const std::vector<metadata::TrackRecord> &list, const std::string &base);
 // start the jobs for these video / audio transformations of `rec` (Stage 11); one result per entry
 // base: the start of the result URLs (deliveryBase(req): CDN_URL, PUBLIC_URL or the request's own host)
 express::Task<express::Json> prepareMedia(const Services &services, metadata::ImageRecord rec, std::vector<std::string> list,

@@ -954,7 +954,13 @@ express::Router api(const Services &services) {
             return r;
         });
         if (!rec) throw express::HttpError(404, "Image not found");
-        res.json(imageJson(*rec, req));
+        auto j = imageJson(*rec, req);
+        if (rec->isMedia()) {  // 0.24.0: its subtitles / chapters (without their text)
+            auto rid = rec->id;
+            auto tracks = co_await express::offload([meta, rid] { return meta->listTracks(rid); });
+            j["tracks"] = tracksJson(tracks, deliveryBase(req));
+        }
+        res.json(j);
     });
 
     // into the trash, or for good with ?permanent=true (also works on something already in the trash)
@@ -1208,6 +1214,7 @@ express::Router api(const Services &services) {
     webhookRoutes(r, services);
     moderationRoutes(r, services);
     aiRoutes(r, services);
+    trackRoutes(r, services);
     dashboardRoutes(r, services);
     return r;
 }

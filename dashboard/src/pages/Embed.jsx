@@ -55,6 +55,25 @@ async function assetOf(image, opts, signedDelivery) {
   };
   a.secureUrl = open ? a.versionUrl : abs(await sign(''));
   if (tx) a.derivedUrl = open ? abs(image.url.replace('/img/', `/img/${tx}/`)) : abs(await sign(tx));
+  // 0.24.0: a video / sound also brings its subtitles, chapters and waveform data (signed like the rest)
+  if (image.kind === 'video' || image.kind === 'audio') {
+    const urlOf = async (t) => (open ? abs(image.url.replace('/img/', `/img/${t}/`)) : abs(await sign(t)));
+    let tracks = [];
+    try {
+      tracks = (await get(`/images/${encodeURIComponent(image.id)}/tracks`)).tracks || [];
+    } catch {
+      tracks = [];
+    }
+    a.subtitles = [];
+    for (const t of tracks)
+      if (t.kind !== 'chapters')
+        a.subtitles.push({ id: t.id, kind: t.kind, lang: t.lang, label: t.label, default: !!t.default, url: await urlOf(`fl_subtitles:${t.id}`) });
+    if (tracks.some((t) => t.kind === 'chapters')) {
+      a.chaptersUrl = await urlOf('fl_chapters');
+      a.chaptersJsonUrl = await urlOf('fl_chapters,f_json');
+    }
+    if (image.kind === 'audio' || (image.media && image.media.audioCodec)) a.waveformUrl = await urlOf('fl_waveform,f_json');
+  }
   return a;
 }
 
