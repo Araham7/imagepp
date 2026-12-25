@@ -24,7 +24,7 @@ Self-hosted image and video service in C++20 — Cloudinary-style uploads and UR
 ## Quick start
 
 ```bash
-# needs Express++, vipspp and bullmqpp installed (see CONTRIBUTING.md), plus libsqlite3-dev, libcurl and libqpdf-dev
+# needs Express++ 0.6.1+, vipspp 0.7.1+ and bullmqpp installed (see CONTRIBUTING.md), plus libsqlite3-dev, libcurl and libqpdf-dev
 # (optional: OpenCV for g_face; OpenCV dnn/photo + Tesseract for the AI features, tools/fetch-models.sh;
 #  ffmpeg for videos and sounds)
 cp .env.example .env
@@ -363,6 +363,8 @@ curl -H "Authorization: Bearer $API_KEY" "localhost:4000/api/v1/images?folder=us
   `anyTag=a,b`, `format`, `access`, `context.<key>=<value>`, `q` (id / file name), `hash`,
   `minWidth` `maxWidth` `minHeight` `maxHeight` `minBytes` `maxBytes` `createdAfter` `createdBefore`,
   `sort` (`created_at` `updated_at` `bytes` `width` `height` `id`), `order=asc`, `limit`, `offset`.
+  Folder names match case-sensitively, with and without `recursive` (on SQLite since 0.27.0, as on
+  PostgreSQL: `recursive=true` for `users` finds `users/42`, not `Users/42`).
 - **Duplicates**: every image has a SHA-256 `hash`. An upload of bytes that already exist answers
   with `duplicateOf: [...]` (the oldest 10 copies) and `duplicateCount` (all of them, since 0.27.0);
   `onDuplicate=reuse` returns the existing image instead (200, `reused: true`), `onDuplicate=reject`
@@ -1233,7 +1235,7 @@ A Postman collection with every route is in [`docs/postman/`](docs/postman/).
 | `POST /api/v1/session`      | dashboard login `{"key"}` → cookie + `csrfToken` | 201 · 400 · 401 · 403 · 429 |
 | `GET /api/v1/session` 🍪     | the logged-in key, `csrfToken`, expiry         | 200 · 401                         |
 | `DELETE /api/v1/session` 🍪  | log out (clears the cookie)                    | 204 · 403                         |
-| `GET /api/v1/system` 🔑      | version, features, limits, moderation mode (no secrets) | 200 · 401              |
+| `GET /api/v1/system` 🔑      | version, features, limits, moderation mode, worker `pools`, `libvipsThreads`, `libvipsThreadpoolFix`, `media.encoder` (no secrets) | 200 · 401              |
 | `GET /api/v1/stats` 🔑       | images, bytes, by format, pending, trash, versions, uploads per day (30) | 200 · 401 · 403 |
 | `GET /api/v1/stats/usage` 🔑 | per day + per key: API calls, uploads, deliveries, renders, bytes served (`?days=30`, admin) | 200 · 400 · 401 · 403 |
 | `GET /api/v1/events` 🔑      | live events (SSE; `?format=json&after&wait`)   | 200 · 400 · 401 · 403 · 503       |
@@ -1302,7 +1304,8 @@ when `LIBVIPS_THREADS` is not set.
 **Build imagepp on the fixed libvips** (without Docker): build it with vipspp's
 `scripts/build-fixed-libvips.sh` before vipspp (vipspp README, "Multi-threaded libvips", lists the
 packages), then vipspp and imagepp as in CONTRIBUTING.md. The script also builds libheif 1.23.7, which
-imagepp uses for AVIF output.
+imagepp uses for AVIF output. The Dockerfile takes the same choice as build arguments: `LIBVIPS_REPO`
+(default the fork), `LIBVIPS_REF` (pinned commit) and `LIBHEIF_REF` (pinned commit of libheif 1.23.7).
 
 **What it gains** (4-core cloud computer, imagepp on 3 cores, December 25, `loadtest/run-all.sh`):
 
