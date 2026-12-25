@@ -1,0 +1,122 @@
+{
+  "scenario": "api-read",
+  "about": "API reads with the key: GET /api/v1/images/<id> and GET /api/v1/images?folder=loadtest&limit=20 (half each)",
+  "label": "interference",
+  "bases": [
+    "http://127.0.0.1:4000"
+  ],
+  "slo": 200,
+  "stopP95": 1000,
+  "stopErrors": 5,
+  "secondsPerStep": 20,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": "0-2",
+    "loaderCores": "3"
+  },
+  "at": "2026-12-25T02:49:55.422Z",
+  "smooth": null,
+  "broke": null,
+  "background": {
+    "scenario": "upload-video",
+    "vus": 8,
+    "requests": 467,
+    "errPct": 0,
+    "codes": {
+      "201": 467
+    }
+  },
+  "steps": [
+    {
+      "vus": 1,
+      "seconds": 20,
+      "requests": 54,
+      "rps": 2.7,
+      "okPerSec": 2.7,
+      "errPct": 0,
+      "p50": 407,
+      "p90": 556,
+      "p95": 590.1,
+      "p99": 610.9,
+      "max": 610.9,
+      "mbPerSec": 0.02,
+      "codes": {
+        "200": 54
+      },
+      "errors": {},
+      "loaderCpu": 2.8,
+      "wallSeconds": 23.6,
+      "server": {
+        "cpuAvg": 40.7,
+        "cpuMax": 68.7,
+        "rssMaxMB": 526.3,
+        "rssEndMB": 502.1,
+        "threads": 25,
+        "fds": 56
+      },
+      "smooth": false
+    },
+    {
+      "vus": 16,
+      "seconds": 20,
+      "requests": 742,
+      "rps": 37.1,
+      "okPerSec": 37.1,
+      "errPct": 0,
+      "p50": 440.4,
+      "p90": 686.5,
+      "p95": 714.9,
+      "p99": 776.8,
+      "max": 839.9,
+      "mbPerSec": 0.26,
+      "codes": {
+        "200": 742
+      },
+      "errors": {},
+      "loaderCpu": 4.9,
+      "wallSeconds": 23.6,
+      "server": {
+        "cpuAvg": 64.4,
+        "cpuMax": 87.3,
+        "rssMaxMB": 483.9,
+        "rssEndMB": 348.2,
+        "threads": 27,
+        "fds": 71
+      },
+      "smooth": false
+    },
+    {
+      "vus": 64,
+      "seconds": 20,
+      "requests": 1875,
+      "rps": 93.7,
+      "okPerSec": 93.7,
+      "errPct": 0,
+      "p50": 665.4,
+      "p90": 842.7,
+      "p95": 880.2,
+      "p99": 947.5,
+      "max": 1086.5,
+      "mbPerSec": 0.63,
+      "codes": {
+        "200": 1875
+      },
+      "errors": {},
+      "loaderCpu": 7.8,
+      "wallSeconds": 23.5,
+      "server": {
+        "cpuAvg": 99.7,
+        "cpuMax": 128.9,
+        "rssMaxMB": 491.6,
+        "rssEndMB": 287.2,
+        "threads": 24,
+        "fds": 117
+      },
+      "smooth": false
+    }
+  ]
+}

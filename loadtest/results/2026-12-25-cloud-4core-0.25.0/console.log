@@ -1,0 +1,79 @@
+
+== cache-hit: GET /img/w_400,f_webp/<id> that is already in the transform cache (X-Cache: HIT)
+   SLO p95 < 100 ms and < 1 % errors; stop at p95 > 500 ms or > 5 % errors
+       1 VUs    1121.4 op/s  p50 0.8  p95 1.3  p99 1.6 ms  err 0% cpu 53.9% rss 88.6 MB tool 29.2%  {"200":22427}
+       4 VUs    4799.1 op/s  p50 0.7  p95 1.2  p99 1.7 ms  err 0% cpu 158.8% rss 88.6 MB tool 56.7%  {"200":96918}
+      16 VUs    6091.8 op/s  p50 2  p95 4.5  p99 7.3 ms  err 0% cpu 158.4% rss 89.1 MB tool 66.9%  {"200":121842}
+      64 VUs    6252.8 op/s  p50 8.6  p95 12  p99 18.6 ms  err 0% cpu 161.3% rss 90.4 MB tool 71.8%  {"200":125232}
+     256 VUs    6529.5 op/s  p50 34.2  p95 39.5  p99 348.1 ms  err 0% cpu 162.9% rss 95.2 MB tool 71.1%  {"200":130589}
+     512 VUs    6474.8 op/s  p50 69.2  p95 80.1  p99 459.8 ms  err 0% cpu 163.6% rss 102.5 MB tool 74.5%  {"200":129490}
+    1024 VUs    6646.3 op/s  p50 136.7  p95 425.7  p99 557.7 ms  err 0% cpu 166% rss 116.6 MB tool 82.6%  {"200":132985}  <- over SLO
+    2048 VUs    6770.5 op/s  p50 272.2  p95 650.5  p99 717.4 ms  err 0% cpu 169.3% rss 144.7 MB tool 85.3%  {"200":135471}  <- over SLO
+
+== upload-image: POST /api/v1/upload: a 1920x1280 JPEG (~0.4 MB), metadata stripped, stored, indexed
+   SLO p95 < 1000 ms and < 1 % errors; stop at p95 > 5000 ms or > 5 % errors
+       1 VUs      66.2 op/s  p50 14.4  p95 16.5  p99 20 ms  err 0% cpu 91.3% rss 77.6 MB tool 9.3%  {"201":1325}
+       2 VUs     107.2 op/s  p50 17.7  p95 23.3  p99 26.2 ms  err 0% cpu 165.5% rss 82.8 MB tool 11.6%  {"201":2143}
+       4 VUs     121.6 op/s  p50 31.7  p95 40.1  p99 44.8 ms  err 0% cpu 188.9% rss 85.4 MB tool 11.7%  {"201":2432}
+       8 VUs     118.5 op/s  p50 65.4  p95 78  p99 89.5 ms  err 0% cpu 190.3% rss 91.1 MB tool 10.6%  {"201":2371}
+      16 VUs     115.4 op/s  p50 137  p95 150.6  p99 180.2 ms  err 0% cpu 190.7% rss 100.2 MB tool 10.2%  {"201":2308}
+      32 VUs     112.2 op/s  p50 283.3  p95 303.6  p99 364.3 ms  err 0% cpu 190.7% rss 119.6 MB tool 10.4%  {"201":2243}
+      64 VUs     108.2 op/s  p50 592.7  p95 618  p99 631.5 ms  err 0% cpu 191.5% rss 158.5 MB tool 11.3%  {"201":2163}
+     128 VUs     103.7 op/s  p50 1238.4  p95 1291.3  p99 1302.6 ms  err 0% cpu 191.1% rss 234.8 MB tool 11.5%  {"201":2073}  <- over SLO
+     256 VUs      98.5 op/s  p50 2570  p95 2679.4  p99 2701.5 ms  err 0% cpu 189.9% rss 387.4 MB tool 14.3%  {"201":1970}  <- over SLO
+
+== api-read: API reads with the key: GET /api/v1/images/<id> and GET /api/v1/images?folder=loadtest&limit=20 (half each)
+   SLO p95 < 200 ms and < 1 % errors; stop at p95 > 1000 ms or > 5 % errors
+       1 VUs     155.1 op/s  p50 10.7  p95 12.1  p99 12.8 ms  err 0% cpu 88.5% rss 73.1 MB tool 9.6%  {"200":3101}
+       4 VUs     192.2 op/s  p50 20.4  p95 43.1  p99 55.5 ms  err 0% cpu 108.7% rss 74 MB tool 7.8%  {"200":3843}
+      16 VUs     211.1 op/s  p50 63  p95 105.1  p99 541.2 ms  err 0% cpu 111% rss 74.7 MB tool 6.7%  {"200":4222}
+      64 VUs     203.7 op/s  p50 297.8  p95 391.5  p99 871.4 ms  err 0% cpu 111.4% rss 75.5 MB tool 6.8%  {"200":4074}  <- over SLO
+     128 VUs     208.3 op/s  p50 590.5  p95 756.4  p99 1109.5 ms  err 0% cpu 112% rss 76.7 MB tool 6.6%  {"200":4166}  <- over SLO
+     256 VUs     200.9 op/s  p50 1239.5  p95 1553.8  p99 1764.4 ms  err 0% cpu 112.8% rss 78.8 MB tool 7.5%  {"200":4018}  <- over SLO
+
+== upload-video: POST /api/v1/upload of the 10 s 720p MP4 (~2 MB): ffprobe checks it, metadata removed, poster made
+   SLO p95 < 3000 ms and < 1 % errors; stop at p95 > 15000 ms or > 5 % errors
+       1 VUs       2.8 op/s  p50 349.4  p95 365.4  p99 367.9 ms  err 0% cpu 11.2% rss 166.2 MB tool 1.2%  {"201":57}
+       2 VUs       5.3 op/s  p50 378.7  p95 403.4  p99 416.5 ms  err 0% cpu 21.7% rss 278.5 MB tool 1.8%  {"201":106}
+       4 VUs       5.2 op/s  p50 765.9  p95 839.9  p99 874.5 ms  err 0% cpu 22.7% rss 292.3 MB tool 1.7%  {"201":104}
+       8 VUs       5.4 op/s  p50 1487.3  p95 1588.9  p99 1650.5 ms  err 0% cpu 23.5% rss 303.3 MB tool 1.8%  {"201":107}
+      16 VUs       5.1 op/s  p50 3092.4  p95 3186.9  p99 3274 ms  err 0% cpu 24.1% rss 359.8 MB tool 2%  {"201":102}  <- over SLO
+      32 VUs       4.8 op/s  p50 6423  p95 6854.4  p99 6942.6 ms  err 0% cpu 25.6% rss 460.3 MB tool 1.8%  {"201":96}  <- over SLO
+      64 VUs       4.6 op/s  p50 12692.6  p95 14201.7  p99 14681.2 ms  err 0% cpu 29.5% rss 633.3 MB tool 1.8%  {"201":92}  <- over SLO
+
+== tus-upload: Resumable (tus) upload of a 16 MB file in 1 MB pieces: POST /api/v1/uploads, 16 x PATCH, then POST /api/v1/upload {upload}; one operation = one whole file
+   SLO p95 < 10000 ms and < 1 % errors; stop at p95 > 50000 ms or > 5 % errors
+       1 VUs         2 op/s  p50 516  p95 558  p99 587 ms  err 0% cpu 17.1% rss 197.9 MB tool 3.9%  {"201":39}
+       2 VUs       3.4 op/s  p50 597  p95 655  p99 678 ms  err 0% cpu 31.5% rss 315.7 MB tool 6.5%  {"201":67}
+       4 VUs       3.5 op/s  p50 1097  p95 1214  p99 1248 ms  err 0% cpu 34.7% rss 313.4 MB tool 7.3%  {"201":71}
+       8 VUs       3.6 op/s  p50 2194  p95 2751  p99 3361 ms  err 0% cpu 35.6% rss 318 MB tool 6.4%  {"201":72}
+      16 VUs       3.6 op/s  p50 4369  p95 5454  p99 5531 ms  err 0% cpu 35.3% rss 328 MB tool 7.2%  {"201":72}
+      32 VUs       3.5 op/s  p50 9128  p95 9799  p99 11574 ms  err 0% cpu 36% rss 335.4 MB tool 6%  {"201":70}
+      64 VUs       3.6 op/s  p50 13134  p95 18523  p99 19276 ms  err 0% cpu 36.9% rss 339.5 MB tool 6.2%  {"201":72}  <- over SLO
+
+== mixed-users: Real users (think 0.5-1.5 s): 80 % cached thumbnails, 8 % originals, 5 % new transforms, 4 % API reads, 2 % image uploads, 1 % HLS segments
+   SLO p95 < 500 ms and < 1 % errors; stop at p95 > 2500 ms or > 5 % errors
+      10 VUs       9.7 op/s  p50 2.3  p95 25.6  p99 46.5 ms  err 0% cpu 2.8% rss 100.1 MB tool 1.7%  {"200":190,"201":4}
+      50 VUs      48.6 op/s  p50 2.1  p95 24.9  p99 31.1 ms  err 0% cpu 12.7% rss 116.8 MB tool 5.4%  {"200":949,"201":22}
+     100 VUs      99.1 op/s  p50 1.7  p95 25  p99 35.3 ms  err 0% cpu 26% rss 137.4 MB tool 8.3%  {"200":1937,"201":45}
+     250 VUs     249.3 op/s  p50 1.4  p95 31.1  p99 42 ms  err 0% cpu 63.4% rss 169.9 MB tool 14.4%  {"200":4896,"201":89}
+     500 VUs     495.3 op/s  p50 1.2  p95 39.3  p99 58.8 ms  err 0% cpu 139.3% rss 206.4 MB tool 21.3%  {"200":9704,"201":201}
+    1000 VUs     985.5 op/s  p50 2.1  p95 50  p99 204.9 ms  err 0% cpu 243.7% rss 232.5 MB tool 34.4%  {"200":19311,"201":399}
+    1500 VUs    1437.7 op/s  p50 6.6  p95 77.9  p99 1457.8 ms  err 0.73% cpu 272.3% rss 242 MB tool 46.7%  {"200":27948,"201":598,"503":210}
+    2000 VUs    1852.3 op/s  p50 14.9  p95 151.2  p99 2028.7 ms  err 2.1% cpu 287.4% rss 268.2 MB tool 56.6%  {"200":35537,"201":731,"503":778}  <- over SLO
+    3000 VUs    2488.3 op/s  p50 25.4  p95 481.7  p99 3622.5 ms  err 3.1% cpu 279.5% rss 674.5 MB tool 61.5%  {"200":47495,"201":752,"503":1546}  <- over SLO
+    4000 VUs    3093.7 op/s  p50 46.8  p95 889.7  p99 2895.6 ms  err 3.71% cpu 268.5% rss 1080.1 MB tool 65.5%  {"200":59159,"201":684,"503":2307}  <- over SLO
+    6000 VUs    4052.6 op/s  p50 183.8  p95 534.2  p99 2454.9 ms  err 3.95% cpu 252% rss 1672.5 MB tool 80.6%  {"200":77251,"201":598,"503":3202}  <- over SLO
+    8000 VUs      4073 op/s  p50 623.5  p95 1327.7  p99 3290.5 ms  err 3.88% cpu 250.8% rss 1857.2 MB tool 88.1%  {"200":77759,"201":577,"503":3161}  <- over SLO
+
+== cache-hit: GET /img/w_400,f_webp/<id> that is already in the transform cache (X-Cache: HIT)
+   SLO p95 < 100 ms and < 1 % errors; stop at p95 > 500 ms or > 5 % errors
+       1 VUs     625.6 op/s  p50 0.8  p95 5.6  p99 9.7 ms  err 0% cpu 282.4% rss 205.3 MB tool 19.6%  {"200":12512}
+      16 VUs      4712 op/s  p50 2.4  p95 8  p99 13.1 ms  err 0% cpu 285.2% rss 213.1 MB tool 52.5%  {"200":95106}
+      64 VUs      5643 op/s  p50 9  p95 19.1  p99 29.7 ms  err 0% cpu 277.2% rss 216.5 MB tool 69.1%  {"200":112865}
+
+== api-read: API reads with the key: GET /api/v1/images/<id> and GET /api/v1/images?folder=loadtest&limit=20 (half each)
+   SLO p95 < 200 ms and < 1 % errors; stop at p95 > 1000 ms or > 5 % errors
+       1 VUs      76.3 op/s  p50 14.4  p95 31.5  p99 37.2 ms  err 0% cpu 91.2% rss 399 MB tool 7.5%  {"200":1525}
+      16 VUs     132.5 op/s  p50 99.6  p95 184.8  p99 875.1 ms  err 0% cpu 109% rss 371.2 MB tool 7.5%  {"200":2649}
+      64 VUs     138.4 op/s  p50 435.3  p95 652  p99 1125.7 ms  err 0% cpu 109.1% rss 353.5 MB tool 5.2%  {"200":2767}  <- over SLO

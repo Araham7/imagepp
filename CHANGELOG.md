@@ -6,6 +6,11 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `loadtest/`: a load test for every feature (Node.js, no packages): `run-all.sh` starts its own server,
+  goes from 1 virtual user up to where imagepp breaks, and writes a report; results of December 25
+  (0.24.1 and 0.25.0) and the problems they showed in `loadtest/RESULTS.md`. README: "Load testing".
+
 ## [0.25.0] - 2026-12-25 — Renders and uploads get their own threads
 
 ### Changed
