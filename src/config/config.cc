@@ -3,6 +3,7 @@
 
 #include <express/body.hpp>
 #include <express/env.hpp>
+#include <vipspp/vipspp.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -51,6 +52,8 @@ const Config &load(const std::string &envFile) {
     c.transformQueueTimeoutMs = static_cast<int>(env::getInt("TRANSFORM_QUEUE_TIMEOUT", 2000));
     c.uploadConcurrency = static_cast<int>(env::getInt("UPLOAD_CONCURRENCY", 0));
     if (c.uploadConcurrency == 0) c.uploadConcurrency = static_cast<int>(std::max(2u, std::thread::hardware_concurrency() / 2));
+    // 0.26.0: libvips threads per image. VIPS_CONCURRENCY (libvips' own setting) is the fallback, as before.
+    c.libvipsThreadsSetting = env::get("LIBVIPS_THREADS", env::get("VIPS_CONCURRENCY", "1"));
     c.cacheEnabled = env::getBool("CACHE_ENABLED", true);
     c.cacheMaxSize = env::get("CACHE_MAX_SIZE", "2gb");
     c.cacheSweepInterval = static_cast<int>(env::getInt("CACHE_SWEEP_INTERVAL", 300));
@@ -289,6 +292,24 @@ const Config &load(const std::string &envFile) {
     if (c.transformConcurrency < 1) throw std::runtime_error("TRANSFORM_CONCURRENCY must be at least 1 (or 0 = CPU cores)");
     if (c.uploadConcurrency < 1 || c.uploadConcurrency > 1024)
         throw std::runtime_error("UPLOAD_CONCURRENCY must be 1..1024 (or 0 = half the CPU cores, at least 2)");
+    {
+        std::string v = c.libvipsThreadsSetting;
+        for (auto &ch : v) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (v == "auto") {
+            c.libvipsThreads = vipspp::libvipsThreadpoolFixed() ? static_cast<int>(std::max(1u, std::thread::hardware_concurrency())) : 1;
+        } else {
+            int n = 0;
+            try {
+                std::size_t used = 0;
+                n = std::stoi(v, &used);
+                if (used != v.size()) n = 0;
+            } catch (const std::exception &) {
+                n = 0;
+            }
+            if (n < 1 || n > 64) throw std::runtime_error("LIBVIPS_THREADS must be 1..64 or auto (libvips threads per image)");
+            c.libvipsThreads = n;
+        }
+    }
     if (c.transformQueueTimeoutMs < 0 || c.transformQueueTimeoutMs > 60000)
         throw std::runtime_error("TRANSFORM_QUEUE_TIMEOUT must be 0..60000 (milliseconds)");
     try {

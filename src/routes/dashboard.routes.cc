@@ -333,7 +333,8 @@ void dashboardRoutes(express::Router &r, const Services &services) {
             poolsJson.append(express::obj("name", p.name, "threads", p.threads, "queued", static_cast<uint64_t>(p.queued),
                                           "running", static_cast<uint64_t>(p.running), "done", static_cast<uint64_t>(p.done)));
         res.json(express::obj(
-            "name", "imagepp", "version", IMAGEPP_VERSION, "libvips", vipspp::libvipsVersion(), "publicUrl", c.publicUrl,
+            "name", "imagepp", "version", IMAGEPP_VERSION, "libvips", vipspp::libvipsVersion(), "libvipsThreads", vipspp::concurrency(),
+            "libvipsThreadpoolFix", vipspp::libvipsThreadpoolFixed(), "publicUrl", c.publicUrl,
             "features",
             express::obj("avif", vipspp::supports(vipspp::Format::Avif), "faces", image::FaceDetector::instance().available(),
                          "pdf", c.allowPdf, "animated", true, "signing", !c.masterSecret.empty(), "webhooks",

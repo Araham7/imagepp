@@ -6,7 +6,38 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-25 — Several libvips threads per image (fixed libvips)
+
 ### Added
+- **`LIBVIPS_THREADS`** (needs vipspp 0.5.0): libvips threads per image. `1` (default) is safe with any
+  libvips. `auto` = one per CPU core, but only when vipspp was built on the fixed libvips from
+  https://github.com/Araham7/libvips/tree/fix-threadpool-stop-race (libvips/libvips#5430, PR #5431);
+  on any other libvips `auto` means 1. A number above 1 on an unfixed libvips prints a warning at
+  startup (a corrupt upload can crash the server there). `VIPS_CONCURRENCY` is the fallback.
+- Startup log: `threadpool fix yes|no`, libvips threads per transform. `GET /api/v1/system`:
+  `libvipsThreads`, `libvipsThreadpoolFix`.
+- README "Multi-threaded libvips": why the fork is needed, how to build on it, measured numbers.
+
+### Changed
+- **Docker image:** libvips is built from the fork (pinned commit `08f17c3`, libvips 8.19.1 + the fix)
+  with vipspp's `scripts/build-fixed-libvips.sh`, instead of Ubuntu's libvips 8.15.1, and the image
+  sets `LIBVIPS_THREADS=auto`. libheif 1.23.7 is built too (with libde265 and libaom), since libvips
+  8.18.6+ refuses HEIC / AVIF input from an older libheif. Build arguments `LIBVIPS_REPO`,
+  `LIBVIPS_REF`, `LIBHEIF_REF`.
+- Docker smoke test: checks the fix and the thread count in `/api/v1/system`, reads an AVIF upload
+  back, and sends 200 uploads of the fuzzer's corrupt GIF (`tests/fixtures/fuzz-threadpool-race.gif`),
+  8 at a time: the container must still be up, not restarted.
+
+### Measured (4-core cloud computer, imagepp on 3 cores)
+- A new transformation with one user: 23 → 36 /s (p50 42 → 29 ms) with 2 threads, 33 /s with 4.
+  At full load the same (~80 renders/s). Uploads unchanged (~120-125 /s). Memory at 16 rendering
+  users: 242 MB (1 thread), 310 MB (4 threads).
+- The race in imagepp (8 libvips threads, the fuzzer's GIF uploaded 8 at a time, debug builds of
+  libvips): unfixed libvips master crashed after about 15,500 uploads; the fork was still up after 20,000.
+- Every unit test and the dashboard, replace, memory, CDN and mappings API tests pass on the fork
+  (libvips 8.19.1) with `LIBVIPS_THREADS=auto`; CI keeps Ubuntu's libvips 8.15.1 with 1 thread.
+
+### Also in this release (load test)
 - `loadtest/`: a load test for every feature (Node.js, no packages): `run-all.sh` starts its own server,
   goes from 1 virtual user up to where imagepp breaks, and writes a report; results of December 25
   (0.24.1 and 0.25.0) and the problems they showed in `loadtest/RESULTS.md`. README: "Load testing".

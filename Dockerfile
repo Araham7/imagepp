@@ -6,6 +6,11 @@
 #
 # Ready-made image: ghcr.io/araham7/imagepp (see docs/deploy/). Everything imagepp writes lives in
 # /data: storage/ (originals + cache), imagepp.db (SQLite), tmp/.
+#
+# libvips (0.26.0): built from https://github.com/Araham7/libvips/tree/fix-threadpool-stop-race, which
+# fixes the libvips threadpool race (libvips/libvips#5430, PR #5431), so this image runs several libvips
+# threads per image (LIBVIPS_THREADS). libheif 1.23.7 is built too: libvips 8.18.6+ refuses HEIC / AVIF
+# input as untrusted with an older libheif (Ubuntu 24.04 has 1.17.6). See README "Multi-threaded libvips".
 
 ARG UBUNTU=ubuntu:24.04
 
@@ -22,15 +27,22 @@ FROM ${UBUNTU} AS build
 ARG DEBIAN_FRONTEND=noninteractive
 # pinned dependency versions (commits on main): change them to update
 ARG EXPRESSPP_REF=e870fe04f43ca883e0935bda52d2bdc3d71034b8
-ARG VIPSPP_REF=c3f7522bdb9250f09b5929de45af783ce4d757f1
+ARG VIPSPP_REF=aad7ab00eaf944bc6dfdec0d118b3a6841e0df1f
+# libvips with the threadpool fix (branch fix-threadpool-stop-race) and libheif v1.23.7
+ARG LIBVIPS_REPO=https://github.com/Araham7/libvips
+ARG LIBVIPS_REF=08f17c369d64c2be172223eb8bd762c01926689c
+ARG LIBHEIF_REF=12a259a5882dd99d45ec5fc77e296a3b620d1e2e
 ARG BULLMQPP_REF=bb288bff662a2d494a1498514ad06743409294ae
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential cmake pkg-config git ca-certificates \
       libdrogon-dev libtrantor-dev libjsoncpp-dev uuid-dev zlib1g-dev libbrotli-dev libc-ares-dev \
       libssl-dev libsodium-dev libcrypt-dev libhiredis-dev libsqlite3-dev libpq-dev libmariadb-dev \
-      libyaml-cpp-dev libvips-dev libcurl4-openssl-dev libqpdf-dev \
+      libyaml-cpp-dev libcurl4-openssl-dev libqpdf-dev \
       libopencv-objdetect-dev libopencv-imgproc-dev libopencv-dnn-dev libopencv-photo-dev libtesseract-dev \
+      meson ninja-build libglib2.0-dev libexpat1-dev libarchive-dev libcgif-dev libexif-dev libfftw3-dev \
+      libfontconfig1-dev libhwy-dev libimagequant-dev libjpeg-turbo8-dev libjxl-dev liblcms2-dev libopenjp2-7-dev \
+      libpango1.0-dev libpoppler-glib-dev librsvg2-dev libspng-dev libtiff-dev libwebp-dev libde265-dev libaom-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # fetch one commit of a GitHub repo (no history)
@@ -42,8 +54,13 @@ RUN fetch-commit https://github.com/Araham7/expresspp "$EXPRESSPP_REF" /src/expr
       -DEXPRESSPP_BUILD_TESTS=OFF -DEXPRESSPP_BUILD_EXAMPLES=OFF \
  && cmake --build /src/expresspp/build -j"$(nproc)" && cmake --install /src/expresspp/build
 
+# libheif + libvips (fixed) into /usr/local, with vipspp's script (it checks that the fix is in the source)
 RUN fetch-commit https://github.com/Araham7/vipspp "$VIPSPP_REF" /src/vipspp \
- && cmake -S /src/vipspp -B /src/vipspp/build -DCMAKE_BUILD_TYPE=Release \
+ && LIBVIPS_REPO="$LIBVIPS_REPO" LIBVIPS_REF="$LIBVIPS_REF" LIBHEIF_REF="$LIBHEIF_REF" LIBVIPS_WORK=/src/libvips-work \
+      sh /src/vipspp/scripts/build-fixed-libvips.sh /usr/local \
+ && rm -rf /src/libvips-work
+
+RUN cmake -S /src/vipspp -B /src/vipspp/build -DCMAKE_BUILD_TYPE=Release \
       -DVIPSPP_BUILD_TESTS=OFF -DVIPSPP_BUILD_EXAMPLES=OFF \
  && cmake --build /src/vipspp/build -j"$(nproc)" && cmake --install /src/vipspp/build
 
@@ -79,7 +96,11 @@ LABEL org.opencontainers.image.title="imagepp" \
 # amd64: Intel's VAAPI drivers so VIDEO_ENCODER=auto can use an Intel GPU (--device /dev/dri), 0.23.0
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl tzdata \
-      libdrogon1t64 libtrantor1 libjsoncpp25 libvips42t64 libheif-plugin-aomenc \
+      libdrogon1t64 libtrantor1 libjsoncpp25 \
+      libglib2.0-0t64 libexpat1 libarchive13t64 libcgif0 libexif12 libfftw3-double3 libfontconfig1 libhwy1t64 \
+      libimagequant0 libjpeg-turbo8 libjxl0.7 liblcms2-2 libopenjp2-7 libpango-1.0-0 libpangocairo-1.0-0 \
+      libpangoft2-1.0-0 libpoppler-glib8t64 librsvg2-2 libspng0 libtiff6 libwebp7 libwebpdemux2 libwebpmux3 \
+      libde265-0 libaom3 \
       libqpdf29t64 libcurl4t64 libsqlite3-0 libuuid1 zlib1g \
       libopencv-objdetect406t64 libopencv-imgproc406t64 libopencv-core406t64 opencv-data \
       libopencv-dnn406t64 libopencv-photo406t64 libtesseract5 tesseract-ocr-eng \
@@ -94,6 +115,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && chown imagepp:imagepp /data
 
 COPY --from=build /src/imagepp/build/imagepp /usr/local/bin/imagepp
+# the fixed libvips + libheif 1.23.7 (shared libraries only)
+COPY --from=build /usr/local/lib/libvips.so* /usr/local/lib/libvips-cpp.so* /usr/local/lib/libheif.so* /usr/local/lib/
+RUN ldconfig
 COPY deploy/backup.sh /usr/local/bin/imagepp-backup
 COPY LICENSE THIRD-PARTY-NOTICES.md /usr/share/doc/imagepp/
 # the dashboard (/admin): static files, served by imagepp itself
@@ -111,7 +135,8 @@ ENV NODE_ENV=production \
     ADMIN_DIR=/opt/imagepp/admin \
     AI_MODELS_DIR=/opt/imagepp/models \
     FACE_CASCADE=/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml \
-    NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
+    NVIDIA_DRIVER_CAPABILITIES=compute,video,utility \
+    LIBVIPS_THREADS=auto
 
 USER imagepp
 WORKDIR /data

@@ -33,6 +33,9 @@ git clone https://github.com/Araham7/expresspp && cd expresspp
 cmake -S . -B build -DEXPRESSPP_BUILD_TESTS=OFF -DEXPRESSPP_BUILD_EXAMPLES=OFF
 cmake --build build -j && sudo cmake --install build && cd ..
 git clone https://github.com/Araham7/vipspp && cd vipspp
+# optional (LIBVIPS_THREADS > 1): first the fixed libvips from https://github.com/Araham7/libvips
+# (branch fix-threadpool-stop-race); README "Multi-threaded libvips" has the packages it needs
+#   sudo scripts/build-fixed-libvips.sh /usr/local
 cmake -S . -B build -DVIPSPP_BUILD_TESTS=OFF -DVIPSPP_BUILD_EXAMPLES=OFF
 cmake --build build -j && sudo cmake --install build && cd ..
 git clone https://github.com/Araham7/bullmqpp && cd bullmqpp

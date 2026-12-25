@@ -26,8 +26,9 @@ struct MediaOptions {
     int pdfDensity = 150;                          // PDF_DENSITY: dpi when the URL has no dn_
     std::uint64_t maxPdfPixels = 40000000;         // MAX_PDF_PIXELS: one page at its dn_
     int timeoutMs = 30000;                         // RENDER_TIMEOUT: one render, milliseconds (0 = none)
+    int libvipsThreads = 1;                        // LIBVIPS_THREADS (resolved): libvips worker threads per image
 };
-void setMediaOptions(const MediaOptions &o);  // also switches libvips' PDF loader on / off
+void setMediaOptions(const MediaOptions &o);  // also switches libvips' PDF loader on / off and sets its threads
 const MediaOptions &mediaOptions();
 
 // the base vipspp::LoadOptions of every render: timeout, PDF allowed or not
