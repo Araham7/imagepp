@@ -182,7 +182,8 @@ void apply(Transform &t, const std::string &key, std::string_view value, int max
             std::string_view f = value.substr(start, dot == std::string_view::npos ? std::string_view::npos : dot - start);
             if (f == "no_watermark" && !t.noWatermark) t.noWatermark = true;
             else if (f == "animated" && !t.animated) t.animated = true;
-            else throw TransformError("fl_ must be no_watermark and / or animated here, each once (fl_tiled belongs in a layer component)");
+            else if (f == "accurate" && !t.accurate) t.accurate = true;
+            else throw TransformError("fl_ must be accurate, animated and / or no_watermark here, each once (fl_tiled belongs in a layer component)");
             if (dot == std::string_view::npos) break;
             start = dot + 1;
         }
@@ -566,9 +567,12 @@ std::string Transform::canonical() const {
     if (radius) add(radius < 0 ? "r_max" : "r_" + std::to_string(radius));
     if (widthAuto) add("w_auto:" + std::to_string(widthAutoFallback));
     else if (width) add("w_" + std::to_string(width));
-    if (animated && noWatermark) add("fl_animated.no_watermark");
-    else if (animated) add("fl_animated");
-    else if (noWatermark) add("fl_no_watermark");
+    {
+        std::string fl;  // fixed order, so one transform always gives the same text (cache key)
+        for (auto [on, name] : {std::pair{accurate, "accurate"}, std::pair{animated, "animated"}, std::pair{noWatermark, "no_watermark"}})
+            if (on) fl += (fl.empty() ? "" : ".") + std::string(name);
+        if (!fl.empty()) add("fl_" + fl);
+    }
     if (page) add("pg_" + std::to_string(page));
     for (const auto &l : layers) out += "/" + l.canonical();
     return out;

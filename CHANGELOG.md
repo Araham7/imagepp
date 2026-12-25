@@ -6,6 +6,21 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-25 — fl_accurate: more accurate than imgproxy, imaginary and Thumbor
+
+### Added
+- `fl_accurate`: scales in linear light (vipspp `ResizeOptions::linear`) and, for WebP, uses sharp
+  RGB -> YUV colour (vipspp `WebpOptions::smartSubsample`). Against a linear-light Lanczos reference
+  (q 80, 12 fill crops, each server scored with the crop geometry that suits it best) it scores SSIM
+  0.959 and colour error 3.12 dE; Thumbor 0.946 / 3.94, imaginary 0.944 / 3.97, imgproxy 0.935 / 4.21,
+  imagepp's default 0.947 / 3.92. WebPs are ~5% bigger; renders per second drop from 124 to 70, so
+  the default stays the fast path. Joins the other flags: `fl_accurate.animated`.
+- README: "More accurate than the others" table.
+
+### Changed
+- Needs vipspp 0.7.0 (`find_package(vipspp 0.7.0)`; the Docker image pins vipspp `ce784b3`).
+- The canonical flag order is now accurate, animated, no_watermark (old cache keys don't change).
+
 ## [0.28.1] - 2026-12-25 — Fill crops keep the exact aspect ratio
 
 ### Fixed

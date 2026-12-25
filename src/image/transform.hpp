@@ -56,6 +56,10 @@
    Other
      d_<id>          default image when <id> doesn't exist (same transformation applied)
      t_<name>        a named transformation (POST /api/v1/transforms); other parameters override it
+     fl_accurate     the most accurate picture (0.29.0): scaled in linear light (averages light, not sRGB
+                     numbers, so small bright details and fine patterns keep their brightness) and, for
+                     WebP, sharp RGB -> YUV colour (truer colours at coloured edges and small text).
+                     ~5% bigger WebP, roughly 1.5-2x the render time; the default stays the fast path
      fl_no_watermark skip the automatic watermark (only in a URL signed by an admin app)
      fl_animated.no_watermark   several flags in one fl_, joined with '.'
 
@@ -171,6 +175,7 @@ struct Transform {
     int quality = 0;     // 0 = auto
     bool noWatermark = false;     // fl_no_watermark
     bool animated = false;        // fl_animated
+    bool accurate = false;        // fl_accurate (0.29.0): linear-light scaling + sharp-YUV WebP
     int page = 0;                 // pg_, 1-based; 0 = not given
     int density = 0;              // dn_ (PDF dpi); 0 = not given
     std::vector<Layer> layers;    // l_ components, drawn in order
