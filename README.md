@@ -24,7 +24,7 @@ Self-hosted image and video service in C++20 — Cloudinary-style uploads and UR
 ## Quick start
 
 ```bash
-# needs Express++ 0.6.1+, vipspp 0.6.0+ and bullmqpp installed (see CONTRIBUTING.md), plus libsqlite3-dev, libcurl and libqpdf-dev
+# needs Express++ 0.6.1+, vipspp 0.6.1+ and bullmqpp installed (see CONTRIBUTING.md), plus libsqlite3-dev, libcurl and libqpdf-dev
 # (optional: OpenCV for g_face; OpenCV dnn/photo + Tesseract for the AI features, tools/fetch-models.sh;
 #  ffmpeg for videos and sounds)
 cp .env.example .env
@@ -1357,6 +1357,16 @@ the same sizes for every server), 40 s each:
 | imaginary 1.2.4 | 93 | 275 ms | 0 |
 | imagepp 0.27.0 | 70 | 918 ms | 13 |
 | Thumbor 7.7.7 (4 processes) | 65 | 409 ms | 0 |
+
+**WebP quality next to the same servers (0.28.1).** 3 pictures (a photo, a star field, coloured text)
+x 4 fill crops (300x300 to 1200x800) x q 60 / 75 / 80 / 90, each WebP compared with the same server's
+PNG of the same crop (SSIM on brightness): imagepp's files are the same size (within 2 %) and the same
+quality as imgproxy's, imaginary's and Thumbor's at every q (q 80: SSIM 0.9625, 63.2 KB on average;
+the others 0.9617 to 0.9627, 63.1 to 64.7 KB). All four call the same libvips / libwebp encoder with
+the same settings. Next to a careful Lanczos resize of the same crop, imagepp 0.28.1 scores SSIM 0.988
+(imaginary 0.987, Thumbor 0.989); 0.28.0 scored 0.972 because its fill crops were stretched by up to a
+pixel (fixed in 0.28.1). (An earlier test that showed imagepp's WebPs ~40 % smaller had asked each server for
+different sizes; with the same sizes the averages were 3.2 to 3.6 KB for all four.)
 
 The ~20-minute hard test (`loadtest/hard.sh`: every feature at a heavy load on one server that runs the
 whole time) on 0.27.0: no crash and no 500 in 23 minutes, 6,000 real users served (4 % planned 503
