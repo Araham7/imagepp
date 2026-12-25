@@ -67,6 +67,7 @@ void buildApp(express::App &app, const Services &services) {
             if (!routes::isImageId(id)) id.clear();  // initials:..., bad ids: only the all-tag
             res.set("Cache-Tag", cdn->cacheTag(id));
             res.set("Surrogate-Key", cdn->surrogateKey(id));
+            if (cdn->bunnyTags() && !id.empty()) res.set("CDN-Tag", cdn->bunnyTag(id));
             next();
         });
     }

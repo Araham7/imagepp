@@ -1143,6 +1143,7 @@ express::Task<> dispatch(std::shared_ptr<Ctx> ctx, express::Req req, express::Re
         if (ctx->cdn && ctx->cdn->tagsOn() && isImageId(id)) {
             res.set("Cache-Tag", ctx->cdn->cacheTag(id));
             res.set("Surrogate-Key", ctx->cdn->surrogateKey(id));
+            if (ctx->cdn->bunnyTags()) res.set("CDN-Tag", ctx->cdn->bunnyTag(id));
         }
     }
     if (id.rfind("initials:", 0) == 0) {

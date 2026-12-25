@@ -269,7 +269,7 @@ int main() {
             services.cdn = std::make_shared<imagepp::cdn::Cdn>(co);
             if (c.cdnProvider != "none" || c.cdnTags || !c.cdnUrl.empty())
                 std::printf("🌍 CDN: %s%s%s\n", c.cdnProvider == "none" ? "no purges" : ("purges through " + c.cdnProvider).c_str(),
-                            c.cdnTags ? ", Cache-Tag / Surrogate-Key headers" : "", c.cdnUrl.empty() ? "" : (", URLs on " + c.cdnUrl).c_str());
+                            c.cdnTags ? (c.cdnProvider == "bunny" ? ", Cache-Tag / Surrogate-Key / CDN-Tag headers" : ", Cache-Tag / Surrogate-Key headers") : "", c.cdnUrl.empty() ? "" : (", URLs on " + c.cdnUrl).c_str());
         }
         services.usage = std::make_shared<imagepp::stats::Usage>(services.metadata, c.usageRetentionDays);
         services.usage->start(60);

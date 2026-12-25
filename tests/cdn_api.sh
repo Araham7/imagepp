@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stage 8b: CDN mode. Tags on /img answers, CDN_URL in API answers, purges sent to Cloudflare /
-# Fastly / a webhook (a small local server stands in for them and records each call).
+# Fastly / Bunny (0.30.0) / a webhook (a small local server stands in for them and records each call).
 #   tests/cdn_api.sh [path/to/imagepp]
 set -Eeuo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -76,6 +76,10 @@ HD=$(curl -fs -D - -o /dev/null "$B/img/w_40/cdnpic")
 echo "$HD" | grep -qi "^cache-tag: ipp-cdnpic,ipp-all" && echo "$HD" | grep -qi "^surrogate-key: ipp-cdnpic ipp-all" || fail "tags: $HD"
 curl -fs -D - -o /dev/null "$B/img/w_40/initials:Ada" | grep -qi "^cache-tag: ipp-all" || fail "initials tag"
 ok "/img answers carry Cache-Tag and Surrogate-Key (initials: only ipp-all)"
+HD=$(curl -s -D - -o /dev/null "$B/img/w_40/not-uploaded-yet")
+echo "$HD" | grep -q " 404" && echo "$HD" | grep -qi "^cache-control: no-store" || fail "404 must not be cached: $HD"
+curl -s -D - -o /dev/null "$B/api/v1/nothing-here" | grep -qi "^cache-control: no-store" || fail "route 404 no-store"
+ok "0.30.0: errors (a missing image, an unknown route) are Cache-Control: no-store, so a CDN never keeps them"
 curl -fs -X PUT -H "$H" -F file=@"$FIX/photo.jpg" "$B/api/v1/images/cdnpic" >/dev/null
 call "c['path'] == '/zones/zone1/purge_cache' and c['headers']['authorization'] == 'Bearer cf-token' and j['tags'] == ['ipp-cdnpic']" \
     || fail "purge after replace"
@@ -126,6 +130,30 @@ start CDN_PROVIDER=fastly CDN_API_BASE="http://127.0.0.1:$APIPORT/fail" CDN_SERV
 [ "$(curl -fs -H "$H" "$B/api/v1/cdn" | J "d['failed'],d['lastError'][:8]")" = "1 HTTP 500" ] || fail "failed status"
 ok "a CDN that answers 500: tried 3 times, 502, the error in /api/v1/cdn"
 stop
+
+# ---- Bunny (0.30.0): CDN-Tag with the image's own tag, one purge call per tag, AccessKey
+: > "$WORK/calls"
+start CDN_PROVIDER=bunny CDN_API_BASE="http://127.0.0.1:$APIPORT" CDN_ZONE_ID=77 CDN_API_TOKEN=bk
+grep -q "CDN-Tag headers" "$WORK/log" || fail "bunny startup line"
+curl -fs -H "$H" -F file=@"$FIX/photo.png" -F id=bunnypic "$B/api/v1/upload" >/dev/null
+HD=$(curl -fs -D - -o /dev/null "$B/img/w_40/bunnypic")
+echo "$HD" | grep -qi "^cdn-tag: ipp-bunnypic" && echo "$HD" | grep -qi "^cache-tag: ipp-bunnypic,ipp-all" || fail "bunny tags: $HD"
+! curl -fs -D - -o /dev/null "$B/img/w_40/initials:Ada" | grep -qi "^cdn-tag" || fail "initials: no CDN-Tag"
+ok "Bunny: /img answers carry CDN-Tag: ipp-<id> (initials none)"
+curl -fs -X PUT -H "$H" -F file=@"$FIX/photo.jpg" "$B/api/v1/images/bunnypic" >/dev/null
+call "c['path'] == '/pullzone/77/purgeCache' and c['headers']['accesskey'] == 'bk' and j == {'CacheTag': 'ipp-bunnypic'}" \
+    || fail "bunny purge after replace"
+curl -fs -X POST -H "$H" -H "$JS" -d '{"id":"bunnypic2"}' "$B/api/v1/images/bunnypic/rename" >/dev/null
+call "j == {'CacheTag': 'ipp-bunnypic2'}" && call "j == {'CacheTag': 'ipp-bunnypic'}" || fail "bunny rename: one call per tag"
+ok "Bunny: a new version / rename purges each tag in its own call (pull zone, AccessKey)"
+curl -fs -X POST -H "$H" -H "$JS" -d '{"all":true,"wait":true}' "$B/api/v1/cdn/purge" >/dev/null
+call "c['path'] == '/pullzone/77/purgeCache' and c['body'] == '{}'" || fail "bunny purge all"
+ok "Bunny: purging everything empties the whole pull zone (no CacheTag)"
+curl -fs -X DELETE -H "$H" "$B/api/v1/images/bunnypic2?permanent=true" -o /dev/null
+stop
+start_err=$(env CDN_PROVIDER=bunny API_KEY="$KEY" PORT=$((PORT + 2)) DB_PATH="$WORK/x.db" STORAGE_ROOT="$WORK/x" "$BIN" 2>&1 | head -5 || true)
+echo "$start_err" | grep -q "CDN_PROVIDER=bunny needs CDN_ZONE_ID" || fail "bunny config check: $start_err"
+ok "CDN_PROVIDER=bunny without a pull zone: refuses to start"
 
 # ---- webhook (any CDN / your own script), signed
 : > "$WORK/calls"

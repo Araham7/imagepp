@@ -178,6 +178,17 @@ bool Cdn::send(const std::vector<std::string> &ids, bool all, std::string &error
         }
         return true;
     }
+    if (o_.provider == "bunny") {
+        std::string base = o_.apiBase.empty() ? "https://api.bunny.net" : o_.apiBase;
+        std::string url = base + "/pullzone/" + o_.zoneId + "/purgeCache";
+        std::vector<std::string> one;  // Bunny: one tag per call; no tag = the whole pull zone
+        if (all) one.push_back("{}");
+        else
+            for (const auto &t : tags) one.push_back(express::stringify(express::obj("CacheTag", t)));
+        for (const auto &body : one)
+            if (!check(net::postJson(url, body, {"AccessKey: " + o_.apiToken}, po))) return false;
+        return true;
+    }
     if (o_.provider == "webhook") {
         express::Json t(::Json::arrayValue), i(::Json::arrayValue);
         for (const auto &x : tags) t.append(x);

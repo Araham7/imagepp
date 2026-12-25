@@ -141,6 +141,8 @@ Behaviour:
 - `/img/<id>…` can change when the image is replaced: `max-age=DELIVERY_MAX_AGE`. Versioned URLs
   `/img/v3/…` are `immutable`. `f_auto` adds `Vary: Accept`, `w_auto` / `dpr_auto` add `Vary` for
   their hints (the page must send `Accept-CH: Sec-CH-Width, Sec-CH-DPR` for browsers to send them).
+  Errors (404, 503 …) are `Cache-Control: no-store` since 0.30.0, so no browser or CDN keeps them.
+  Behind a CDN, see [Behind Cloudflare or Bunny CDN](#behind-cloudflare-or-bunny-cdn-step-by-step).
 - Parsing is strict: unknown or repeated parameters, `w_020`, `w_0` or values over the limit → **400**.
   A result larger than `MAX_TRANSFORM_DIMENSION` on any side (e.g. `w_2500` on a very tall image) → **400**.
 - At most `TRANSFORM_CONCURRENCY` transforms run at once (default since 0.28.0: two per CPU core). A
@@ -935,7 +937,7 @@ outgrow it, each part can be swapped with settings only:
 
 ```mermaid
 flowchart LR
-  user[visitors] --> cdn[CDN: Cloudflare / Fastly]
+  user[visitors] --> cdn[CDN: Cloudflare / Fastly / Bunny]
   cdn --> lb[load balancer]
   lb --> a[imagepp A - leader]
   lb --> b[imagepp B]
@@ -980,16 +982,120 @@ ipp-all`. When an image changes (new version, deleted, renamed, made private, re
 cleared) imagepp purges its tag at the CDN; watermark / named-transformation / folder changes purge
 `ipp-all`. An upload mapping's URLs (`/img/…/@shop/products/shoe.jpg`) carry the fetched image's tag
 too, so they are purged with it. Purges are gathered for `CDN_PURGE_DELAY` ms and tried 3 times. `CDN_URL` puts the CDN's
-host in every URL imagepp hands out.
+host in every URL imagepp hands out. With `CDN_PROVIDER=bunny` the answers also carry `CDN-Tag: ipp-<id>`
+(0.30.0). The step-by-step setup for Cloudflare and Bunny is just below.
 
 ```bash
 CDN_PROVIDER=cloudflare CDN_ZONE_ID=... CDN_API_TOKEN=...      # a token with "Cache Purge"
 CDN_PROVIDER=fastly CDN_SERVICE_ID=... CDN_API_TOKEN=...
+CDN_PROVIDER=bunny CDN_ZONE_ID=<pull zone id> CDN_API_TOKEN=<API key>   # 0.30.0, also sends CDN-Tag: ipp-<id>
 CDN_PROVIDER=webhook CDN_PURGE_URL=https://... CDN_API_TOKEN=<16+ chars>   # {"tags", "ids", "all"}, X-Imagepp-Signature: sha256=<HMAC>
 CDN_URL=https://cdn.example.com
 GET  /api/v1/cdn                                # provider, purges sent / failed, last error
 POST /api/v1/cdn/purge {"ids": ["abc"]} | {"all": true}, "wait": true   # by hand
 ```
+
+### Behind Cloudflare or Bunny CDN (step by step)
+
+A CDN keeps copies of `/img` answers near your visitors, so most requests never reach imagepp. Only
+`/img` belongs in the CDN's cache. The API, uploads and the dashboard pass through, or skip the CDN.
+
+```mermaid
+flowchart LR
+  v[visitor's browser] -->|"/img/..."| cdn{CDN edge}
+  cdn -->|HIT: its own copy| v
+  cdn -->|MISS: asks once| ip[imagepp]
+  ip -->|"Cache-Control, ETag, Vary, tags"| cdn
+  app[your backend / SDK] -->|"/api/v1, uploads"| ip
+  ip -. "purge by tag on change" .-> cdn
+```
+
+**What imagepp already sends.** The CDN only has to follow these headers:
+
+| URL | `Cache-Control` from imagepp | At the CDN |
+|-----|------------------------------|------------|
+| `/img/v<n>/…` (the API's `versionUrl`) | `public, max-age=31536000, immutable` | keep for a year; it never changes |
+| `/img/<id>`, `/img/<transformation>/<id>` | `public, max-age=DELIVERY_MAX_AGE` (300 s) + `ETag` | keep; imagepp purges it when the image changes |
+| `/img/s--…--/…` signed URLs | `public`, `max-age` never past the link's expiry | keep; the signature is part of the path, so each signed URL is its own entry |
+| private images (`access=private`) | `private` | not kept by any CDN |
+| `/img/_s/<id>/<token>/…` (HLS / DASH parts) | `immutable`, one year | keep |
+| `f_auto` · `w_auto` · `dpr_auto` | adds `Vary: Accept` · `Sec-CH-Width, Width` · `Sec-CH-DPR, DPR` | see "f_auto behind a CDN" below |
+| a video still being made (202), every error (404, 503 …) | `no-store` (errors since 0.30.0) | never kept |
+| `/api/v1/…`, `/admin`, uploads | JSON (neither CDN caches JSON by default); resumable uploads `no-store` | don't cache |
+
+imagepp reads nothing from the query string on `/img`, so the CDN can leave the query string out of its
+cache key; `?x=1` then can't make extra copies. Use `versionUrl` wherever you can: it is immutable, so
+the CDN never has to ask again and a purge can't miss it.
+
+#### Cloudflare
+
+1. **DNS**: point `img.example.com` at imagepp and switch on the proxy (orange cloud). SSL/TLS mode
+   **Full (strict)**, since imagepp's host has a real certificate (Caddy / Let's Encrypt in
+   [docs/deploy](docs/deploy)). Set `BEHIND_PROXY=true`, so rate limits see the visitor's IP.
+2. **Cache Rule** (Caching → Cache Rules): when *URI Path starts with `/img/`* → **Eligible for cache**,
+   Edge TTL **Use cache-control header if present**. This rule is needed: by default Cloudflare caches by
+   file extension only, and imagepp's URLs (`/img/w_400/6MnvYGd8`) have none.
+3. **Purges** in `.env`: an API token with the *Cache Purge* permission for the zone.
+   ```bash
+   CDN_PROVIDER=cloudflare CDN_ZONE_ID=<zone id> CDN_API_TOKEN=<token>
+   ```
+   imagepp sends `Cache-Tag: ipp-<id>,ipp-all` on every `/img` answer (Cloudflare removes that header
+   before it reaches a visitor) and purges `ipp-<id>` when the image is replaced, deleted, renamed, made
+   private or rejected, and `ipp-all` after a watermark, named-transformation or folder change. Purge by
+   tag works on every Cloudflare plan since April 2025 (before, Enterprise only).
+4. **Check**: open a URL twice. The second answer has `CF-Cache-Status: HIT`.
+
+#### Bunny CDN
+
+1. **Pull zone**: origin URL `https://img.example.com` (imagepp), hostname `cdn.example.com` (a CNAME to
+   the zone's `*.b-cdn.net` name) or the `*.b-cdn.net` name itself.
+2. **Caching**: keep the cache time on *following the origin's `Cache-Control`*. Leave **Smart Cache**
+   off for this zone: it caches by file extension only, and imagepp's URLs have none. Leave
+   **Perma-Cache** and **Vary by request headers** off too, because Bunny can't purge by tag with either.
+3. **imagepp's `.env`**: the pull zone's id and an API key that may purge it.
+   ```bash
+   CDN_PROVIDER=bunny CDN_ZONE_ID=<pull zone id> CDN_API_TOKEN=<API key>
+   CDN_URL=https://cdn.example.com          # url / versionUrl / signed URLs in API answers use the CDN
+   ```
+   Since 0.30.0 imagepp sends `CDN-Tag: ipp-<id>` on every `/img` answer and, when the image changes,
+   calls `POST https://api.bunny.net/pullzone/<id>/purgeCache` with `{"CacheTag": "ipp-<id>"}` (one call
+   per tag, `AccessKey` header). "Purge everything" (`ipp-all`: watermarks, named transformations,
+   folders, `POST /api/v1/cdn/purge {"all": true}`) empties the whole pull zone, because Bunny takes one
+   tag per call and doesn't document several tags in one header.
+4. **Check**: the second answer for a URL has `CDN-Cache: HIT`.
+
+```mermaid
+sequenceDiagram
+  participant B as your backend
+  participant I as imagepp
+  participant C as CDN (Cloudflare / Bunny)
+  B->>I: PUT /api/v1/images/abc (new version)
+  I-->>B: 200, versionUrl /img/v2/abc
+  Note over I: waits CDN_PURGE_DELAY ms (1000), gathers purges
+  I->>C: purge tag ipp-abc (3 tries)
+  C-->>I: 2xx
+  Note over C: next /img/.../abc is a MISS, the new picture
+```
+
+`GET /api/v1/cdn` shows the provider, purges sent / failed and the last error; the dashboard has the
+same on its CDN page.
+
+#### f_auto behind a CDN
+
+`f_auto` gives one URL a different picture per browser (AVIF, WebP or the original format), and says so
+with `Vary: Accept`. A CDN that keeps one copy per URL would hand the first visitor's AVIF to a browser
+that can't show it, so check your CDN before you use `f_auto` (the React `<Image>` uses it by default):
+
+- **Cloudflare**: *Vary for images* (Pro and up) works only for URLs that end in an image extension,
+  which imagepp's don't. The **Vary** setting of a Cache Rule (all plans) can split the cache by the
+  `Accept` header (action *normalize*). Test it: fetch one URL with `Accept: image/avif,*/*` and again with
+  `Accept: image/jpeg`; both must be `HIT`s with their own `Content-Type`.
+- **Bunny**: its WebP / AVIF cache variations apply only to URLs with an image extension, and *vary by
+  request headers* turns off purge by tag.
+- **The sure way**: name the format in the URL and let the browser choose, with `<picture>` sources
+  (`f_avif`, `f_webp`, then `f_jpg`) or `<Image format="webp">` in `@imagepp/react`. Every URL is then
+  one picture and any CDN caches it. The same goes for `w_auto` / `dpr_auto`: use fixed widths in a
+  `srcset` instead.
 
 ### Upload mappings
 
@@ -1495,10 +1601,10 @@ whole time) on 0.27.0: no crash and no 500 in 23 minutes, 6,000 real users serve
 | `MAPPING_MAX_MEDIA_SIZE` | `100mb`       | biggest video / sound an upload mapping fetches   |
 | `EMBED_ORIGINS`   | *(empty)*            | sites that may use the Media Library widget (`https://shop.example.com,…`) |
 | `UPLOAD_SESSIONS_DIR` | `TMP_DIR/uploads` | unfinished resumable uploads (several servers: a shared folder) |
-| `CDN_PROVIDER`    | `none`               | `cloudflare` · `fastly` · `webhook`: purge changed images |
+| `CDN_PROVIDER`    | `none`               | `cloudflare` · `fastly` · `bunny` (0.30.0) · `webhook`: purge changed images |
 | `CDN_URL`         | *(empty)*            | the CDN's base for URLs in answers (`https://cdn.example.com`) |
-| `CDN_TAGS`        | `true` with a provider | send `Cache-Tag` / `Surrogate-Key`               |
-| `CDN_ZONE_ID` · `CDN_SERVICE_ID` · `CDN_API_TOKEN` · `CDN_PURGE_URL` | *(empty)* | Cloudflare zone · Fastly service · the token · the webhook URL |
+| `CDN_TAGS`        | `true` with a provider | send `Cache-Tag` / `Surrogate-Key` (and `CDN-Tag` with `bunny`) |
+| `CDN_ZONE_ID` · `CDN_SERVICE_ID` · `CDN_API_TOKEN` · `CDN_PURGE_URL` | *(empty)* | Cloudflare zone or Bunny pull zone · Fastly service · the token (Bunny: API key) · the webhook URL |
 | `CDN_PURGE_DELAY` | `1000`               | ms purges are gathered before they are sent       |
 | `ADMIN_ENABLED`   | `true`               | serve the dashboard at `/admin`                   |
 | `ADMIN_DIR`       | `./admin` (Docker: `/opt/imagepp/admin`) | the dashboard's files (`index.html`, `assets/`) |

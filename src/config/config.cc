@@ -262,8 +262,11 @@ const Config &load(const std::string &envFile) {
     if (c.aiModerationFrames < 1 || c.aiModerationFrames > 32) throw std::runtime_error("AI_MODERATION_FRAMES must be 1..32");
     if (c.aiModerationAudio != "pending" && c.aiModerationAudio != "approve")
         throw std::runtime_error("AI_MODERATION_AUDIO must be pending or approve");
-    if (c.cdnProvider != "none" && c.cdnProvider != "cloudflare" && c.cdnProvider != "fastly" && c.cdnProvider != "webhook")
-        throw std::runtime_error("CDN_PROVIDER must be none, cloudflare, fastly or webhook");
+    if (c.cdnProvider != "none" && c.cdnProvider != "cloudflare" && c.cdnProvider != "fastly" && c.cdnProvider != "bunny" &&
+        c.cdnProvider != "webhook")
+        throw std::runtime_error("CDN_PROVIDER must be none, cloudflare, fastly, bunny or webhook");
+    if (c.cdnProvider == "bunny" && (c.cdnZoneId.empty() || c.cdnApiToken.empty()))
+        throw std::runtime_error("CDN_PROVIDER=bunny needs CDN_ZONE_ID (the pull zone's id) and CDN_API_TOKEN (an API key that may purge it)");
     if (c.cdnProvider == "cloudflare" && (c.cdnZoneId.empty() || c.cdnApiToken.empty()))
         throw std::runtime_error("CDN_PROVIDER=cloudflare needs CDN_ZONE_ID and CDN_API_TOKEN (a token with Cache Purge)");
     if (c.cdnProvider == "fastly" && (c.cdnServiceId.empty() || c.cdnApiToken.empty()))

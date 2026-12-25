@@ -6,6 +6,24 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-26 — Bunny CDN and a CDN guide
+
+### Added
+- `CDN_PROVIDER=bunny`: `/img` answers carry `CDN-Tag: ipp-<id>`, and a changed image is purged with
+  `POST https://api.bunny.net/pullzone/<CDN_ZONE_ID>/purgeCache {"CacheTag": "ipp-<id>"}` (`AccessKey:
+  CDN_API_TOKEN`, one call per tag, as Bunny takes one tag per call). Purging everything empties the
+  pull zone. `CDN_ZONE_ID` and `CDN_API_TOKEN` are required (imagepp refuses to start without them).
+- README: "Behind Cloudflare or Bunny CDN (step by step)": DNS / pull zone, the cache rule for `/img`
+  (both CDNs cache by file extension by default, and imagepp's URLs have none), which URLs a CDN keeps and
+  for how long (from the headers imagepp sends), purges, and `f_auto` / `w_auto` behind a CDN (one URL,
+  several pictures: use the CDN's Accept vary, or name the format in the URL).
+
+### Fixed
+- Errors (404, 503 busy, 400 …) are sent `Cache-Control: no-store`. Before they had no `Cache-Control`,
+  and a CDN may keep such an answer (Cloudflare keeps a 404 for 3 minutes by default), so a picture
+  uploaded right after someone asked for its id, or a 503 under load, went on failing at the CDN.
+  `tests/cdn_api.sh` checks it, and the Bunny calls (5 new checks).
+
 ## [0.29.1] - 2026-12-25 — fl_accurate faster
 
 ### Changed
