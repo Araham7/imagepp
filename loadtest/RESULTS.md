@@ -64,10 +64,12 @@ the 0.25.0 run had 19,000 photos in the listed folder against 7,500 (see 7.).
 
 ## Still open (not fixed: each needs your yes)
 
-1. **Uploads are slower on 0.25.0** (images −15 %, videos −25 %, tus −18 %) while the CPU is 25–35 %
+1. **Fixed in 0.26.1:** the upload pool now has one thread per core by default (5-minute check:
+   image uploads 150 → 186 /s, video uploads 6.2 → 8.6 /s; numbers in the CHANGELOG). Before:
+   **Uploads are slower on 0.25.0** (images −15 %, videos −25 %, tus −18 %) while the CPU is 25–35 %
    busy. *Why:* `UPLOAD_CONCURRENCY` defaults to cores / 2 (2 here), but a video upload mostly waits for
    ffprobe / ffmpeg. *Fix idea:* a bigger default for the upload pool (e.g. cores × 2) or run the
-   ffprobe / ffmpeg wait without holding a pool thread. Until then: `UPLOAD_CONCURRENCY=6` on a 4-core VM.
+   ffprobe / ffmpeg wait without holding a pool thread. Until then: `UPLOAD_CONCURRENCY=4` on a 4-core VM.
 2. **0.25.0 keeps much more memory after an overload**: at 6,000 real users RAM peaks at 2–2.5 GB and
    stays at 1.3–1.7 GB when idle (0.24.1: 360 MB / 330 MB). It does not keep growing on repeat (three
    rounds: 1.32 → 1.34 → 1.38 GB), and at 1,000 users it is normal, so it looks like work queued in
@@ -107,5 +109,5 @@ on one PostgreSQL + Redis worked together without one error; RAM stayed flat for
 ## Settings this suggests for a 4-core server
 
 - `MEDIA_WORKERS=2` (3 was not faster than 2 on 3 cores).
-- On 0.25.0: `UPLOAD_CONCURRENCY=6` if you take many video or resumable uploads.
+- On 0.25.0 / 0.26.0: `UPLOAD_CONCURRENCY=4` (one per core, the default since 0.26.1).
 - PostgreSQL if you list big folders through the API a lot; SQLite is faster for writes on one server.

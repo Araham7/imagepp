@@ -40,7 +40,7 @@ struct Config {
     int transformConcurrency = 0;      // transforms running at once; 0 = number of CPU cores
     int transformQueueTimeoutMs = 2000;  // how long a request waits for a free slot before 503
     int uploadConcurrency = 0;         // UPLOAD_CONCURRENCY: threads for upload work (checks, video ingest, URL fetch);
-                                       // 0 = max(2, cores / 2). 0.25.0: its own pool, see config/pools.hpp
+                                       // 0 = max(2, cores) (0.26.1; was cores / 2). 0.25.0: its own pool, see config/pools.hpp
     // LIBVIPS_THREADS (0.26.0): libvips worker threads per image. "1" (default, safe with any libvips),
     // a number, or "auto": one per CPU core, but only when vipspp was built on the fixed libvips
     // (github.com/Araham7/libvips/tree/fix-threadpool-stop-race, used by the Docker image); 1 otherwise.

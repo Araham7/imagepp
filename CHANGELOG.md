@@ -6,6 +6,26 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-25 — Uploads as fast as before the worker pools
+
+### Fixed
+- **Uploads were slower since 0.25.0** (load test, `loadtest/RESULTS.md`, open item 1): the `upload`
+  pool had `cores / 2` threads (2 on a 4-core server), but upload work mostly waits for ffprobe /
+  ffmpeg, the disk or a URL. `UPLOAD_CONCURRENCY=0` (the default) now means one thread per CPU core
+  (at least 2), as many as uploads had on the shared pool in 0.24. The `render` pool is unchanged, so
+  quick work (cache hits, database, API) still never waits behind renders or uploads.
+
+### Measured (4-core cloud computer, imagepp 0.26.0 Release on 3 cores, 25 s per test)
+| | upload threads 2 (0.26.0) | 4 (0.26.1 here) | 8 |
+|---|---|---|---|
+| Image uploads, 32 clients | 150 /s, p95 235 ms | **186 /s, p95 188 ms** | 190 /s, p95 195 ms |
+| Video uploads, 16 clients | 6.2 /s, p95 2.9 s | **8.6 /s, p95 2.1 s** | 7.1 /s, p95 2.6 s |
+| New renders, 4 clients, while 32 clients upload images | 63 /s, p95 97 ms | 50 /s, p95 125 ms | 30 /s, p95 180 ms |
+
+0 errors in every test. New renders alone: 91 /s, p95 66 ms. Renders give up some CPU to uploads
+that now get it (the same 3 cores do 36 % more upload work beside them); 8 threads were not faster
+for uploads and took more from renders, so the default stays at one per core.
+
 ## [0.26.0] - 2026-12-25 — Several libvips threads per image (fixed libvips)
 
 ### Added
