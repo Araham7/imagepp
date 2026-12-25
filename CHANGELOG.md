@@ -6,6 +6,24 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-25 — Fill crops keep the exact aspect ratio
+
+### Fixed
+- A fill crop (`c_fill`, also `c_lfill`, every `g_` position and a face focus point) stretched
+  the picture by up to a pixel on one side before cutting the box: a 1000x872 picture for
+  `w_300,h_300,c_fill` was scaled to 345x300 (0.3% wider) and then cut. Not visible to the eye, but
+  every pixel moved a little against what libvips, imgproxy and imaginary make (fine detail like a
+  star field differed most). Now both sides use one scale and the centre box sits where libvips puts
+  it, so a centre fill crop gives the same pixels as `vips_thumbnail(crop=centre)` again (vipspp 0.6.1).
+
+### Checked (no change)
+- WebP quality: imagepp's WebPs are the same size and quality as imgproxy's, imaginary's and
+  Thumbor's at the same `q_` (README, "WebP quality next to the same servers"). The earlier test that
+  showed them ~40% smaller had asked each server for different sizes.
+
+### Changed
+- Needs vipspp 0.6.1 (`find_package(vipspp 0.6.1)`; the Docker image pins vipspp `0b4d512`).
+
 ## [0.28.0] - 2026-12-25 — New transformations about 70% faster
 
 A request for a picture that was never made before (a cache miss) went from 70 to **118 renders a
