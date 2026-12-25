@@ -27,7 +27,7 @@ FROM ${UBUNTU} AS build
 ARG DEBIAN_FRONTEND=noninteractive
 # pinned dependency versions (commits on main): change them to update
 ARG EXPRESSPP_REF=18657e56e7fa602ea04317ccc15c9c57fdd78d7d
-ARG VIPSPP_REF=ce784b306d19d964a073796ac6377c4a74628fc5
+ARG VIPSPP_REF=a34cb09e1d21c22ddcc81b2812e4e68b8db9173b
 # libvips with the threadpool fix (branch fix-threadpool-stop-race) and libheif v1.23.7
 ARG LIBVIPS_REPO=https://github.com/Araham7/libvips
 ARG LIBVIPS_REF=08f17c369d64c2be172223eb8bd762c01926689c
