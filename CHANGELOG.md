@@ -6,6 +6,51 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-25 — New transformations about 70% faster
+
+A request for a picture that was never made before (a cache miss) went from 70 to **118 renders a
+second**, p95 from 918 to **186 ms**, and its 503s ("Server busy") are gone. Measured on the 4-core
+cloud computer, one server at a time, 16 connections, a fill crop of a new random size as WebP every
+request, 40 s, the same sizes for every server; imagepp is now the fastest of the self-hosted servers
+we compared:
+
+| server | renders / s | p95 | p99 | 503 |
+|---|---|---|---|---|
+| **imagepp 0.28.0** | **118** | **186 ms** | 207 ms | 0 |
+| imgproxy 4 (official image, its defaults) | 103 | 225 ms | 252 ms | 0 |
+| imaginary 1.2.4 (official image) | 93 | 275 ms | 330 ms | 0 |
+| imagepp 0.27.0 | 70 | 918 ms | 1,676 ms | 13 |
+| Thumbor 7.7.7 (pip, 4 processes, no result storage) | 65 | 409 ms | 455 ms | 0 |
+
+Cached pictures stay where they were (6,100–6,500 req/s, p95 17 ms; the two runs differ by noise).
+Memory after the test: 256 MB (0.27.0: 184 MB), because twice as many renders run at once.
+
+### Changed
+- **Render slots are a first-come, first-served line.** A waiting request used to look for a free slot
+  every 20 ms: a slot that came free sat unused for up to 20 ms, and an unlucky request could lose
+  every look to newer ones until `TRANSFORM_QUEUE_TIMEOUT` gave it a 503. Now the slot goes straight to
+  the oldest waiting request the moment a render ends (and before its answer is sent).
+- **`TRANSFORM_CONCURRENCY` default: two renders per CPU core** (was one per core, at least 2). A
+  render waits now and then (for its file, the encoder's own thread); a second render per core keeps
+  the cores busy. Set it to your old value to keep the old memory use.
+- **libvips threads are shared out per image** (vipspp 0.6.0 `Image::threads`): each image gets
+  CPU cores / renders running, at least 1 and at most `LIBVIPS_THREADS`. One request alone still uses
+  every core (fast single renders, as in 0.26.0); a busy server gives each render one thread, so the
+  threads no longer fight over the cores (4 renders x 4 threads on 4 cores before).
+- **Keeping a new result in the cache runs on the quick-work pool**, not on the render thread (a file
+  and a database row; about 6% more renders a second). The finished render stays shared until it is
+  kept, so an identical request that comes in meanwhile gets the same bytes instead of a second render.
+- vipspp 0.6.0: a centre fill crop (`c_fill` without `g_`) scales to cover the box and cuts the box out
+  first. libvips' own centre crop made the whole scaled picture in memory and then cut it, up to 6x the
+  pixels for a box with another shape than the photo. Same size and centre (the cut may sit one pixel
+  off where the overhang is odd).
+- Needs vipspp 0.6.0 (`find_package(vipspp 0.6.0)`; the Docker image pins vipspp `4c6cb43`).
+
+### How it was found
+Stack samples of the render threads under the load test (gdb on the running server) showed them
+waiting in `vips_image_copy_memory` from `vips_thumbnail_build`: the centre crop. The rest came from
+the slot code and short test runs with `TRANSFORM_CONCURRENCY`, `LIBVIPS_THREADS` and `CACHE_ENABLED`.
+
 ## [0.27.0] - 2026-12-25 — The last seven load-test problems fixed
 
 All seven items still open in `loadtest/RESULTS.md` after 0.26.1. Measured on the 4-core cloud computer

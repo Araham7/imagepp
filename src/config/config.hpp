@@ -37,7 +37,7 @@ struct Config {
 
     // transforms (Stage 2): /img/w_200,h_200,c_fill/<id>
     int maxTransformDimension = 2500;  // largest w_ / h_ and largest result side
-    int transformConcurrency = 0;      // transforms running at once; 0 = number of CPU cores
+    int transformConcurrency = 0;      // transforms running at once; 0 = 2 x CPU cores (0.28.0)
     int transformQueueTimeoutMs = 2000;  // how long a request waits for a free slot before 503
     int uploadConcurrency = 0;         // UPLOAD_CONCURRENCY: threads for upload work (checks, video ingest, URL fetch);
                                        // 0 = max(2, cores) (0.26.1; was cores / 2). 0.25.0: its own pool, see config/pools.hpp

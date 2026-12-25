@@ -49,6 +49,11 @@ struct RenderStats {
 // the bytes of every image used as a layer (l_<id>), by id
 using LayerImages = std::map<std::string, std::string>;
 
+// 0.28.0: libvips threads for the image being written right now: CPU cores / renders running
+// (at least 1, at most LIBVIPS_THREADS). One request alone uses every core; a busy server gives each
+// render one thread, so the threads never fight over the cores (the cache-miss load test).
+int threadsPerImage();
+
 // t must be resolved (no w_auto / dpr). Throws vipspp::Error (bad image) or RenderLimitError.
 // Every l_<id> in t.layers must be in `layers` (RenderLimitError otherwise).
 std::string render(std::string_view original, const Transform &t, vipspp::Format format, int maxDimension,

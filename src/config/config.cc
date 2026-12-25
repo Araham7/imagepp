@@ -48,7 +48,8 @@ const Config &load(const std::string &envFile) {
     c.maxDimension = static_cast<int>(env::getInt("MAX_DIMENSION", 8000));
     c.maxTransformDimension = static_cast<int>(env::getInt("MAX_TRANSFORM_DIMENSION", 2500));
     c.transformConcurrency = static_cast<int>(env::getInt("TRANSFORM_CONCURRENCY", 0));
-    if (c.transformConcurrency == 0) c.transformConcurrency = static_cast<int>(std::max(2u, std::thread::hardware_concurrency()));
+    // 0.28.0: two renders per core (was one): while one waits on its file or answer, the other works
+    if (c.transformConcurrency == 0) c.transformConcurrency = static_cast<int>(std::max(2u, 2 * std::thread::hardware_concurrency()));
     c.transformQueueTimeoutMs = static_cast<int>(env::getInt("TRANSFORM_QUEUE_TIMEOUT", 2000));
     c.uploadConcurrency = static_cast<int>(env::getInt("UPLOAD_CONCURRENCY", 0));
     // 0.26.1: cores (was cores / 2): upload threads mostly wait for ffprobe / ffmpeg, the disk or a URL,
@@ -295,7 +296,7 @@ const Config &load(const std::string &envFile) {
     if (c.maxDimension < 16 || c.maxDimension > 65535) throw std::runtime_error("MAX_DIMENSION must be 16..65535");
     if (c.maxTransformDimension < 16 || c.maxTransformDimension > 16383)
         throw std::runtime_error("MAX_TRANSFORM_DIMENSION must be 16..16383");
-    if (c.transformConcurrency < 1) throw std::runtime_error("TRANSFORM_CONCURRENCY must be at least 1 (or 0 = CPU cores)");
+    if (c.transformConcurrency < 1) throw std::runtime_error("TRANSFORM_CONCURRENCY must be at least 1 (or 0 = 2 x CPU cores)");
     if (c.uploadConcurrency < 1 || c.uploadConcurrency > 1024)
         throw std::runtime_error("UPLOAD_CONCURRENCY must be 1..1024 (or 0 = CPU cores, at least 2)");
     {
