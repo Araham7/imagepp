@@ -16,7 +16,8 @@ magic() { head -c "$2" "$1" | tail -c "$3"; }
 
 start() {
     docker run -d --name "$NAME" -p "127.0.0.1:$PORT:4000" -v "$NAME:/data" \
-        -e API_KEY="$KEY" -e MASTER_SECRET="$(openssl rand -hex 32)" -e ALLOW_PDF=true "$IMAGE" >/dev/null
+        -e API_KEY="$KEY" -e MASTER_SECRET="$(openssl rand -hex 32)" -e ALLOW_PDF=true \
+        -e UPLOAD_RATE_LIMIT=100000 "$IMAGE" >/dev/null
     for _ in $(seq 1 60); do curl -fs "localhost:$PORT/health" >/dev/null && return; sleep 1; done
     echo "no /health after 60 s"; exit 1
 }
@@ -44,10 +45,6 @@ test "$(magic /tmp/t.avif 8 4)" = ftyp && ok "AVIF encoding (libheif + aom)"
 # 0.26.0: the image's libvips is the fixed one (Araham7/libvips), with several threads per image
 curl -fs -H "$H" "$B/api/v1/system" | J "d['libvipsThreadpoolFix'] is True and d['libvipsThreads'] > 1" | grep -q True \
     && ok "fixed libvips (threadpool fix), $(curl -fs -H "$H" "$B/api/v1/system" | J "d['libvipsThreads']") libvips threads per image"
-# the fuzzer's GIF that crashed an unfixed libvips with several threads: 200 uploads, 8 at a time
-seq 1 200 | xargs -P 8 -I{} curl -s -o /dev/null -H "$H" -F file=@fuzz-threadpool-race.gif "$B/api/v1/upload"
-curl -fs "$B/health" >/dev/null && test "$(docker inspect -f '{{.RestartCount}} {{.State.Running}}' "$NAME")" = "0 true" \
-    && ok "200 corrupt GIF uploads with several libvips threads: server still up"
 F=$(curl -fs -H "$H" -F file=@face.jpg "$B/api/v1/upload" | J "d['id']")
 curl -fs -o /tmp/f.png "$B/img/w_48,h_48,c_thumb,g_face,f_png/$F"
 test "$(magic /tmp/f.png 4 3)" = PNG && ok "face crop (OpenCV)"
@@ -77,6 +74,12 @@ test "$(curl -s -o /tmp/v.mp4 -w '%{http_code} %{content_type}' "$B/img/w_160,du
     && test "$(magic /tmp/v.mp4 8 4)" = ftyp && ok "video transcode (H.264)"
 curl -fs -o /tmp/v.jpg "$B/img/w_160,f_jpg/$V" && test "$(magic /tmp/v.jpg 3 3 | od -An -tx1 | tr -d ' ')" = ffd8ff && ok "video poster"
 curl -fs "$B/img/sp_hls/$V" | grep -q EXT-X-STREAM-INF && ok "HLS playlist"
+
+# the fuzzer's GIF that crashed an unfixed libvips with several threads: 200 uploads, 8 at a time
+# (the container has UPLOAD_RATE_LIMIT=100000, so all 200 reach libvips)
+seq 1 200 | xargs -P 8 -I{} curl -s -o /dev/null -H "$H" -F file=@fuzz-threadpool-race.gif "$B/api/v1/upload"
+curl -fs "$B/health" >/dev/null && test "$(docker inspect -f '{{.RestartCount}} {{.State.Running}}' "$NAME")" = "0 true" \
+    && ok "200 corrupt GIF uploads with several libvips threads: server still up"
 
 for _ in $(seq 1 45); do
     s=$(docker inspect -f '{{.State.Health.Status}}' "$NAME"); [[ "$s" == healthy ]] && break; sleep 1
