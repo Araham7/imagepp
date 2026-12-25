@@ -1294,8 +1294,8 @@ when `LIBVIPS_THREADS` is not set.
 
 **Build imagepp on the fixed libvips** (without Docker): build it with vipspp's
 `scripts/build-fixed-libvips.sh` before vipspp (vipspp README, "Multi-threaded libvips", lists the
-packages), then vipspp and imagepp as in CONTRIBUTING.md. The script also builds libheif 1.23.7:
-libvips 8.18.6+ refuses HEIC / AVIF input from an older libheif (Ubuntu 24.04 has 1.17.6).
+packages), then vipspp and imagepp as in CONTRIBUTING.md. The script also builds libheif 1.23.7, which
+imagepp uses for AVIF output.
 
 **What it gains** (4-core cloud computer, imagepp on 3 cores, December 25, `loadtest/run-all.sh`):
 

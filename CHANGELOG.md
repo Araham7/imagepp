@@ -21,11 +21,9 @@ All notable changes to imagepp are listed here. The format follows
 ### Changed
 - **Docker image:** libvips is built from the fork (pinned commit `08f17c3`, libvips 8.19.1 + the fix)
   with vipspp's `scripts/build-fixed-libvips.sh`, instead of Ubuntu's libvips 8.15.1, and the image
-  sets `LIBVIPS_THREADS=auto`. libheif 1.23.7 is built too (with libde265 and libaom), since libvips
-  8.18.6+ refuses HEIC / AVIF input from an older libheif. Build arguments `LIBVIPS_REPO`,
-  `LIBVIPS_REF`, `LIBHEIF_REF`.
-- Docker smoke test: checks the fix and the thread count in `/api/v1/system`, reads an AVIF upload
-  back, and sends 200 uploads of the fuzzer's corrupt GIF (`tests/fixtures/fuzz-threadpool-race.gif`),
+  sets `LIBVIPS_THREADS=auto`. The script builds libheif 1.23.7 too (with libde265 and libaom; AVIF
+  output). Build arguments `LIBVIPS_REPO`, `LIBVIPS_REF`, `LIBHEIF_REF`. The image's libvips is 8.19.1.
+- Docker smoke test: checks the fix and the thread count in `/api/v1/system`, and sends 200 uploads of the fuzzer's corrupt GIF (`tests/fixtures/fuzz-threadpool-race.gif`),
   8 at a time: the container must still be up, not restarted.
 
 ### Measured (4-core cloud computer, imagepp on 3 cores)
