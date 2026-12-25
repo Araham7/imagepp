@@ -1,4 +1,5 @@
 #include "video/jobs.hpp"
+#include "video/peaks.hpp"
 
 #include <set>
 
@@ -301,6 +302,22 @@ void MediaJobs::process(const JobSpec &s, const std::function<void(int)> &progre
         lastPct = pct;
         progress(pct);
     };
+    if (t.isPeaks()) {  // fl_waveform,f_json: the sound once as mono 8 kHz samples, folded into points (0.24.0)
+        TempFile pcm("raw");
+        std::vector<std::string> a = {"-protocol_whitelist", "file", "-f", probe.demuxer, "-i", src.path, "-map", "0:a:0", "-vn", "-sn", "-dn",
+                                      "-map_metadata", "-1", "-ac", "1", "-ar", std::to_string(kPeaksRate), "-c:a", "pcm_s16le", "-f", "s16le",
+                                      pcm.path()};
+        runWithProgress(a, std::max<std::int64_t>(1, probe.durationMs), onFraction);
+        if (progress) progress(95);
+        Peaks peaks;
+        try {
+            peaks = peaksFromPcm(pcm.path(), t.width ? t.width : kPeaksDefault);
+        } catch (const std::exception &e) {
+            throw MediaError(422, std::string("The waveform could not be made: ") + e.what());
+        }
+        cache_->store(s.key, s.imageId, peaksJson(peaks, probe.durationMs));
+        return;
+    }
     if (t.isSprite()) {  // fl_sprite: every picture of the timeline in one sheet, one ffmpeg run (0.22.0)
         auto l = spriteLayout(t, probe);
         std::string chain = "[0:V:0]fps=1000/" + std::to_string(l.intervalMs) + ",scale=" + std::to_string(l.width) + ":" +

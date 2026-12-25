@@ -134,8 +134,8 @@ VideoTransform parseVideoTransform(const std::string &text, const Probe &src, in
             } else if (k == "co") t.color = color("co_", v);
             else if (k == "f") {
                 std::string f = v == "jpeg" ? "jpg" : v;
-                if (f == "vtt") {  // fl_sprite's WebVTT (checked below)
-                    t.format = "vtt";
+                if (f == "vtt" || f == "json") {  // fl_sprite's WebVTT / fl_waveform's data (0.24.0) (checked below)
+                    t.format = f;
                     imageToo = false;
                     continue;
                 }
@@ -249,6 +249,21 @@ VideoTransform parseVideoTransform(const std::string &text, const Probe &src, in
         return t;
     }
     if (t.format == "vtt") throw VideoTransformError("f_vtt goes with fl_sprite (the timeline pictures)");
+    if (t.format == "json") {  // 0.24.0: the waveform as data (points for a player's scrub bar)
+        if (!t.waveform) throw VideoTransformError("f_json goes with fl_waveform (the waveform as data)");
+        if (!src.hasAudio) throw VideoTransformError("this file has no sound for fl_waveform");
+        if (t.height || !t.crop.empty() || !t.gravity.empty() || !t.background.empty() || t.bitrate || t.fps || t.startMs >= 0 ||
+            t.endMs >= 0 || t.durationMs >= 0 || t.angle || t.grayscale || t.volume || t.mute || !t.videoCodec.empty() ||
+            t.isStreaming() || !t.layerComponents.empty() || !t.color.empty() || t.quality || t.qualityAuto || t.noWatermark)
+            throw VideoTransformError("fl_waveform,f_json takes only w_ (the number of points, 16..4000)");
+        for (const auto &comp : comps)
+            for (const auto &p : split(comp, ','))
+                if (p.rfind("w_", 0) != 0 && p.rfind("f_", 0) != 0 && p.rfind("fl_", 0) != 0)
+                    throw VideoTransformError("fl_waveform,f_json takes only w_ (the number of points, 16..4000)");
+        if (t.width && (t.width < 16 || t.width > 4000)) throw VideoTransformError("w_ with fl_waveform,f_json must be 16..4000 (points)");
+        t.imageText.clear();
+        return t;
+    }
     bool picture = t.isPicture();
     if (t.waveform && !t.format.empty() && !pictureOut().count(t.format))
         throw VideoTransformError("fl_waveform makes a picture: f_ must be png, jpg, webp or avif");
@@ -407,6 +422,11 @@ Output outputOf(const VideoTransform &t, const Probe &src) {
         o.mime = t.format == "vtt" ? "text/vtt" : t.format == "jpg" ? "image/jpeg" : "image/" + t.format;
         o.width = l.width;
         o.height = l.height;
+        return o;
+    }
+    if (t.isPeaks()) {  // 0.24.0: the waveform's points (JSON)
+        o.ext = "json";
+        o.mime = "application/json";
         return o;
     }
     if (t.format == "mp4") o.ext = "mp4", o.mime = "video/mp4", o.muxer = "mp4";

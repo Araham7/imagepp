@@ -54,6 +54,7 @@
 #include "video/ffmpeg.hpp"
 #include "video/jobs.hpp"
 #include "video/vtransform.hpp"
+#include "video/tracks.hpp"
 
 namespace imagepp::routes {
 
@@ -675,7 +676,7 @@ express::Task<MediaPlan> planMedia(std::shared_ptr<Ctx> ctx, metadata::ImageReco
     // frame size, which ffmpeg lays over every frame (streams: the source size, before scaling)
     image::Transform lt;
     std::vector<metadata::ImageRecord> layerRecs;
-    if (!p.vt.isAudioOut()) {
+    if (!p.vt.isAudioOut() && !p.vt.isPeaks()) {  // the waveform's data (0.24.0) has no pictures to mark
         if (!p.vt.layerComponents.empty()) {
             std::string text;
             for (const auto &c : p.vt.layerComponents) text += (text.empty() ? "" : "/") + c;
@@ -753,8 +754,67 @@ video::MediaJobs::Status requestJob(const std::shared_ptr<Ctx> &ctx, const Media
     return ctx->media->request(p.spec);
 }
 
+// 0.24.0: /img/fl_subtitles[:<track>]/<id>, /img/fl_chapters[,f_json]/<id> - a text track of the file.
+// Tracks are not part of a version (they can change without a new upload): a short max-age and an ETag
+// from the text, also on /img/v<n>/ URLs.
+express::Task<> serveTrack(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, metadata::ImageRecord rec,
+                           video::TrackRequest want, Access access) {
+    auto meta = ctx->meta;
+    auto id = rec.id;
+    auto picked = co_await express::offload([meta, id, want]() -> std::optional<metadata::TrackRecord> {
+        if (!meta) return std::nullopt;
+        if (!want.chapters && !want.trackId.empty()) {
+            auto t = meta->findTrack(id, want.trackId);
+            if (t && t->kind == "chapters") return std::nullopt;
+            return t;
+        }
+        auto all = meta->listTracks(id, true);
+        std::optional<metadata::TrackRecord> first;
+        for (auto &t : all) {
+            if ((t.kind == "chapters") != want.chapters) continue;
+            if (want.chapters || t.isDefault) return t;
+            if (!first) first = t;
+        }
+        return first;
+    });
+    if (!picked)
+        throw express::HttpError(404, want.chapters ? "This file has no chapters"
+                                 : want.trackId.empty() ? "This file has no subtitles"
+                                                        : "This file has no subtitles '" + want.trackId + "'");
+    std::string body;
+    if (want.format == "json") {
+        try {
+            body = express::stringify(video::chaptersJson(video::parseCaptions(picked->body, video::kMaxChapters)));
+        } catch (const video::TrackError &e) {
+            throw express::HttpError(500, std::string("The stored chapters can't be read: ") + e.what());
+        }
+    } else {
+        body = picked->body;
+    }
+    bool privateOrHidden = rec.access == "private" || !rec.deliverable();
+    std::string tag = express::crypto::createHash("sha256").update(want.format + "|" + body).digest("hex").substr(0, 20);
+    Caching caching{"\"t-" + tag + "\"", false, std::min(ctx->maxAge, 60), privateOrHidden, access.expires};
+    if (req.header("if-none-match") == caching.etag) {
+        notModified(res, caching);
+        co_return;
+    }
+    cacheHeaders(res, caching);
+    if (!picked->lang.empty()) res.set("Content-Language", picked->lang);
+    res.type(want.format == "json" ? "application/json" : "text/vtt").send(std::move(body));
+}
+
 express::Task<> serveMedia(std::shared_ptr<Ctx> ctx, express::Req req, express::Res res, metadata::ImageRecord rec,
                            std::string transforms, bool pinned, Access access) {
+    std::optional<video::TrackRequest> track;
+    try {
+        track = video::parseTrackRequest(transforms);
+    } catch (const video::TrackError &e) {
+        throw express::HttpError(400, std::string("Bad transformation: ") + e.what());
+    }
+    if (track) {
+        co_await serveTrack(ctx, req, res, rec, *track, access);
+        co_return;
+    }
     bool watermarked = ctx->watermarks && !ctx->watermarks->layersFor(rec).empty();
     bool privateOrHidden = rec.access == "private" || !rec.deliverable();
     if (transforms.empty() && !watermarked) {  // the file as it was uploaded (cleaned)

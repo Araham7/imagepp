@@ -3,12 +3,16 @@
 #include <unistd.h>
 
 #include <filesystem>
+#include <fstream>
+#include <functional>
 
 #include "check.hpp"
 #include "video/ffmpeg.hpp"
 #include "video/focus.hpp"
 #include "video/hwenc.hpp"
 #include "video/vtransform.hpp"
+#include "video/peaks.hpp"
+#include "video/tracks.hpp"
 #include "image/faces.hpp"
 #include <vips/vips.h>
 #include <cmath>
@@ -52,7 +56,149 @@ static bool refused(F &&f) {
     return false;
 }
 
+// 0.24.0: subtitles / chapters (WebVTT + SubRip in, clean WebVTT out) and the waveform as data
+static bool throwsTrack(const std::function<void()> &f, const std::string &part = "") {
+    try {
+        f();
+    } catch (const TrackError &e) {
+        return part.empty() || std::string(e.what()).find(part) != std::string::npos;
+    }
+    return false;
+}
+
+static void trackTests() {
+    using test::check;
+    check(parseStamp("00:01.500") == 1500 && parseStamp("01:02:03.004") == 3723004 && parseStamp("00:00:01,250") == 1250 &&
+              parseStamp("1:05") == 65000 && parseStamp("00:01.5") == 1500,
+          "parseStamp: mm:ss.mmm, hh:mm:ss.mmm, SubRip commas, no decimals, short decimals");
+    check(!parseStamp("00:61.000") && !parseStamp("abc") && !parseStamp("1:2:3:4") && !parseStamp(""), "parseStamp: bad times refused");
+    check(stamp(3723004) == "01:02:03.004" && stamp(0) == "00:00:00.000", "stamp: always hh:mm:ss.mmm");
+
+    auto v = parseCaptions("\xEF\xBB\xBFWEBVTT - a title\r\n\r\nNOTE some note\r\nmore\r\n\r\nSTYLE\r\n::cue { color: red }\r\n\r\n"
+                           "intro\r\n00:02.000 --> 00:03.000 align:start position:10% evil:1 line:90%\r\nSecond\r\n\r\n"
+                           "00:00:00.500 --> 00:00:01.500\r\n<v Ana>Hello</v> --> there\r\nline two\r\n");
+    check(v.size() == 2 && v[0].startMs == 500 && v[0].text == "<v Ana>Hello</v> --&gt; there\nline two" && v[1].id == "intro" &&
+              v[1].settings == "align:start position:10% line:90%",
+          "parseCaptions WebVTT: BOM, CRLF, NOTE / STYLE dropped, sorted, ids, only standard settings, no --> in text");
+    auto out = toVtt(v);
+    check(out.rfind("WEBVTT\n\n00:00:00.500 --> 00:00:01.500\n", 0) == 0 && out.find("intro\n00:00:02.000 --> 00:00:03.000 align:start") != std::string::npos &&
+              out.find("STYLE") == std::string::npos && out.find("\r") == std::string::npos,
+          "toVtt: clean WebVTT");
+    auto again = parseCaptions(out);
+    check(again.size() == 2 && toVtt(again) == out, "toVtt output reads back the same");
+    auto srt = parseCaptions("1\n00:00:01,000 --> 00:00:02,500\n<font color=\"red\">Namaste</font>\n\n2\n00:00:03,000 --> 00:00:04,000 X1:10\n{\\an8}Upar\n");
+    check(srt.size() == 2 && srt[0].endMs == 2500 && srt[0].text == "Namaste" && srt[1].text == "Upar", "parseCaptions SubRip: numbers, commas, <font> / {\\an8} removed");
+    check(throwsTrack([] { parseCaptions("WEBVTT\n\n00:02.000 --> 00:01.000\nx\n"); }, "end must come after"), "a cue that ends before it starts is refused");
+    check(throwsTrack([] { parseCaptions("WEBVTT\n\nhello\nworld\n"); }, "time line"), "a cue without times is refused (with its line)");
+    check(throwsTrack([] { parseCaptions("just some text"); }), "text that is neither WebVTT nor SubRip is refused");
+    check(throwsTrack([] { parseCaptions("WEBVTT\n"); }, "no cues"), "WebVTT without cues is refused");
+    check(throwsTrack([] { parseCaptions(std::string("WEBVTT\n\n00:00.000 --> 00:01.000\n\xFF\xFE\n")); }, "UTF-8"), "text that is not UTF-8 is refused");
+    check(throwsTrack([] { parseCaptions("WEBVTT\n\n" + std::string(kMaxTrackBytes, 'a')); }, "KB"), "a track over 512 KB is refused");
+    std::string many = "WEBVTT\n";
+    for (int i = 0; i < 12; i++) many += "\n00:00:0" + std::to_string(i % 10) + ".000 --> 00:00:0" + std::to_string(i % 10) + ".500\nx\n";
+    check(throwsTrack([&] { parseCaptions(many, 10); }, "cues"), "too many cues are refused");
+
+    auto ch = chaptersFromJson(express::parseJson(R"([{"start": "1:30", "title": "Two <b>B</b>"}, {"start": 0, "title": " One\n &amp; only "}, {"start": 150, "end": 170, "title": "Three"}])"), 200000);
+    check(ch.size() == 3 && ch[0].startMs == 0 && ch[0].endMs == 90000 && ch[0].text == "One & only" && ch[1].text == "Two B" && ch[1].endMs == 150000 &&
+              ch[2].endMs == 170000,
+          "chaptersFromJson: sorted, '1:30' and seconds, missing ends = next start, titles plain text");
+    auto last = chaptersFromJson(express::parseJson(R"({"chapters": [{"start": 0, "title": "All"}]})"), 42000);
+    check(last.size() == 1 && last[0].endMs == 42000, "chaptersFromJson: the last chapter ends at the end of the file");
+    check(throwsTrack([] { chaptersFromJson(express::parseJson(R"([{"start": 0, "title": ""}])"), 1000); }, "no title"), "a chapter without a title is refused");
+    check(throwsTrack([] { chaptersFromJson(express::parseJson(R"([{"start": 5, "title": "a"}, {"start": 5, "title": "b"}])"), 9000); }, "two chapters"),
+          "two chapters at the same time are refused");
+    check(throwsTrack([] { chaptersFromJson(express::parseJson(R"([{"start": 50, "title": "late"}])"), 9000); }, "after the end"), "a chapter after the end is refused");
+    auto chv = chaptersFromText("WEBVTT\n\n00:00.000 --> 00:05.000\n<b>Intro</b>\n\n00:05.000 --> 00:09.000\nMain\n", 9000);
+    check(chv.size() == 2 && chv[0].text == "Intro", "chaptersFromText: WebVTT chapters, titles plain");
+    auto js = chaptersJson(ch);
+    check(js["chapters"].size() == 3 && js["chapters"][1]["start"].asDouble() == 90.0 && js["chapters"][1]["title"].asString() == "Two B",
+          "chaptersJson: seconds + titles");
+
+    check(validTrackId("en") && validTrackId("hi-sdh") && validTrackId("chapters") && !validTrackId("") && !validTrackId("EN") &&
+              !validTrackId("-x") && !validTrackId("a/b") && !validTrackId(std::string(33, 'a')),
+          "validTrackId");
+    check(validLang("") && validLang("en") && validLang("pt-BR") && validLang("zh-Hant-TW") && !validLang("e") && !validLang("en_US") && !validLang("<x>"),
+          "validLang");
+    auto r1 = parseTrackRequest("fl_subtitles");
+    auto r2 = parseTrackRequest("fl_subtitles:hi-sdh,f_vtt");
+    auto r3 = parseTrackRequest("fl_chapters,f_json");
+    check(r1 && !r1->chapters && r1->trackId.empty() && r2 && r2->trackId == "hi-sdh" && r3 && r3->chapters && r3->format == "json" &&
+              !parseTrackRequest("w_100,f_mp4") && !parseTrackRequest("fl_sprite,f_vtt"),
+          "parseTrackRequest: subtitles (default / named), chapters JSON; other transformations are no track request");
+    check(throwsTrack([] { parseTrackRequest("fl_subtitles,w_100"); }) && throwsTrack([] { parseTrackRequest("fl_subtitles/w_100"); }) &&
+              throwsTrack([] { parseTrackRequest("fl_subtitles,f_json"); }) && throwsTrack([] { parseTrackRequest("fl_subtitles:BAD"); }),
+          "parseTrackRequest: other options, JSON subtitles and bad names are refused");
+}
+
+static void peaksTests() {
+    using test::check;
+    std::vector<std::int16_t> s;
+    for (int i = 0; i < 1000; i++) s.push_back(static_cast<std::int16_t>(i < 500 ? (i % 2 ? 16384 : -16384) : (i % 2 ? 32767 : -32768)));
+    auto p = peaksFromSamples(s, 16);
+    check(p.samplesPerPixel == 63 && p.length() == 16 && p.data[0] == -64 && p.data[1] == 64 && p.data.back() == 127 && p.data[30] == -128,
+          "peaksFromSamples: min / max per part, 16 -> 8 bits");
+    auto none = peaksFromSamples({}, 800);
+    check(none.length() == 0 && peaksJson(none, 0).find("\"data\":[]") != std::string::npos, "no samples: no points");
+    auto json = express::parseJson(peaksJson(p, 125));
+    check(json["version"].asInt() == 2 && json["channels"].asInt() == 1 && json["bits"].asInt() == 8 && json["sample_rate"].asInt() == 8000 &&
+              json["length"].asInt() == 16 && json["data"].size() == 32 && json["duration_ms"].asInt() == 125,
+          "peaksJson: audiowaveform version 2");
+    auto tmp = std::filesystem::temp_directory_path() / ("ipp-peaks-" + std::to_string(::getpid()) + ".raw");
+    {
+        std::ofstream f(tmp, std::ios::binary);
+        for (auto v : s) {
+            unsigned char b[2] = {static_cast<unsigned char>(static_cast<std::uint16_t>(v) & 0xFF), static_cast<unsigned char>(static_cast<std::uint16_t>(v) >> 8)};
+            f.write(reinterpret_cast<const char *>(b), 2);
+        }
+    }
+    auto fromFile = peaksFromPcm(tmp.string(), 16);
+    check(fromFile.data == p.data && fromFile.samplesPerPixel == p.samplesPerPixel, "peaksFromPcm: the same as from memory (little-endian s16)");
+    std::filesystem::remove(tmp);
+
+    auto song = [] {
+        Probe q;
+        q.kind = "audio";
+        q.format = "mp3";
+        q.durationMs = 3000;
+        q.audioCodec = "mp3";
+        q.hasAudio = true;
+        return q;
+    }();
+    auto t = parseVideoTransform("fl_waveform,f_json,w_500", song, 4096);
+    check(t.isPeaks() && !t.isPicture() && t.width == 500 && outputOf(t, song).ext == "json" && outputOf(t, song).mime == "application/json",
+          "fl_waveform,f_json: the waveform as data, w_ = points");
+    check(parseVideoTransform("fl_waveform,f_json", song, 4096).canonical() != t.canonical(), "fl_waveform,f_json: the points are in the cache key");
+    check(parseVideoTransform("fl_waveform,w_500", song, 4096).isPicture(), "fl_waveform without f_json is still the PNG");
+    auto bad = [&](const std::string &tx) {
+        try {
+            parseVideoTransform(tx, song, 4096);
+        } catch (const VideoTransformError &) {
+            return true;
+        }
+        return false;
+    };
+    check(bad("fl_waveform,f_json,h_100") && bad("fl_waveform,f_json,w_8") && bad("fl_waveform,f_json,w_4001") && bad("f_json") &&
+              bad("fl_waveform,f_json,co_ff0000") && bad("fl_waveform,f_json,so_1"),
+          "fl_waveform,f_json takes only w_ (16..4000) and needs fl_waveform");
+    Probe silent;
+    silent.kind = "video";
+    silent.format = "mp4";
+    silent.width = 320;
+    silent.height = 240;
+    silent.durationMs = 3000;
+    silent.videoCodec = "h264";
+    silent.hasAudio = false;
+    try {
+        parseVideoTransform("fl_waveform,f_json", silent, 4096);
+        check(false, "fl_waveform,f_json on a video without sound is refused");
+    } catch (const VideoTransformError &) {
+        check(true, "fl_waveform,f_json on a video without sound is refused");
+    }
+}
+
 int main() {
+    trackTests();
+    peaksTests();
     using test::check;
 
     // ---- sniff: container from the first bytes

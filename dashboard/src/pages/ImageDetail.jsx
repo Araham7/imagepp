@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Bot, Crop, Download, Globe, History, Lock, Pencil, RefreshCw, Save, ShieldCheck, ShieldX, Trash2, Upload, Wand2 } from 'lucide-react';
-import { del, get, patch, post, upload } from '../api.js';
+import { ArrowLeft, Bot, Captions, Crop, Download, Globe, History, ListOrdered, Lock, Pencil, RefreshCw, Save, ShieldCheck, ShieldX, Star, Trash2, Upload, Wand2 } from 'lucide-react';
+import { del, get, patch, post, put, upload } from '../api.js';
 import { useLiveRefresh, useSession } from '../session.jsx';
-import { Badge, Button, Card, CopyButton, ErrorBox, Field, Modal, PageHead, Spinner, TagInput, useConfirm, useLoad, useToast } from '../ui.jsx';
+import { Badge, Button, Card, CopyButton, ErrorBox, Field, Modal, PageHead, Spinner, TagInput, Toggle, useConfirm, useLoad, useToast } from '../ui.jsx';
 import { ImageTile, isMedia, ModerationBadge, stillTransform } from '../components.jsx';
 import { bytes, contextToText, dateTime, duration, textToContext } from '../util.js';
 import { useSuggestions } from './Library.jsx';
 import ImageEditorDialog from './ImageEditor.jsx';
 import VideoPlayer from '../player/VideoPlayer.jsx';
+import AudioPlayer from '../player/AudioPlayer.jsx';
+import { chaptersFromLines, chaptersToLines } from '../player/vtt.js';
 
 // a URL for a transformation of this image ('' = the original): plain when anyone may see it,
 // signed (10 min, cached a little shorter) otherwise
@@ -43,6 +45,222 @@ function usePreview(image, transformation) {
     };
   }, [image && image.id, image && image.version, image && image.access, image && image.moderation && image.moderation.status, transformation]);
   return url;
+}
+
+// ---- subtitles and chapters (0.24.0): WebVTT / SubRip files per language, one chapter list
+function SubtitleDialog({ image, onClose, onSaved }) {
+  const toast = useToast();
+  const [file, setFile] = useState(null);
+  const [lang, setLang] = useState('');
+  const [label, setLabel] = useState('');
+  const [trackId, setTrackId] = useState('');
+  const [kind, setKind] = useState('subtitles');
+  const [isDefault, setIsDefault] = useState(!(image.tracks || []).some((t) => t.kind !== 'chapters'));
+  const [busy, setBusy] = useState(false);
+  const id = (trackId || lang || 'subtitles').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+/, '').slice(0, 32) || 'subtitles';
+  const save = async () => {
+    if (!file) return toast.error('Pick a .vtt or .srt file');
+    setBusy(true);
+    try {
+      const text = await file.text();
+      await put(`/images/${encodeURIComponent(image.id)}/tracks/${encodeURIComponent(id)}`, { kind, lang, label, default: isDefault, text });
+      toast.ok('Subtitles saved');
+      onSaved();
+    } catch (e) {
+      toast.error(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      title="Add subtitles"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button kind="primary" icon={Save} busy={busy} onClick={save} data-testid="subtitle-save">
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="stack">
+        <Field label="File" hint="WebVTT (.vtt) or SubRip (.srt), up to 512 KB">
+          <input type="file" accept=".vtt,.srt,text/vtt,application/x-subrip" onChange={(e) => setFile(e.target.files[0] || null)} data-testid="subtitle-file" />
+        </Field>
+        <Field label="Language" hint="a tag like en, hi or pt-BR">
+          <input value={lang} onChange={(e) => setLang(e.target.value.trim())} placeholder="en" data-testid="subtitle-lang" />
+        </Field>
+        <Field label="Name shown in the player">
+          <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="English" data-testid="subtitle-label" />
+        </Field>
+        <Field label="Track name in the URL" hint={`/img/fl_subtitles:${id}/${image.id} (the same name replaces that track)`}>
+          <input value={trackId} onChange={(e) => setTrackId(e.target.value)} placeholder={lang || 'en'} />
+        </Field>
+        <Field label="Kind">
+          <select value={kind} onChange={(e) => setKind(e.target.value)}>
+            <option value="subtitles">subtitles (the words spoken)</option>
+            <option value="captions">captions (also sounds, for viewers who can't hear)</option>
+          </select>
+        </Field>
+        <Toggle checked={isDefault} onChange={setIsDefault} label="Default (the one the CC button turns on first)" />
+      </div>
+    </Modal>
+  );
+}
+
+function ChaptersDialog({ image, onClose, onSaved }) {
+  const toast = useToast();
+  const [text, setText] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const track = (image.tracks || []).find((t) => t.kind === 'chapters');
+  useEffect(() => {
+    let off = false;
+    if (!track) {
+      setText('0:00 Intro\n');
+      setLoading(false);
+      return undefined;
+    }
+    get(`/images/${encodeURIComponent(image.id)}/tracks/${encodeURIComponent(track.id)}`)
+      .then((d) => !off && setText(chaptersToLines(d.chapters || [])))
+      .catch((e) => !off && toast.error(e))
+      .finally(() => !off && setLoading(false));
+    return () => {
+      off = true;
+    };
+  }, [image.id, track && track.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const save = async () => {
+    let chapters;
+    try {
+      chapters = chaptersFromLines(text);
+    } catch (e) {
+      return toast.error(e);
+    }
+    if (!chapters.length) return toast.error('Write at least one chapter, like "0:00 Intro"');
+    setBusy(true);
+    try {
+      await put(`/images/${encodeURIComponent(image.id)}/tracks/${encodeURIComponent(track ? track.id : 'chapters')}`, { kind: 'chapters', chapters });
+      toast.ok('Chapters saved');
+      onSaved();
+    } catch (e) {
+      toast.error(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      title="Chapters"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button kind="primary" icon={Save} busy={busy} disabled={loading} onClick={save} data-testid="chapters-save">
+            Save
+          </Button>
+        </>
+      }
+    >
+      <Field label="One chapter per line: its start, then its name" hint={`Like "1:30 The second part". Each chapter ends where the next one starts; the last at the end (${duration(image.duration)}).`}>
+        <textarea rows={8} value={text} onChange={(e) => setText(e.target.value)} disabled={loading} spellCheck={false} data-testid="chapters-text" />
+      </Field>
+    </Modal>
+  );
+}
+
+function TracksCard({ image, canWrite, onChanged }) {
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [dialog, setDialog] = useState('');
+  const tracks = image.tracks || [];
+  const subs = tracks.filter((t) => t.kind !== 'chapters');
+  const chap = tracks.find((t) => t.kind === 'chapters');
+  const path = (t) => `/images/${encodeURIComponent(image.id)}/tracks/${encodeURIComponent(t.id)}`;
+  const remove = async (t) => {
+    if (!(await confirm({ title: t.kind === 'chapters' ? 'Delete the chapters?' : `Delete the subtitles "${t.label || t.lang || t.id}"?`, confirm: 'Delete', danger: true }))) return;
+    try {
+      await del(path(t));
+      toast.ok('Deleted');
+      onChanged();
+    } catch (e) {
+      toast.error(e);
+    }
+  };
+  const makeDefault = async (t) => {
+    try {
+      const full = await get(path(t));
+      await put(path(t), { kind: t.kind, lang: t.lang, label: t.label, default: true, text: full.text });
+      onChanged();
+    } catch (e) {
+      toast.error(e);
+    }
+  };
+  return (
+    <Card title="Subtitles and chapters">
+      <div className="stack" data-testid="tracks-card">
+        {subs.length === 0 && !chap && <p className="muted small">No subtitles or chapters yet. The player shows them, and so do sites through the URLs.</p>}
+        <div className="tracks-list">
+          {subs.map((t) => (
+            <div key={t.id} className="track-row" data-testid={`track-${t.id}`}>
+              <Captions size={16} aria-hidden="true" />
+              <span className="grow">
+                <b>{t.label || t.lang || t.id}</b> <span className="muted small">{[t.lang, t.kind === 'captions' && 'captions', `${t.cues} lines`].filter(Boolean).join(' · ')}</span>
+                {t.default && <Badge tone="accent">default</Badge>}
+              </span>
+              {canWrite && !t.default && (
+                <Button small icon={Star} onClick={() => makeDefault(t)}>
+                  Default
+                </Button>
+              )}
+              {canWrite && (
+                <Button small kind="danger-ghost" icon={Trash2} onClick={() => remove(t)} aria-label={`Delete ${t.label || t.id}`}>
+                  Delete
+                </Button>
+              )}
+            </div>
+          ))}
+          {chap && (
+            <div className="track-row" data-testid="track-chapters">
+              <ListOrdered size={16} aria-hidden="true" />
+              <span className="grow">
+                <b>Chapters</b> <span className="muted small">{chap.cues}</span>
+              </span>
+              {canWrite && (
+                <Button small icon={Pencil} onClick={() => setDialog('chapters')}>
+                  Edit
+                </Button>
+              )}
+              {canWrite && (
+                <Button small kind="danger-ghost" icon={Trash2} onClick={() => remove(chap)} aria-label="Delete the chapters">
+                  Delete
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+        {canWrite && (
+          <div className="row">
+            <Button small icon={Captions} onClick={() => setDialog('subtitles')} data-testid="add-subtitles">
+              Add subtitles
+            </Button>
+            {!chap && (
+              <Button small icon={ListOrdered} onClick={() => setDialog('chapters')} data-testid="add-chapters">
+                Add chapters
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+      {dialog === 'subtitles' && (
+        <SubtitleDialog image={image} onClose={() => setDialog('')} onSaved={() => { setDialog(''); onChanged(); }} />
+      )}
+      {dialog === 'chapters' && (
+        <ChaptersDialog image={image} onClose={() => setDialog('')} onSaved={() => { setDialog(''); onChanged(); }} />
+      )}
+    </Card>
+  );
 }
 
 function EditDialog({ image, onClose, onSaved }) {
@@ -340,6 +558,8 @@ export default function ImageDetail() {
   const [dialog, setDialog] = useState(null);
   const [page, setPage] = useState(1);
   const image = img.data;
+  // answers of other endpoints carry no "tracks": keep the ones we have (0.24.0)
+  const setImage = (r) => img.setData(r && r.id && !r.tracks && image && image.tracks && r.id === image.id ? { ...r, tracks: image.tracks } : r);
   const pages = image && image.pages > 1 ? image.pages : 0;
   const media = isMedia(image);
   const preview = usePreview(
@@ -370,7 +590,7 @@ export default function ImageDetail() {
     try {
       const r = await fn();
       if (okMsg) toast.ok(okMsg);
-      if (r && r.id) img.setData(r);
+      if (r && r.id) setImage(r);
       else img.reload(true);
     } catch (e) {
       toast.error(e);
@@ -395,6 +615,7 @@ export default function ImageDetail() {
             ['MP3 128 kbit/s', at('f_mp3,br_128k')],
             ['First 30 s (Opus)', at('du_30,f_opus')],
             ['Waveform PNG', at('fl_waveform,w_800,h_160,co_4f46e5')],
+            ['Waveform as data (JSON, for players)', at('fl_waveform,f_json,w_800')],
           ]
         : [
             ['Original', image.url],
@@ -420,10 +641,7 @@ export default function ImageDetail() {
             {image.kind === 'video' ? (
               <VideoPlayer key={image.id + ':' + image.version} image={image} urlFor={urlFor} poster={preview || undefined} />
             ) : image.kind === 'audio' ? (
-              <div className="stack" style={{ width: '100%', padding: 12 }}>
-                {preview && <img src={preview} alt="Waveform" style={{ width: '100%', height: 'auto' }} />}
-                {original && <audio key={original} src={original} controls preload="metadata" style={{ width: '100%' }} />}
-              </div>
+              <AudioPlayer key={image.id + ':' + image.version} image={image} urlFor={urlFor} />
             ) : preview ? (
               <img src={preview} alt={(image.context && image.context.alt) || image.id} />
             ) : (
@@ -608,8 +826,9 @@ export default function ImageDetail() {
               ))}
             </div>
           </Card>
-          <AiCard image={image} ai={system && system.ai} onChanged={(r) => (r && r.id ? img.setData(r) : img.reload(true))} />
-          <Versions image={image} onChanged={(r) => (r && r.id ? img.setData(r) : img.reload(true))} />
+          {media && <TracksCard image={image} canWrite={can('write')} onChanged={() => img.reload(true)} />}
+          <AiCard image={image} ai={system && system.ai} onChanged={(r) => (r && r.id ? setImage(r) : img.reload(true))} />
+          <Versions image={image} onChanged={(r) => (r && r.id ? setImage(r) : img.reload(true))} />
           {dups.data && dups.data.duplicates && dups.data.duplicates.length > 0 && (
             <Card title={`Same picture (${dups.data.duplicates.length})`}>
               <div className="media-grid">
@@ -629,7 +848,7 @@ export default function ImageDetail() {
           onClose={() => setDialog(null)}
           onSaved={(r) => {
             setDialog(null);
-            img.setData(r);
+            setImage(r);
             toast.ok(`Saved as version ${r.version}`);
           }}
         />
@@ -640,7 +859,7 @@ export default function ImageDetail() {
           onClose={() => setDialog(null)}
           onSaved={(r) => {
             setDialog(null);
-            img.setData(r);
+            setImage(r);
           }}
         />
       )}

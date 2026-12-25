@@ -758,6 +758,9 @@ video is stored as shown (`width` / `height` already turned, `media.rotation`). 
 /img/w_360,h_640,c_fill,g_face,f_mp4/<id>   # a phone-shaped crop that keeps the face in the picture (0.22.0)
 /img/fl_sprite/<id>                         # timeline pictures: one sheet, a picture every second (0.22.0)
 /img/fl_sprite,f_vtt/<id>                   # their WebVTT (#xywh= per picture) for a player's hover preview
+/img/fl_waveform,f_json,w_1200/<id>         # the waveform as data: 1200 min / max points for a scrub bar (0.24.0)
+/img/fl_subtitles:hi/<id>                   # the subtitle track "hi" as WebVTT (fl_subtitles alone: the default one) (0.24.0)
+/img/fl_chapters,f_json/<id>                # the chapters: {"chapters": [{start, end, title}]} (fl_chapters: WebVTT) (0.24.0)
 /img/w_640,f_mp4/l_logo,g_south_east,w_0.2/<id>   # layers / text on a video (and automatic watermarks)
 ```
 
@@ -782,6 +785,49 @@ file whose cues point at the sheet (`…/img/v3/fl_sprite/<id>#xywh=160,0,160,12
 players use for hover previews. A signed VTT (private videos, `SIGNED_DELIVERY`) carries signed sheet
 URLs that expire with the link; automatic watermarks are drawn on every picture of the sheet. Automatic watermarks of a folder / tag are
 drawn on every delivery of a video, its original, posters and streams too.
+
+**The waveform as data** (0.24.0): `fl_waveform,f_json` decodes the sound once (a job, cached like any
+result) to mono 8000 Hz and gives the lowest and highest sample of `w_` equal parts (16..4000,
+default 800) in the JSON of BBC's audiowaveform (version 2, 8 bits), which
+[wavesurfer.js](https://wavesurfer.xyz) and [peaks.js](https://github.com/bbc/peaks.js) read as it is:
+`{"version": 2, "channels": 1, "sample_rate": 8000, "samples_per_pixel": 30, "bits": 8, "length": 800,
+"duration_ms": 24000, "data": [-12, 15, …]}`. It works for sounds and for videos with sound; only `w_`
+may go with it. The dashboard's audio player draws it as its scrub bar.
+
+**Subtitles and chapters** (0.24.0): a video or sound can have up to 20 text tracks: subtitles /
+captions (one per language or more) and one chapter list. Upload WebVTT or SubRip (`.srt`, 512 KB
+at most); imagepp checks it and keeps clean WebVTT (cues sorted, times in one form, `NOTE` / `STYLE`
+/ `REGION` blocks dropped, only the standard cue settings `line position size align vertical`, no
+`-->` inside a cue's text; SubRip's `<font>` and `{\an8}` removed). Chapters can also come as JSON:
+a missing end is the next chapter's start, the last one ends with the file; titles are plain text.
+The first subtitle track is the default one until another is marked. Tracks follow their file: a
+rename moves them, a permanent delete removes them (the trash keeps them). They are not part of a
+version, so `/img` answers them with `max-age=60` and an ETag; a private file's tracks need a signed
+URL like the file itself.
+
+```bash
+PUT    /api/v1/images/:id/tracks/en   {"kind": "subtitles", "lang": "en", "label": "English", "default": true, "text": "WEBVTT …"}
+PUT    /api/v1/images/:id/tracks/hi?lang=hi&label=Hindi   # the .srt / .vtt itself as the body (Content-Type text/vtt, application/x-subrip)
+PUT    /api/v1/images/:id/tracks/chapters  {"kind": "chapters", "chapters": [{"start": 0, "title": "Intro"}, {"start": "1:30", "title": "Demo"}]}
+GET    /api/v1/images/:id/tracks      # [{id, kind, lang, label, default, cues, url}]; GET /api/v1/images/:id has them too
+GET    /api/v1/images/:id/tracks/en   # + "text" (WebVTT); chapters also as "chapters"
+DELETE /api/v1/images/:id/tracks/en
+```
+
+```mermaid
+flowchart LR
+  up[".vtt / .srt / chapters JSON"] --> check[checked + cleaned] --> db[(media_tracks: WebVTT)]
+  db --> sub["/img/fl_subtitles:en/id (WebVTT)"]
+  db --> chv["/img/fl_chapters/id (WebVTT)"]
+  db --> chj["/img/fl_chapters,f_json/id (JSON)"]
+  snd[the sound] --> job[(job: decode once)] --> peaks["/img/fl_waveform,f_json/id (points)"]
+  sub & chv & chj & peaks --> player[players: dashboard, track elements, wavesurfer.js]
+```
+
+In your own page: `<video crossorigin="anonymous">` with `<track kind="subtitles" srclang="en"
+src="…/img/fl_subtitles:en/<id>">` and `<track kind="chapters" src="…/img/fl_chapters/<id>">` (the
+answers carry `Access-Control-Allow-Origin: *`); `@imagepp/react` 0.15 does this with
+`<Video subtitles chapters>` and draws the waveform with `<Audio scrubber>`.
 
 ```mermaid
 flowchart LR
@@ -995,6 +1041,16 @@ Pages update by themselves (live events): an upload from your website shows up a
   , / . one frame, < / > speed, 0–9 jump, ? the list. Phones: double-tap left / right for ±10 s.
 - Remembers volume and speed, and where you were in each video (this browser session); private
   videos play through short-lived signed URLs.
+- **Subtitles** (0.24.0): a CC button with the file's tracks (and Off), the C key; the player draws the
+  lines itself, the same in full screen. **Chapters**: marks on the timeline, the chapter's name over
+  the preview picture and next to the time, a list to jump.
+
+**The audio player** (0.24.0, on a sound's page): the waveform (`fl_waveform,f_json`) is the scrub bar,
+played part in colour; click or drag to jump, the chapter's name while hovering, chapters as gaps in
+the wave and a list, the current subtitle line under it, ±10 s, speed, volume, loop, the same keys.
+A file the browser can't play gets "Play as MP3" (the server makes it). The **Subtitles and chapters**
+card on a video's or sound's page adds `.vtt` / `.srt` files (language, name, default) and edits the
+chapters as lines like `1:30 The second part`.
 
 ![The video player: a preview picture over the timeline](docs/screenshots/dashboard-player.jpg)
 
@@ -1022,6 +1078,8 @@ picks go back to your page. Only sites listed in `EMBED_ORIGINS` get them.
     onSelect(assets) { console.log(assets) },   // [{id, kind, format, width, height, duration, bytes,
   });                                           //   folder, tags, context, url, versionUrl, secureUrl,
   document.getElementById("pick").onclick = () => library.open();  // derivedUrl, thumbnailUrl}]
+  // 0.24.0, videos and sounds also: subtitles [{id, kind, lang, label, default, url}], chaptersUrl,
+  // chaptersJsonUrl (when it has chapters), waveformUrl (fl_waveform,f_json; when it has sound)
 </script>
 ```
 
@@ -1124,6 +1182,9 @@ A Postman collection with every route is in [`docs/postman/`](docs/postman/).
 | `GET /api/v1/media/jobs` 🔑    | the video job queue: waiting, active, failed; `?list=true` the jobs too | 200 · 401 |
 | `POST /api/v1/media/jobs/retry` 🔑 | a failed video job again `{"key"}` (write)   | 202 · 404                         |
 | `POST /api/v1/media/jobs/cancel` 🔑 | a waiting video job out `{"key"}` (write)   | 200 · 409                         |
+| `GET /api/v1/images/:id/tracks` 🔑 | its subtitles and chapters (0.24.0); `/tracks/:track` one with its WebVTT | 200 · 401 · 404 |
+| `PUT /api/v1/images/:id/tracks/:track` 🔑 | add / replace subtitles (WebVTT, SubRip) or chapters (write) | 200 · 400 · 404 · 409 · 413 |
+| `DELETE /api/v1/images/:id/tracks/:track` 🔑 | delete a track (write)                   | 204 · 404                         |
 | `POST /api/v1/embed/token` 🔑  | a Media Library session for an iframe `{"origin", "ttl"?}` | 200 · 403 (origin not in `EMBED_ORIGINS`) |
 | `GET /api/v1/cdn` · `POST /api/v1/cdn/purge` 🔑 | CDN status · purge `{"ids"}` / `{"all": true}` (admin) | 200 · 202 · 400 · 401 · 403 · 501 · 502 |
 | `GET/PUT/DELETE /api/v1/mappings[/:name]` 🔑 | upload mappings (PUT/DELETE: admin) | 200 · 204 · 400 · 401 · 403 · 404 |
@@ -1396,7 +1457,7 @@ Both interfaces block; handlers run them with `express::offload`, which keeps th
    - **3.6 Edit an uploaded image** ✅ `?ifVersion` (409 instead of overwriting), signed replace uploads, dashboard **Edit image**, `<ImageEditor>` (0.17)
 9. Dashboard ✅ backend (cookie logins + CSRF, stats, usage, live events, thumbnails, tag + bulk tools) and the app at `/admin`: 9a home, library, image page, upload · 9b folders, tags, bulk, trash, versions, playground · 9c moderation, watermarks, webhooks, keys, presets, usage, audit, settings
 10. Add-ons: **watermarks + image / text overlays** ✅, **effects, face pixelation, any-angle rotation, c_limit / c_mfit / c_lfill, blurred padding, logo colour** ✅ (10a), **animated GIF / WebP, PDF pages** ✅ (10b), **webhooks + manual moderation** ✅ (10c), **AI on the CPU: auto-tagging, OCR, auto moderation, background removal, auto-enhance, object removal** ✅ (10d, 0.18)
-11. **Video + audio** ✅ resumable uploads (tus), ffmpeg transcodes, trims, posters, waveforms, HLS / DASH, Range requests, watermarks on video, job queue (bullmqpp, Redis optional); **Media Library widget** ✅ (0.19); **GPU / hardware H.264 encoding** (NVENC, VAAPI, QSV, V4L2) with the CPU as fallback ✅ (0.23)
+11. **Video + audio** ✅ resumable uploads (tus), ffmpeg transcodes, trims, posters, waveforms, HLS / DASH, Range requests, watermarks on video, job queue (bullmqpp, Redis optional); **Media Library widget** ✅ (0.19); **GPU / hardware H.264 encoding** (NVENC, VAAPI, QSV, V4L2) with the CPU as fallback ✅ (0.23); **waveform data, subtitles (WebVTT / SubRip) and chapters**, the dashboard's audio player ✅ (0.24)
 
 ## Contributing
 

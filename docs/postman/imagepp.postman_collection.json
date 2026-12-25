@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "44d3b9d3-8514-527a-bd6a-b1a8607fc4d8",
     "name": "imagepp API",
-    "description": "Every imagepp route (v0.23.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\nKey requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).",
+    "description": "Every imagepp route (v0.22.0). Set baseUrl and apiKey in the 'imagepp local' environment.\n\nKey requests use the collection's Bearer {{apiKey}}. The dashboard folder logs in once and then uses only the ipp_session cookie + X-CSRF-Token: {{csrfToken}} (saved by the login test).",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -3755,6 +3755,264 @@
               "type": "noauth"
             }
           }
+        },
+        {
+          "name": "Waveform as data (0.24)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/fl_waveform,f_json,w_800/{{videoId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "fl_waveform,f_json,w_800",
+                "{{videoId}}"
+              ]
+            },
+            "description": "BBC audiowaveform JSON (version 2, 8 bits): min / max of 800 parts (w_ 16..4000), for a player's scrub bar.",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Add subtitles (0.24)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images/{{videoId}}/tracks/en",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images",
+                "{{videoId}}",
+                "tracks",
+                "en"
+              ]
+            },
+            "description": "WebVTT or SubRip (.srt) text, up to 512 KB; kept as clean WebVTT. Or send the file itself as the body (Content-Type text/vtt or application/x-subrip) with ?kind=&lang=&label=&default=.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"kind\": \"subtitles\",\n  \"lang\": \"en\",\n  \"label\": \"English\",\n  \"default\": true,\n  \"text\": \"WEBVTT\\n\\n00:00:00.000 --> 00:00:02.000\\nHello\\n\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status [200]', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Set chapters (0.24)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images/{{videoId}}/tracks/chapters",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images",
+                "{{videoId}}",
+                "tracks",
+                "chapters"
+              ]
+            },
+            "description": "start: seconds or 1:30; a missing end is the next start, the last one ends with the file. One chapter list per file.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"kind\": \"chapters\",\n  \"chapters\": [\n    {\n      \"start\": 0,\n      \"title\": \"Intro\"\n    },\n    {\n      \"start\": \"0:01.5\",\n      \"title\": \"The rest\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status [200]', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List tracks (0.24)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images/{{videoId}}/tracks",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images",
+                "{{videoId}}",
+                "tracks"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status [200]', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "One track with its WebVTT (0.24)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images/{{videoId}}/tracks/chapters",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images",
+                "{{videoId}}",
+                "tracks",
+                "chapters"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status [200]', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Subtitles as WebVTT (0.24)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/fl_subtitles:en/{{videoId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "fl_subtitles:en",
+                "{{videoId}}"
+              ]
+            },
+            "description": "fl_subtitles alone: the file's default track. For <track kind=\"subtitles\" src=...>.",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Chapters as JSON (0.24)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/img/fl_chapters,f_json/{{videoId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "img",
+                "fl_chapters,f_json",
+                "{{videoId}}"
+              ]
+            },
+            "description": "{\"chapters\": [{start, end, title}]}; /img/fl_chapters/<id> gives WebVTT for <track kind=\"chapters\">.",
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Delete a track (0.24)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/images/{{videoId}}/tracks/en",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "images",
+                "{{videoId}}",
+                "tracks",
+                "en"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status [204]', () => pm.expect(pm.response.code).to.be.oneOf([204]));"
+                ]
+              }
+            }
+          ]
         }
       ]
     },

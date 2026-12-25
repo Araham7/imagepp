@@ -126,6 +126,10 @@ async def run(p, view):
     assert info['originalName'] == 'clip.mp4' and info['bytes'] > 65536, info
     ok(f'{w}px: Upload: the video went up in pieces (resumable), the sound in one go; both 0:03')
     await shot(page, f'media-upload-{tag}.png')
+    # 0.24.0: subtitles + chapters on the video (through the API; the sound gets its chapters in the page)
+    api('PUT', f'/images/{vid}/tracks/en', {'lang': 'en', 'label': 'English', 'text': 'WEBVTT\n\n00:00.000 --> 00:03.000\nHello from e2e\n'})
+    api('PUT', f'/images/{vid}/tracks/chapters', {'kind': 'chapters', 'chapters': [{'start': 0, 'title': 'Start'}, {'start': 1.5, 'title': 'Middle part'}]})
+    api('PUT', f'/images/{aud}/tracks/hi', {'lang': 'hi', 'label': 'Hindi', 'text': '1\n00:00:00,000 --> 00:00:03,000\nNamaste e2e\n'})
 
     # ---- the video's page: a player with its poster; it plays
     await page.goto(f'{BASE}/admin/images/{vid}')
@@ -163,6 +167,29 @@ async def run(p, view):
     assert await video.evaluate('v => v.muted'), 'm does not mute'
     await page.keyboard.press('m')
     await expect(page.locator('[data-testid=video-bar]')).to_have_attribute('aria-valuemax', '3')
+    # 0.24.0: chapters on the timeline + their list, subtitles drawn by the player (c, the CC menu)
+    await expect(page.locator('[data-testid=chapter-mark]')).to_have_count(1)
+    await player.hover()
+    await page.locator('[data-testid=video-chapters]').click()
+    await page.locator('[data-testid=chapter-1]').click()
+    assert 1.4 < await video.evaluate('v => v.currentTime') < 1.6, 'the chapter list does not jump'
+    if not phone:
+        await expect(page.locator('[data-testid=video-chapter]')).to_have_text('Middle part')
+    await expect(page.locator('[data-testid=video-captions]')).to_have_count(0)
+    await player.focus()
+    await page.keyboard.press('c')
+    await expect(page.locator('[data-testid=video-captions]')).to_have_text('Hello from e2e')
+    await player.hover()
+    await page.locator('[data-testid=video-cc]').click()
+    await page.locator('[data-testid=cc-off]').click()
+    await expect(page.locator('[data-testid=video-captions]')).to_have_count(0)
+    await page.locator('[data-testid=video-cc]').click()
+    await page.locator('[data-testid=cc-en]').click()
+    await expect(page.locator('[data-testid=video-captions]')).to_have_text('Hello from e2e')
+    await expect(page.locator('[data-testid=track-en]')).to_contain_text('English')
+    await expect(page.locator('[data-testid=track-chapters]')).to_be_visible()
+    ok(f'{w}px: video: chapter mark + list (jumps to 1.5 s), subtitles with c and the CC menu, the tracks card')
+    await shot(page, f'media-tracks-{tag}.png')
     # 0.22.0: the hover picture comes from one sheet of timeline pictures (fl_sprite + its WebVTT)
     bar = page.locator('[data-testid=video-bar]')
     box = await bar.bounding_box()
@@ -233,13 +260,49 @@ async def run(p, view):
     await page.unroute('**/api/v1/media/jobs?list=true')
     ok(f'{w}px: Video jobs page shows a running ("active") job with its progress bar')
 
-    # ---- the sound's page: waveform + audio player
+    # ---- the sound's page (0.24.0): our audio player, the waveform (data from fl_waveform,f_json) is the scrub bar
     await page.goto(f'{BASE}/admin/images/{aud}')
-    wave = page.locator('.preview img[alt=Waveform]')
-    await expect(wave).to_be_visible()
-    await loaded(wave)
-    await expect(page.locator('.preview audio')).to_have_count(1)
-    ok(f'{w}px: sound page: waveform picture and an audio player')
+    ap = page.locator('[data-testid=audio-player]')
+    await expect(ap).to_be_visible()
+    await expect(page.locator('[data-testid=audio-wave]')).to_have_attribute('data-peaks', 'ready', timeout=30000)
+    canvas = page.locator('[data-testid=audio-waveform]')
+    assert await canvas.evaluate('c => c.width > 0 && c.height > 0'), 'the waveform is not drawn'
+    painted = await canvas.evaluate('c => { const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n++; return n; }')
+    assert painted > 100, painted
+    audio = page.locator('[data-testid=audio-element]')
+    for _ in range(100):
+        if await audio.evaluate('a => a.readyState >= 1'):
+            break
+        await page.wait_for_timeout(100)
+    wb = await page.locator('[data-testid=audio-wave]').bounding_box()
+    await page.mouse.click(wb['x'] + wb['width'] * 0.5, wb['y'] + wb['height'] / 2)
+    t = await audio.evaluate('a => a.currentTime')
+    assert 1.2 < t < 1.8, t
+    await page.locator('[data-testid=audio-play]').click()
+    for _ in range(60):
+        if await audio.evaluate('a => !a.paused'):
+            break
+        await page.wait_for_timeout(100)
+    assert await audio.evaluate('a => !a.paused'), 'the sound does not play'
+    await page.locator('[data-testid=audio-play]').click()
+    ok(f'{w}px: sound page: audio player, the waveform drawn from data, a click on it jumps, play / pause')
+    # subtitles (SubRip sent through the API) and chapters typed in the page
+    await page.locator('[data-testid=audio-cc]').click()
+    await page.locator('[data-testid=audio-cc-hi]').click()
+    await expect(page.locator('[data-testid=audio-caption]')).to_have_text('Namaste e2e')
+    await page.locator('[data-testid=add-chapters]').click()
+    await page.locator('[data-testid=chapters-text]').fill('0:00 Pehla\n0:01.5 Doosra')
+    await page.locator('[data-testid=chapters-save]').click()
+    await expect(page.locator('[data-testid=track-chapters]')).to_be_visible()
+    await expect(page.locator('[data-testid=audio-chapters]')).to_be_visible()
+    await page.locator('[data-testid=audio-chapters]').click()
+    await page.locator('[data-testid=audio-chapter-1]').click()
+    await expect(page.locator('[data-testid=audio-time]')).to_contain_text('0:01')
+    if not phone:
+        await expect(page.locator('[data-testid=audio-chapter]')).to_have_text('Doosra')
+    got = api('GET', f'/images/{aud}/tracks/chapters')
+    assert [c['title'] for c in got['chapters']] == ['Pehla', 'Doosra'], got
+    ok(f'{w}px: sound page: Hindi subtitles under the wave, chapters typed in the page are saved and jump')
     await shot(page, f'media-audio-{tag}.png')
 
     # ---- Library: kind filter, poster tiles with the length
@@ -277,6 +340,11 @@ async def run(p, view):
     assert [a['id'] for a in assets] == [vid, 'pic-e2e'], assets
     v, pic = assets
     assert v['kind'] == 'video' and v['duration'] == 3000 and '/w_160,f_mp4/' in v['derivedUrl'], v
+    # 0.24.0: the site gets the subtitles, the chapters and the waveform data too
+    assert [t['lang'] for t in v['subtitles']] == ['en'] and v['subtitles'][0]['default'] is True, v
+    assert urllib.request.urlopen(v['subtitles'][0]['url']).read().startswith(b'WEBVTT'), v
+    assert json.load(urllib.request.urlopen(v['chaptersJsonUrl']))['chapters'][1]['title'] == 'Middle part', v
+    assert '/fl_waveform,f_json/' in v['waveformUrl'], v
     assert pic['kind'] == 'image' and '/s--' in pic['secureUrl'] and '/w_300,f_webp/' in pic['derivedUrl'], pic  # private: signed
     for u in (v['derivedUrl'], pic['secureUrl'], pic['derivedUrl']):
         assert urllib.request.urlopen(u).status == 200, u
