@@ -32,6 +32,8 @@
 
 #include <atomic>
 #include <coroutine>
+#include <deque>
+#include <mutex>
 #include <chrono>
 #include <set>
 
@@ -67,42 +69,111 @@ struct Found {
     std::optional<std::string> path;  // local file: zero-copy sendFile
 };
 
-// counts running transforms; a Slot gives its place back however the request ends
-class Slots {
+// 0.28.0: the render slots are a first-come, first-served line. Before, a waiting request looked for
+// a free slot every 20 ms: a slot that came free sat unused for up to 20 ms, and an unlucky request
+// could lose every look to newer ones until TRANSFORM_QUEUE_TIMEOUT gave it a 503 (the comparison
+// test: 77 renders/s, 9x 503, p95 811 ms). Now the slot goes straight to the oldest waiting request,
+// on its own event loop, the moment a render ends.
+class Slots : public std::enable_shared_from_this<Slots> {
   public:
     explicit Slots(int max) : max_(max) {}
     class Slot {
       public:
-        explicit Slot(std::atomic<int> *n) : n_(n) {}
-        Slot(Slot &&o) noexcept : n_(o.n_) { o.n_ = nullptr; }
+        explicit Slot(std::shared_ptr<Slots> s) : s_(std::move(s)) {}
+        Slot(Slot &&o) noexcept : s_(std::move(o.s_)) {}
         Slot &operator=(Slot &&o) noexcept {
             if (this != &o) {
-                if (n_) n_->fetch_sub(1);
-                n_ = o.n_;
-                o.n_ = nullptr;
+                if (s_) s_->release();
+                s_ = std::move(o.s_);
             }
             return *this;
         }
         Slot(const Slot &) = delete;
         Slot &operator=(const Slot &) = delete;
         ~Slot() {
-            if (n_) n_->fetch_sub(1);
+            if (s_) s_->release();
         }
 
       private:
-        std::atomic<int> *n_;
+        std::shared_ptr<Slots> s_;
     };
+
     std::optional<Slot> tryTake() {
-        if (inUse_.fetch_add(1) >= max_) {
-            inUse_.fetch_sub(1);
-            return std::nullopt;
-        }
-        return Slot(&inUse_);
+        std::lock_guard<std::mutex> lk(m_);
+        if (inUse_ >= max_ || !waiting_.empty()) return std::nullopt;
+        inUse_++;
+        return Slot(shared_from_this());
     }
 
+    // co_await slots->take(loop, timeout): a slot, or nothing when none came free in time
+    struct Waiter {
+        trantor::EventLoop *loop = nullptr;
+        std::coroutine_handle<> h;
+        bool done = false, granted = false;
+        trantor::TimerId timer{};
+    };
+    struct Take {
+        std::shared_ptr<Slots> s;
+        trantor::EventLoop *loop;
+        std::chrono::milliseconds timeout;
+        std::shared_ptr<Waiter> w = std::make_shared<Waiter>();
+        bool fast = false;
+        bool await_ready() {
+            std::lock_guard<std::mutex> lk(s->m_);
+            if (s->inUse_ < s->max_ && s->waiting_.empty()) {
+                s->inUse_++;
+                fast = true;
+            }
+            return fast || !loop || timeout.count() <= 0;
+        }
+        void await_suspend(std::coroutine_handle<> h) {
+            w->loop = loop;
+            w->h = h;
+            std::lock_guard<std::mutex> lk(s->m_);
+            s->waiting_.push_back(w);
+            auto weak = std::weak_ptr<Slots>(s);
+            auto wp = w;
+            // runs on this loop, after await_suspend returned: the lock is free again by then
+            w->timer = loop->runAfter(timeout.count() / 1000.0, [weak, wp] {
+                if (auto self = weak.lock()) {
+                    std::unique_lock<std::mutex> lk2(self->m_);
+                    if (wp->done) return;  // granted meanwhile: its resume is already queued
+                    wp->done = true;
+                    std::erase(self->waiting_, wp);
+                }
+                wp->h.resume();
+            });
+        }
+        std::optional<Slot> await_resume() {
+            if (fast || w->granted) return Slot(s);
+            return std::nullopt;
+        }
+    };
+    Take take(trantor::EventLoop *loop, std::chrono::milliseconds timeout) { return Take{shared_from_this(), loop, timeout}; }
+
   private:
+    void release() {
+        std::shared_ptr<Waiter> next;
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            if (waiting_.empty()) {
+                inUse_--;
+                return;
+            }
+            next = waiting_.front();  // the place goes over as it is: inUse_ stays the same
+            waiting_.pop_front();
+            next->done = next->granted = true;
+        }
+        next->loop->queueInLoop([next] {
+            next->loop->invalidateTimer(next->timer);
+            next->h.resume();
+        });
+    }
+
     int max_;
-    std::atomic<int> inUse_{0};
+    int inUse_ = 0;
+    std::mutex m_;
+    std::deque<std::shared_ptr<Waiter>> waiting_;
 };
 
 // f_auto: the best format this browser says it accepts
@@ -472,19 +543,14 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
     }
 
     // 3. make it: wait for a free slot (not forever), render, keep it
+    bool finished = false;
     try {
-        auto slot = ctx->slots->tryTake();
-        auto deadline = std::chrono::steady_clock::now() + ctx->queueTimeout;
-        trantor::EventLoop *loop = trantor::EventLoop::getEventLoopOfCurrentThread();
-        while (!slot && loop && std::chrono::steady_clock::now() < deadline) {
-            co_await drogon::sleepCoro(loop, 0.02);
-            slot = ctx->slots->tryTake();
-        }
+        auto slot = co_await ctx->slots->take(trantor::EventLoop::getEventLoopOfCurrentThread(), ctx->queueTimeout);
         if (!slot) throw express::HttpError(503, "Server busy, try again").header("Retry-After", "1");
 
         auto storageKey = rec->storageKey;
         auto mediaRec = *rec;
-        auto out = co_await express::offload(pools::render(), [store, cache, storageKey, key, imageId, t, outFormat, maxDim, layerRecs, poster, mediaRec] {
+        auto out = co_await express::offload(pools::render(), [store, cache, storageKey, t, outFormat, maxDim, layerRecs, poster, mediaRec] {
             std::optional<std::string> original;
             if (poster) original = mediaPicture(*store, mediaRec, *poster);
             else original = store->get(storageKey);
@@ -497,21 +563,35 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
             }
             auto bytes = std::make_shared<const std::string>(renderHttp(*original, t, *outFormat, maxDim, &layerImages));
             cache->countRender();
-            try {
-                cache->store(key, imageId, *bytes);
-            } catch (const std::exception &e) {
-                // a full disk must not break image delivery: serve it, just don't keep it
-                std::fprintf(stderr, "⚠️  cache: could not keep %s: %s\n", key.c_str(), e.what());
-            }
             return bytes;
         });
+        slot.reset();  // the next render in line starts now, not after this answer is sent
+        // 0.28.0: keeping the result (a file + a database row) is quick work: it no longer holds a
+        // render thread (about 6% more renders a second in the cache-miss test). The finished flight
+        // stays until the result is kept, so a request that comes in meanwhile gets these bytes
+        // instead of making them again.
         flight->finish(out, nullptr);
-        flights->leave(key);
+        finished = true;
+        if (cache->enabled()) {
+            express::pool().post([cache, flights, key, imageId, out] {
+                try {
+                    cache->store(key, imageId, *out);
+                } catch (const std::exception &e) {
+                    // a full disk must not break image delivery: serve it, just don't keep it
+                    std::fprintf(stderr, "⚠️  cache: could not keep %s: %s\n", key.c_str(), e.what());
+                }
+                flights->leave(key);
+            });
+        } else {
+            flights->leave(key);
+        }
         imageHeaders(res, caching, mime, "MISS");
         res.send(std::string(*out));
     } catch (...) {
-        flight->finish(nullptr, std::current_exception());
-        flights->leave(key);
+        if (!finished) {  // after finish() the flight is already handed on (see above)
+            flight->finish(nullptr, std::current_exception());
+            flights->leave(key);
+        }
         throw;
     }
 }

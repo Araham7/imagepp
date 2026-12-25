@@ -142,8 +142,10 @@ Behaviour:
   their hints (the page must send `Accept-CH: Sec-CH-Width, Sec-CH-DPR` for browsers to send them).
 - Parsing is strict: unknown or repeated parameters, `w_020`, `w_0` or values over the limit → **400**.
   A result larger than `MAX_TRANSFORM_DIMENSION` on any side (e.g. `w_2500` on a very tall image) → **400**.
-- At most `TRANSFORM_CONCURRENCY` transforms run at once. A request waits up to
-  `TRANSFORM_QUEUE_TIMEOUT` ms for a free slot, then gets **503** with `Retry-After: 1`.
+- At most `TRANSFORM_CONCURRENCY` transforms run at once (default since 0.28.0: two per CPU core). A
+  request waits in line, first come first served, up to `TRANSFORM_QUEUE_TIMEOUT` ms for a free slot,
+  then gets **503** with `Retry-After: 1`. A slot that comes free goes straight to the oldest request in
+  line (0.28.0; before, waiting requests looked every 20 ms, which left cores idle and gave some 503s).
 - Since 0.25.0 transforms run on their own `render` pool (`TRANSFORM_CONCURRENCY` threads) and uploads
   on an `upload` pool (`UPLOAD_CONCURRENCY` threads), both Express++ 0.6.0 worker pools. Cache hits,
   database reads and the API keep the default pool, so they stay fast while renders or video uploads
@@ -151,7 +153,9 @@ Behaviour:
   win over these settings; `GET /api/v1/system` shows the pools (`pools`).
 - Since 0.26.0 one transform can also use several libvips threads (`LIBVIPS_THREADS`), but only on the
   fixed libvips from **https://github.com/Araham7/libvips/tree/fix-threadpool-stop-race**, which the
-  Docker image has: [Multi-threaded libvips](#multi-threaded-libvips).
+  Docker image has: [Multi-threaded libvips](#multi-threaded-libvips). Since 0.28.0 the threads are
+  shared out: one request alone gets all of them, a busy server gives each render one (CPU cores /
+  renders running, at most `LIBVIPS_THREADS`), so threads never fight over the cores.
 
 ## Animated images
 
@@ -1287,7 +1291,7 @@ flowchart LR
 | `LIBVIPS_THREADS` | |
 |---|---|
 | `1` (default) | one libvips thread per image: safe with any libvips |
-| `auto` | one per CPU core on the fixed libvips, 1 on any other (the Docker image's setting) |
+| `auto` | one per CPU core on the fixed libvips, 1 on any other (the Docker image's setting). Since 0.28.0 this is the most: each image gets cores / renders running |
 | `2` … `64` | that many; on an unfixed libvips the server prints a warning at startup |
 
 The startup log says which libvips it is (`threadpool fix yes`, `4 libvips threads each`), and
@@ -1334,10 +1338,22 @@ your own server):
 |---|---|
 | real users (a click every 0.5–1.5 s, mixed traffic) | **1,000** at once, p95 50 ms |
 | cached thumbnails | 6,600 req/s |
-| new transformations | ~90 renders/s |
+| new transformations | ~90 renders/s (0.28.0, comparison test below: 118 /s) |
 | image uploads | ~120–140 /s (0.27.0: 178 /s) |
 | HLS viewers | 4,000+, p95 43 ms |
 | API reads, SQLite (0.27.0) | 6,196 /s, p95 15 ms |
+
+**New transformations next to other image servers (0.28.0).** The same 4-core cloud computer, one
+server at a time, 16 connections asking for fill crops of random sizes (a new WebP every request,
+the same sizes for every server), 40 s each:
+
+| server | renders / s | p95 | 503 |
+|---|---|---|---|
+| **imagepp 0.28.0** | **118** | **186 ms** | 0 |
+| imgproxy 4 (official image) | 103 | 225 ms | 0 |
+| imaginary 1.2.4 | 93 | 275 ms | 0 |
+| imagepp 0.27.0 | 70 | 918 ms | 13 |
+| Thumbor 7.7.7 (4 processes) | 65 | 409 ms | 0 |
 
 The ~20-minute hard test (`loadtest/hard.sh`: every feature at a heavy load on one server that runs the
 whole time) on 0.27.0: no crash and no 500 in 23 minutes, 6,000 real users served (4 % planned 503
@@ -1365,8 +1381,8 @@ whole time) on 0.27.0: no crash and no 500 in 23 minutes, 6,000 real users serve
 | `MAX_UPLOAD_SIZE` | `5mb`                | biggest upload                                    |
 | `MAX_DIMENSION`   | `8000`               | biggest width / height in pixels                  |
 | `MAX_TRANSFORM_DIMENSION` | `2500`       | largest `w_` / `h_` and largest result side       |
-| `TRANSFORM_CONCURRENCY` | `0` (= cores)  | transforms running at once                        |
-| `TRANSFORM_QUEUE_TIMEOUT` | `2000`       | ms a request waits for a free slot before 503     |
+| `TRANSFORM_CONCURRENCY` | `0` (= 2 x cores) | transforms running at once (0.28.0; was cores) |
+| `TRANSFORM_QUEUE_TIMEOUT` | `2000`       | ms a request waits in line for a free slot before 503 (first come, first served) |
 | `UPLOAD_CONCURRENCY` | `0` (= cores, min 2) | threads for upload work (checks, video ingest, URL fetch) |
 | `LIBVIPS_THREADS` | `1` (Docker: `auto`) | libvips threads per image; above 1 needs the [fixed libvips](#multi-threaded-libvips) |
 | `MEMORY_TRIM_SECONDS` | `10`             | how often free memory goes back to the system when no work waits (0.27.0); `0` = never |

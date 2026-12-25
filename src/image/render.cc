@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <atomic>
 #include <cstdint>
+#include <thread>
 
 #include "ai/ai.hpp"
 #include "image/faces.hpp"
@@ -14,6 +16,14 @@
 namespace imagepp::image {
 
 namespace {
+
+std::atomic<int> rendersRunning{0};
+struct RenderTurn {
+    RenderTurn() { rendersRunning.fetch_add(1); }
+    ~RenderTurn() { rendersRunning.fetch_sub(1); }
+    RenderTurn(const RenderTurn &) = delete;
+    RenderTurn &operator=(const RenderTurn &) = delete;
+};
 
 vipspp::Color hexColor(const std::string &hex, vipspp::Color fallback) {
     if (hex.empty()) return fallback;
@@ -253,8 +263,16 @@ void finish(vipspp::Image &img, const Transform &t, vipspp::Format format, int m
 
 }  // namespace
 
+int threadsPerImage() {
+    static const int cores = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    int most = std::max(1, mediaOptions().libvipsThreads);
+    if (most == 1) return 1;
+    return std::clamp(cores / std::max(1, rendersRunning.load()), 1, most);
+}
+
 std::string render(std::string_view original, const Transform &t, vipspp::Format format, int maxDim, RenderStats *stats,
                    const LayerImages *layers) {
+    RenderTurn turn;
     const auto &mo = mediaOptions();
     vipspp::LoadOptions base = baseLoadOptions();
     vipspp::Info in = vipspp::metadata(original, base);  // throws for a PDF when PDFs are switched off
@@ -297,6 +315,7 @@ std::string render(std::string_view original, const Transform &t, vipspp::Format
     vipspp::LoadOptions lo = base;
     lo.allPages = animate;
     auto img = vipspp::Image::load(original, lo);
+    img.threads(threadsPerImage());  // also for the centre fill crop, which resize() makes right away
 
     // faces, when asked for and a detector exists
     std::vector<Face> faces;
@@ -393,7 +412,7 @@ std::string render(std::string_view original, const Transform &t, vipspp::Format
             throw RenderLimitError("the result would have " + std::to_string(out) + " pixels in all frames; the limit is " +
                                    std::to_string(mo.maxAnimationPixels));
     }
-    return img.toBuffer();
+    return img.threads(threadsPerImage()).toBuffer();  // the load may have changed meanwhile
 }
 
 std::string initialsOf(const std::string &name) {
