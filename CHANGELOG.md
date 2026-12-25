@@ -6,6 +6,17 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-25 — fl_accurate faster
+
+### Changed
+- `fl_accurate` is about 25% faster under load (71 -> 88 renders a second, 16 connections, the same
+  random fill crops) and about 1.7x faster for one picture (64 -> 35 ms for a 300x200 crop of a
+  1920x1280 photo), with vipspp 0.7.1: the JPEG is decoded at a smaller size where at least 2x of
+  scaling is left, and linear light is kept as 16-bit numbers instead of floats. Accuracy stays the
+  same (against a linear-light reference: SSIM 0.960, colour error 3.17 dE; Thumbor 0.946 / 3.94,
+  imaginary 0.944 / 3.97, imgproxy 0.935 / 4.21). The default path doesn't change.
+- Needs vipspp 0.7.1 (`find_package(vipspp 0.7.1)`; the Docker image pins vipspp `5d4a9d3`).
+
 ## [0.29.0] - 2026-12-25 — fl_accurate: more accurate than imgproxy, imaginary and Thumbor
 
 ### Added
