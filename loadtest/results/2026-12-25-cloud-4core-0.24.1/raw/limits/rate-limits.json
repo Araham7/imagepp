@@ -1,0 +1,23 @@
+{
+  "scenario": "rate-limits",
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": "0-2",
+    "loaderCores": "3"
+  },
+  "uploads": {
+    "sent": 70,
+    "first429": 61,
+    "codes": {
+      "201": 60,
+      "429": 10
+    }
+  },
+  "tusCreatesAfterUploadLimit": {
+    "201": 20
+  }
+}

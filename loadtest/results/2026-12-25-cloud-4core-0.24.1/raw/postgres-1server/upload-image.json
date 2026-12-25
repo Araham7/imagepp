@@ -1,0 +1,293 @@
+{
+  "scenario": "upload-image",
+  "about": "POST /api/v1/upload: a 1920x1280 JPEG (~0.4 MB), metadata stripped, stored, indexed",
+  "label": "postgres-1server",
+  "bases": [
+    "http://127.0.0.1:4000"
+  ],
+  "slo": 1000,
+  "stopP95": 5000,
+  "stopErrors": 5,
+  "secondsPerStep": 20,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": "0-2",
+    "loaderCores": "3"
+  },
+  "at": "2026-12-25T03:09:07.163Z",
+  "smooth": {
+    "vus": 64,
+    "bestRps": 141.2,
+    "atVus": 64,
+    "p95": 488.8
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 1,
+      "seconds": 20,
+      "requests": 857,
+      "rps": 42.9,
+      "okPerSec": 42.9,
+      "errPct": 0,
+      "p50": 22.6,
+      "p90": 25.5,
+      "p95": 27.2,
+      "p99": 29.3,
+      "max": 86.1,
+      "mbPerSec": 0.03,
+      "codes": {
+        "201": 857
+      },
+      "errors": {},
+      "loaderCpu": 7.1,
+      "wallSeconds": 23,
+      "server": {
+        "cpuAvg": 71.4,
+        "cpuMax": 74,
+        "rssMaxMB": 79.2,
+        "rssEndMB": 79.2,
+        "threads": 22,
+        "fds": 32
+      },
+      "smooth": true
+    },
+    {
+      "vus": 2,
+      "seconds": 20,
+      "requests": 1530,
+      "rps": 76.5,
+      "okPerSec": 76.5,
+      "errPct": 0,
+      "p50": 25.4,
+      "p90": 29.5,
+      "p95": 30.7,
+      "p99": 33.9,
+      "max": 117.2,
+      "mbPerSec": 0.05,
+      "codes": {
+        "201": 1530
+      },
+      "errors": {},
+      "loaderCpu": 9.5,
+      "wallSeconds": 23,
+      "server": {
+        "cpuAvg": 136.4,
+        "cpuMax": 141.9,
+        "rssMaxMB": 84.2,
+        "rssEndMB": 84.2,
+        "threads": 26,
+        "fds": 35
+      },
+      "smooth": true
+    },
+    {
+      "vus": 4,
+      "seconds": 20,
+      "requests": 2573,
+      "rps": 128.6,
+      "okPerSec": 128.6,
+      "errPct": 0,
+      "p50": 30.3,
+      "p90": 37.2,
+      "p95": 39.5,
+      "p99": 47.6,
+      "max": 141.7,
+      "mbPerSec": 0.08,
+      "codes": {
+        "201": 2573
+      },
+      "errors": {},
+      "loaderCpu": 11.9,
+      "wallSeconds": 23,
+      "server": {
+        "cpuAvg": 212.1,
+        "cpuMax": 217.4,
+        "rssMaxMB": 91.1,
+        "rssEndMB": 91.1,
+        "threads": 32,
+        "fds": 40
+      },
+      "smooth": true
+    },
+    {
+      "vus": 8,
+      "seconds": 20,
+      "requests": 2754,
+      "rps": 137.7,
+      "okPerSec": 137.7,
+      "errPct": 0,
+      "p50": 56.7,
+      "p90": 66.9,
+      "p95": 71,
+      "p99": 108.8,
+      "max": 164.1,
+      "mbPerSec": 0.09,
+      "codes": {
+        "201": 2754
+      },
+      "errors": {},
+      "loaderCpu": 11.2,
+      "wallSeconds": 23.1,
+      "server": {
+        "cpuAvg": 221.9,
+        "cpuMax": 230.2,
+        "rssMaxMB": 96,
+        "rssEndMB": 95.6,
+        "threads": 32,
+        "fds": 48
+      },
+      "smooth": true
+    },
+    {
+      "vus": 16,
+      "seconds": 20,
+      "requests": 2702,
+      "rps": 135.1,
+      "okPerSec": 135.1,
+      "errPct": 0,
+      "p50": 116,
+      "p90": 131.4,
+      "p95": 138.6,
+      "p99": 196.4,
+      "max": 231.6,
+      "mbPerSec": 0.09,
+      "codes": {
+        "201": 2702
+      },
+      "errors": {},
+      "loaderCpu": 11.4,
+      "wallSeconds": 23.1,
+      "server": {
+        "cpuAvg": 221.7,
+        "cpuMax": 230.8,
+        "rssMaxMB": 106.7,
+        "rssEndMB": 106.7,
+        "threads": 32,
+        "fds": 65
+      },
+      "smooth": true
+    },
+    {
+      "vus": 32,
+      "seconds": 20,
+      "requests": 2765,
+      "rps": 138.3,
+      "okPerSec": 138.3,
+      "errPct": 0,
+      "p50": 229.1,
+      "p90": 251.7,
+      "p95": 259,
+      "p99": 285.6,
+      "max": 312.3,
+      "mbPerSec": 0.09,
+      "codes": {
+        "201": 2765
+      },
+      "errors": {},
+      "loaderCpu": 11.8,
+      "wallSeconds": 23.2,
+      "server": {
+        "cpuAvg": 223.9,
+        "cpuMax": 229,
+        "rssMaxMB": 125.7,
+        "rssEndMB": 125.5,
+        "threads": 32,
+        "fds": 96
+      },
+      "smooth": true
+    },
+    {
+      "vus": 64,
+      "seconds": 20,
+      "requests": 2824,
+      "rps": 141.2,
+      "okPerSec": 141.2,
+      "errPct": 0,
+      "p50": 451.1,
+      "p90": 476.2,
+      "p95": 488.8,
+      "p99": 512.8,
+      "max": 534.7,
+      "mbPerSec": 0.09,
+      "codes": {
+        "201": 2824
+      },
+      "errors": {},
+      "loaderCpu": 13.6,
+      "wallSeconds": 23.4,
+      "server": {
+        "cpuAvg": 225.5,
+        "cpuMax": 231.2,
+        "rssMaxMB": 164.5,
+        "rssEndMB": 164.4,
+        "threads": 32,
+        "fds": 161
+      },
+      "smooth": true
+    },
+    {
+      "vus": 128,
+      "seconds": 20,
+      "requests": 2784,
+      "rps": 139.2,
+      "okPerSec": 139.2,
+      "errPct": 0,
+      "p50": 900.6,
+      "p90": 972.4,
+      "p95": 1020.5,
+      "p99": 1289.2,
+      "max": 1314.7,
+      "mbPerSec": 0.09,
+      "codes": {
+        "201": 2784
+      },
+      "errors": {},
+      "loaderCpu": 14.4,
+      "wallSeconds": 23.9,
+      "server": {
+        "cpuAvg": 220.8,
+        "cpuMax": 232,
+        "rssMaxMB": 240.9,
+        "rssEndMB": 240.8,
+        "threads": 32,
+        "fds": 288
+      },
+      "smooth": false
+    },
+    {
+      "vus": 256,
+      "seconds": 20,
+      "requests": 2837,
+      "rps": 141.9,
+      "okPerSec": 141.9,
+      "errPct": 0,
+      "p50": 1776.4,
+      "p90": 1879.1,
+      "p95": 2177.1,
+      "p99": 2200.6,
+      "max": 2214.2,
+      "mbPerSec": 0.09,
+      "codes": {
+        "201": 2837
+      },
+      "errors": {},
+      "loaderCpu": 18.1,
+      "wallSeconds": 24.8,
+      "server": {
+        "cpuAvg": 221.1,
+        "cpuMax": 233.2,
+        "rssMaxMB": 393.7,
+        "rssEndMB": 340,
+        "threads": 32,
+        "fds": 545
+      },
+      "smooth": false
+    }
+  ]
+}

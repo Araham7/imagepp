@@ -1,0 +1,119 @@
+{
+  "scenario": "upload-same-file",
+  "about": "POST /api/v1/upload of the SAME JPEG again and again (ON_DUPLICATE=allow): every upload looks up all earlier copies",
+  "label": "sqlite",
+  "bases": [
+    "http://127.0.0.1:4000"
+  ],
+  "slo": 1000,
+  "stopP95": 5000,
+  "stopErrors": 5,
+  "secondsPerStep": 20,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": "0-2",
+    "loaderCores": "3"
+  },
+  "at": "2026-12-25T03:53:20.602Z",
+  "smooth": {
+    "vus": 16,
+    "bestRps": 67.1,
+    "atVus": 4,
+    "p95": 96.2
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 1,
+      "seconds": 20,
+      "requests": 1150,
+      "rps": 57.5,
+      "okPerSec": 57.5,
+      "errPct": 0,
+      "p50": 17,
+      "p90": 18.7,
+      "p95": 19.1,
+      "p99": 22.9,
+      "max": 26.2,
+      "mbPerSec": 0.84,
+      "codes": {
+        "201": 1150
+      },
+      "errors": {},
+      "loaderCpu": 6.5,
+      "wallSeconds": 23,
+      "server": {
+        "cpuAvg": 92.8,
+        "cpuMax": 95,
+        "rssMaxMB": 86.6,
+        "rssEndMB": 86.6,
+        "threads": 21,
+        "fds": 30
+      },
+      "smooth": true
+    },
+    {
+      "vus": 4,
+      "seconds": 20,
+      "requests": 1342,
+      "rps": 67.1,
+      "okPerSec": 67.1,
+      "errPct": 0,
+      "p50": 49.1,
+      "p90": 91.8,
+      "p95": 96.2,
+      "p99": 101.3,
+      "max": 114.6,
+      "mbPerSec": 2.78,
+      "codes": {
+        "201": 1342
+      },
+      "errors": {},
+      "loaderCpu": 5.8,
+      "wallSeconds": 23.1,
+      "server": {
+        "cpuAvg": 141.8,
+        "cpuMax": 146.1,
+        "rssMaxMB": 104.1,
+        "rssEndMB": 104.1,
+        "threads": 22,
+        "fds": 34
+      },
+      "smooth": true
+    },
+    {
+      "vus": 16,
+      "seconds": 20,
+      "requests": 1050,
+      "rps": 52.5,
+      "okPerSec": 52.5,
+      "errPct": 0,
+      "p50": 301.2,
+      "p90": 392.4,
+      "p95": 417,
+      "p99": 471.9,
+      "max": 588.5,
+      "mbPerSec": 3.48,
+      "codes": {
+        "201": 1050
+      },
+      "errors": {},
+      "loaderCpu": 5.2,
+      "wallSeconds": 23.3,
+      "server": {
+        "cpuAvg": 140.8,
+        "cpuMax": 143.1,
+        "rssMaxMB": 118.3,
+        "rssEndMB": 112.5,
+        "threads": 22,
+        "fds": 45
+      },
+      "smooth": true
+    }
+  ]
+}

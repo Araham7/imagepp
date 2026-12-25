@@ -1256,6 +1256,28 @@ repeat request with `If-None-Match` gets **304**.
 
 Ids are 16 random base64url characters (96 bits): they cannot be guessed or counted.
 
+## Load testing
+
+`loadtest/` has a load test for every part of imagepp (delivery, the cache, renders, uploads, the API,
+signed URLs, video Range / HLS / jobs, resumable uploads, a mix of real users, rate limits, PostgreSQL +
+Redis with two servers). Each scenario starts at 1 virtual user and goes up until imagepp breaks:
+
+```bash
+loadtest/run-all.sh --bin build-release/imagepp     # a Release build; ~2 hours, --quick ~10 minutes
+```
+
+First results, on a 4-core cloud computer (imagepp on 3 cores, over localhost; see
+[loadtest/RESULTS.md](loadtest/RESULTS.md) for every number, the bugs it found and how to run it on
+your own server):
+
+| | smooth (p95 under target, < 1 % errors) |
+|---|---|
+| real users (a click every 0.5–1.5 s, mixed traffic) | **1,000** at once, p95 50 ms |
+| cached thumbnails | 6,600 req/s |
+| new transformations | ~90 renders/s |
+| image uploads | ~120–140 /s |
+| HLS viewers | 4,000+, p95 43 ms |
+
 ## Configuration (`.env`)
 
 | Variable          | Default              | What it does                                      |

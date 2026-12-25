@@ -1,0 +1,22 @@
+🗄️  Storage: local (/tmp/imagepp-load.lhfliN/jobs1/storage)
+📇 Metadata: sqlite (/tmp/imagepp-load.lhfliN/jobs1/imagepp.db)
+🎞️  Animated GIF / WebP: up to 300 frames; PDF: off
+🎬 Video encoder: cpu (libx264), no GPU or hardware encoder found
+🎬 Video: on, audio: on (up to 500mb, 3600 s; 1 job(s) at once, queue in memory)
+🗑️  Trash: deleted images can be restored for 30 days; 10 older versions kept per image
+🗃️  Cache: on, up to 2gb (checked every 300 s)
+🎨 Transforms: vipspp 0.4.1 on libvips 8.15.1 (AVIF yes), up to 4 at once
+🧵 Worker pools: render 4, upload 2, quick work (cache, database, API) 4 threads
+💧 Watermarks: 0 saved
+🧑 Faces: OpenCV detector (g_face, g_faces)
+🔑 /api/v1 needs a key: root API_KEY or an app (appId:secret)
+🔏 Apps + signing: on; signed delivery: off
+🧽 Originals: GPS/EXIF/XMP removed on upload (lossless); audit log: on
+🪝 Webhooks: 0 endpoint(s)
+🛡️  Moderation: off (presets may still ask for it)
+🤖 AI (./models): tags no, text yes, moderation no, background removal no, enhance + object removal yes
+   models missing: run tools/fetch-models.sh ./models
+🧭 Dashboard: /admin (<repo>/admin); logins end after 30 min idle / 12 h; live events: on
+🖼️  imagepp 0.25.0 (production) on http://localhost:4000  —  health: /health
+20261225 04:25:29.477030 UTC 30257 WARN  SIGTERM signal received. - HttpAppFrameworkImpl.cc:181
+👋 bye

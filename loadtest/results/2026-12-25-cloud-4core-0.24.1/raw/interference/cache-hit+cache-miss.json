@@ -1,0 +1,128 @@
+{
+  "scenario": "cache-hit",
+  "about": "GET /img/w_400,f_webp/<id> that is already in the transform cache (X-Cache: HIT)",
+  "label": "interference",
+  "bases": [
+    "http://127.0.0.1:4000"
+  ],
+  "slo": 100,
+  "stopP95": 500,
+  "stopErrors": 5,
+  "secondsPerStep": 20,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": "0-2",
+    "loaderCores": "3"
+  },
+  "at": "2026-12-25T02:48:03.863Z",
+  "smooth": {
+    "vus": 64,
+    "bestRps": 1836.3,
+    "atVus": 64,
+    "p95": 59.4
+  },
+  "broke": null,
+  "background": {
+    "scenario": "cache-miss",
+    "vus": 16,
+    "requests": 6455,
+    "errPct": 0.5,
+    "codes": {
+      "200": 6423,
+      "503": 32
+    }
+  },
+  "steps": [
+    {
+      "vus": 1,
+      "seconds": 20,
+      "requests": 1228,
+      "rps": 61.4,
+      "okPerSec": 61.4,
+      "errPct": 0,
+      "p50": 13,
+      "p90": 36.5,
+      "p95": 43.9,
+      "p99": 53.6,
+      "max": 69.1,
+      "mbPerSec": 0.33,
+      "codes": {
+        "200": 1228
+      },
+      "errors": {},
+      "loaderCpu": 8.7,
+      "wallSeconds": 23,
+      "server": {
+        "cpuAvg": 281.1,
+        "cpuMax": 289,
+        "rssMaxMB": 251.6,
+        "rssEndMB": 251.6,
+        "threads": 30,
+        "fds": 46
+      },
+      "smooth": true
+    },
+    {
+      "vus": 16,
+      "seconds": 20,
+      "requests": 14392,
+      "rps": 719.6,
+      "okPerSec": 719.6,
+      "errPct": 0,
+      "p50": 20.1,
+      "p90": 44.4,
+      "p95": 50.6,
+      "p99": 59.7,
+      "max": 90.9,
+      "mbPerSec": 3.86,
+      "codes": {
+        "200": 14392
+      },
+      "errors": {},
+      "loaderCpu": 12.7,
+      "wallSeconds": 23,
+      "server": {
+        "cpuAvg": 283.5,
+        "cpuMax": 287.4,
+        "rssMaxMB": 250.6,
+        "rssEndMB": 250.6,
+        "threads": 29,
+        "fds": 61
+      },
+      "smooth": true
+    },
+    {
+      "vus": 64,
+      "seconds": 20,
+      "requests": 36738,
+      "rps": 1836.3,
+      "okPerSec": 1836.3,
+      "errPct": 0,
+      "p50": 34.3,
+      "p90": 54.9,
+      "p95": 59.4,
+      "p99": 69.7,
+      "max": 119.8,
+      "mbPerSec": 9.86,
+      "codes": {
+        "200": 36738
+      },
+      "errors": {},
+      "loaderCpu": 24,
+      "wallSeconds": 23.1,
+      "server": {
+        "cpuAvg": 281,
+        "cpuMax": 288,
+        "rssMaxMB": 251.6,
+        "rssEndMB": 250.5,
+        "threads": 30,
+        "fds": 109
+      },
+      "smooth": true
+    }
+  ]
+}
