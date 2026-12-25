@@ -46,6 +46,9 @@ struct Config {
     // (github.com/Araham7/libvips/tree/fix-threadpool-stop-race, used by the Docker image); 1 otherwise.
     std::string libvipsThreadsSetting = "1";
     int libvipsThreads = 1;            // the resolved number
+    // 0.27.0: memory goes back to the system after a burst (load test: 6,000 users left 1-1.7 GB behind)
+    int memoryTrimSeconds = 10;        // MEMORY_TRIM_SECONDS: malloc_trim() this often while quiet; 0 = never
+    int mallocArenas = 0;              // MALLOC_ARENAS: most glibc malloc arenas; 0 = imagepp's default
 
     // transform cache (Stage 3)
     bool cacheEnabled = true;

@@ -1,0 +1,61 @@
+{
+  "scenario": "hls-viewers",
+  "about": "HLS viewers: each VU plays the stream: master + variant playlist, then one segment per segment length (real-time playback)",
+  "label": "hls-viewers",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 500,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 40,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:16:28.751Z",
+  "smooth": {
+    "vus": 2000,
+    "bestRps": 499.9,
+    "atVus": 2000,
+    "p95": 14.7
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 2000,
+      "seconds": 40,
+      "requests": 19995,
+      "rps": 499.9,
+      "okPerSec": 499.9,
+      "errPct": 0,
+      "p50": 1.6,
+      "p90": 6.8,
+      "p95": 14.7,
+      "p99": 59.1,
+      "max": 95.9,
+      "mbPerSec": 379.06,
+      "codes": {
+        "200": 19995
+      },
+      "errors": {},
+      "loaderCpu": 29.5,
+      "wallSeconds": 46.1,
+      "server": {
+        "cpuAvg": 18.5,
+        "cpuMax": 55.9,
+        "rssMaxMB": 157.9,
+        "rssEndMB": 157.9,
+        "threads": 28,
+        "fds": 372
+      },
+      "smooth": true
+    }
+  ]
+}

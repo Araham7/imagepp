@@ -6,6 +6,55 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-25 — The last seven load-test problems fixed
+
+All seven items still open in `loadtest/RESULTS.md` after 0.26.1. Measured on the 4-core cloud computer
+(imagepp on 3 cores, the load tool on the 4th, Release build). New tests: `tests/fixes_api.sh` (11
+checks, also on PostgreSQL in CI) and `tests/fixes.test.cc`.
+
+### Fixed
+- **Memory stayed high after an overload** (open item 2): glibc keeps freed memory in its arenas, so
+  after 6,000 real users imagepp sat at ~1 GB although idle. A trimmer now gives free memory back
+  (`malloc_trim`) every `MEMORY_TRIM_SECONDS` (10) when nothing waits in the worker pools. 6,000 real
+  users for 40 s, then 60 s idle: **1.04 GB → 224 MB** (peak unchanged, ~1.6 GB: that is the work in
+  flight; throughput unchanged, 4,664 vs 4,612 op/s). `MALLOC_ARENAS` (new, default glibc's own) can
+  cap the arenas too, but 2 arenas halved the throughput, so it is off by default.
+- **`duplicateOf` grew without a limit** (open item 3): an upload of bytes that already exist lists
+  the oldest 10 copies, plus `duplicateCount` (all of them). Uploads of one file again and again:
+  28 /s after 3,000 copies → **216 /s after 8,600 copies**. `GET /api/v1/images/:id/duplicates` pages
+  (`limit` 100 by default, 500 at most, `offset`; `count` is still all of them).
+- **One global lock in resumable (tus) uploads** (open item 4): `gMutex` is gone. Each piece takes the
+  per-session file lock only (since 0.22.0), and the folder of old sessions is swept at most once a
+  minute by one thread instead of on every new session (each one read the whole folder). 5,000 new
+  sessions in a row: **62 → 7,452 /s**. Pieces themselves were not slowed by the lock on a local disk (~1.3 GB/s both); a
+  whole 16 MB tus upload is limited by its last step (ffprobe / ffmpeg on the upload pool): 3.6 (0.25.0)
+  → 5.0 files/s with 32 at once.
+- **Starting a resumable upload ignored `UPLOAD_RATE_LIMIT`** (open item 5): `POST /api/v1/uploads`
+  now counts as an upload; its last step (`POST /api/v1/upload` with only `upload=<id>`) is not
+  counted again, so one tus upload is one upload. After the 60th upload: 20 of 20 new sessions get 429
+  (before: all 20 were created).
+- **~40 ms extra on big file answers** (open item 6): Nagle + delayed ACK, confirmed (`LD_PRELOAD`
+  with `TCP_NODELAY` made it go away). Fixed in **Express++ 0.6.1** (`TCP_NODELAY` on the listeners;
+  Linux copies it to every connection). 0.4 MB original, one kept-alive client: p95 **42 → 1.4 ms**,
+  answers over 30 ms 31–65 of 500 → 0. imagepp now needs Express++ 0.6.1.
+- **SQLite listed big folders slowly** (open item 7): the cause was the index over `deleted_at` (every
+  live image has 0, but SQLite chose it), so each list and its total read every row. Now: an index
+  only for the trash, `images_folder_live (folder, deleted_at, created_at, id)` and `images_live`
+  for everything; a recursive folder is a range (`x/ <= folder < x0`) instead of `LIKE`; a page reads
+  its 20 ids from the index first. 49,000 images, 19,000 in the folder, 8 clients: exact folder
+  **31 → 1,288 lists/s**, with sub-folders 23 → 136 /s, all images (offset 500) 15 → 1,258 /s. The
+  load test's API reads: 200–570 → **6,196 /s**. PostgreSQL keeps `LIKE` (a locale collation does not
+  sort `/` bytewise). Note: on SQLite a recursive folder now matches case-sensitively, as on PostgreSQL.
+- **Video job results were noticed every 0.4 s** (open item 8): a finished (or failed) job now wakes
+  the requests waiting for it at once (`MediaJobs::whenSettled`); they still look again every 2 s for a
+  job that runs on another server of a cluster. A finished transcode reaches its request **~2 ms**
+  after the job ends (before: up to 400 ms, ~200 ms on average).
+
+### Hard test (about 23 minutes, every feature on one server that ran the whole time)
+`loadtest/hard.sh`, results in `loadtest/results/2026-12-25-cloud-4core-0.27.0-hard/`. No crash, **no
+500**, no dropped connection; the only errors were the planned 503 "busy" answers to new renders over
+capacity. Numbers in `loadtest/RESULTS.md`.
+
 ## [0.26.1] - 2026-12-25 — Uploads as fast as before the worker pools
 
 ### Fixed

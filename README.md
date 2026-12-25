@@ -24,7 +24,7 @@ Self-hosted image and video service in C++20 — Cloudinary-style uploads and UR
 ## Quick start
 
 ```bash
-# needs Express++, vipspp and bullmqpp installed (see CONTRIBUTING.md), plus libsqlite3-dev, libcurl and libqpdf-dev
+# needs Express++ 0.6.1+, vipspp 0.5.0+ and bullmqpp installed (see CONTRIBUTING.md), plus libsqlite3-dev, libcurl and libqpdf-dev
 # (optional: OpenCV for g_face; OpenCV dnn/photo + Tesseract for the AI features, tools/fetch-models.sh;
 #  ffmpeg for videos and sounds)
 cp .env.example .env
@@ -358,10 +358,13 @@ curl -H "Authorization: Bearer $API_KEY" "localhost:4000/api/v1/images?folder=us
   `anyTag=a,b`, `format`, `access`, `context.<key>=<value>`, `q` (id / file name), `hash`,
   `minWidth` `maxWidth` `minHeight` `maxHeight` `minBytes` `maxBytes` `createdAfter` `createdBefore`,
   `sort` (`created_at` `updated_at` `bytes` `width` `height` `id`), `order=asc`, `limit`, `offset`.
+  Folder names match case-sensitively, with and without `recursive` (on SQLite since 0.27.0, as on
+  PostgreSQL: `recursive=true` for `users` finds `users/42`, not `Users/42`).
 - **Duplicates**: every image has a SHA-256 `hash`. An upload of bytes that already exist answers
-  with `duplicateOf: [...]`; `onDuplicate=reuse` returns the existing image instead (200,
-  `reused: true`), `onDuplicate=reject` refuses (409). Default: `ON_DUPLICATE`.
-  `GET /api/v1/images/:id/duplicates`.
+  with `duplicateOf: [...]` (the oldest 10 copies) and `duplicateCount` (all of them, since 0.27.0);
+  `onDuplicate=reuse` returns the existing image instead (200, `reused: true`), `onDuplicate=reject`
+  refuses (409). Default: `ON_DUPLICATE`. All copies: `GET /api/v1/images/:id/duplicates?limit=100&offset=0`
+  (`count` = all, at most 500 per page).
 - **Upload from a URL**: send `url=https://…` instead of `file`. Only http(s), at most 3 redirects,
   the size limit applies while downloading, and URLs that resolve to private or local addresses
   (localhost, 10.x, 192.168.x, 169.254.169.254 cloud metadata, …) are refused unless
@@ -560,7 +563,8 @@ from which IP. `GET /api/v1/audit?action=image.delete_permanent&actor=ak_…` (a
 ### Rate limits
 
 Per IP, 15-minute window: `API_RATE_LIMIT` for all `/api/v1` requests and `UPLOAD_RATE_LIMIT` for
-uploads. Over the limit: **429** with `Retry-After`. Behind Nginx / Cloudflare set `BEHIND_PROXY=true`.
+uploads (since 0.27.0 also the start of a resumable upload, `POST /api/v1/uploads`; its last step,
+`POST /api/v1/upload` with `upload=<id>`, is not counted a second time). Over the limit: **429** with `Retry-After`. Behind Nginx / Cloudflare set `BEHIND_PROXY=true`.
 
 ## Webhooks
 
@@ -1334,8 +1338,13 @@ your own server):
 | real users (a click every 0.5–1.5 s, mixed traffic) | **1,000** at once, p95 50 ms |
 | cached thumbnails | 6,600 req/s |
 | new transformations | ~90 renders/s |
-| image uploads | ~120–140 /s |
+| image uploads | ~120–140 /s (0.27.0: 178 /s) |
 | HLS viewers | 4,000+, p95 43 ms |
+| API reads, SQLite (0.27.0) | 6,196 /s, p95 15 ms |
+
+The ~20-minute hard test (`loadtest/hard.sh`: every feature at a heavy load on one server that runs the
+whole time) on 0.27.0: no crash and no 500 in 23 minutes, 6,000 real users served (4 % planned 503
+"busy" answers to new renders), and memory back from 1.5 GB to 230 MB a minute later.
 
 ## Configuration (`.env`)
 
@@ -1363,6 +1372,8 @@ your own server):
 | `TRANSFORM_QUEUE_TIMEOUT` | `2000`       | ms a request waits for a free slot before 503     |
 | `UPLOAD_CONCURRENCY` | `0` (= cores, min 2) | threads for upload work (checks, video ingest, URL fetch) |
 | `LIBVIPS_THREADS` | `1` (Docker: `auto`) | libvips threads per image; above 1 needs the [fixed libvips](#multi-threaded-libvips) |
+| `MEMORY_TRIM_SECONDS` | `10`             | how often free memory goes back to the system when no work waits (0.27.0); `0` = never |
+| `MALLOC_ARENAS`   | `0` (= glibc's own)  | most glibc malloc arenas (fewer: less memory, slower under load) |
 | `CACHE_ENABLED`   | `true`               | keep transformation results                       |
 | `CACHE_MAX_SIZE`  | `2gb`                | cache size limit (least recently used go first)   |
 | `CACHE_SWEEP_INTERVAL` | `300`           | seconds between size checks                       |

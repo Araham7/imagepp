@@ -97,6 +97,22 @@ int main() {
     test::check(find(q) == std::vector<std::string>{"b"}, "folder exact");
     q.recursive = true;
     test::check(find(q) == std::vector<std::string>{"b", "a"}, "folder recursive (users_x is not inside users)");
+    {  // 0.27.0: SQLite reads a recursive folder as a range (users/ <= folder < users0): nothing next to it slips in
+        meta->insert(img("e1", "users-old", {}, 50, 10));    // '-' sorts before '/'
+        meta->insert(img("e2", "users.bak", {}, 51, 10));    // '.' too
+        meta->insert(img("e3", "users0", {}, 52, 10));       // '0' is the end of the range
+        meta->insert(img("e4", "users/team/deep", {}, 53, 10));
+        meta->insert(img("e5", "Users/x", {}, 54, 10));      // folders are case-sensitive (as on PostgreSQL)
+        auto got = find(q);
+        test::check(got == std::vector<std::string>{"b", "a", "e4"} && meta->countSearch(q) == 3,
+                    "recursive range: sub-folders in, users-old / users.bak / users0 / Users out");
+        q.offset = 1;
+        q.limit = 1;
+        test::check(find(q) == std::vector<std::string>{"a"}, "recursive list pages (limit / offset)");
+        q.offset = 0;
+        q.limit = 20;
+        for (const char *id : {"e1", "e2", "e3", "e4", "e5"}) meta->remove(id);
+    }
     q = {};
     q.allTags = {"staff", "blue"};
     test::check(find(q) == std::vector<std::string>{"a"}, "all tags");
@@ -140,6 +156,23 @@ int main() {
     auto counts = meta->tagCounts();
     test::check(counts.size() == 3 && counts[2].first == "staff" && counts[2].second == 2, "tag counts");
     test::check(meta->findByHash("h1").size() == 2 && meta->findByHash("").empty(), "find by hash");
+    {  // 0.27.0: a page of the copies (uploads list 10 at most) and how many there are
+        for (int i = 0; i < 25; i++) {
+            auto d = img("dup" + std::to_string(100 + i), "", {}, 1000 + i, 10);
+            d.contentHash = "h2";
+            meta->insert(d);
+        }
+        auto first = meta->findByHash("h2", 10);
+        test::check(first.size() == 10 && first.front().id == "dup100" && first.back().id == "dup109", "find by hash: oldest 10");
+        auto page = meta->findByHash("h2", 10, 20);
+        test::check(page.size() == 5 && page.front().id == "dup120", "find by hash: offset");
+        test::check(meta->countByHash("h2") == 25 && meta->countByHash("h2", "dup100") == 24 && meta->countByHash("") == 0, "count by hash");
+        auto others = meta->findByHash("h2", 3, 0, "dup100");
+        test::check(others.size() == 3 && others.front().id == "dup101", "find by hash without one id");
+        meta->setDeleted("dup101", 5);
+        test::check(meta->countByHash("h2") == 24 && meta->findByHash("h2").size() == 24, "the trash is not a copy");
+        for (int i = 0; i < 25; i++) meta->remove("dup" + std::to_string(100 + i));
+    }
     meta->rename("a", "a2");
     test::check(meta->find("a2")->tags == std::vector<std::string>{"staff"}, "tags follow a rename");
     meta->remove("b");

@@ -261,19 +261,27 @@ void organizeRoutes(express::Router &r, const Services &services) {
         res.json(out);
     });
 
+    // 0.27.0: pages (limit 100 by default, 500 at most, offset); "count" is still all of them
     r.get("/images/:id/duplicates", need(Read), [meta](express::Req req, express::Res res) -> express::Task<> {
         std::string id = checkedImageId(req);
-        auto found = co_await express::offload([meta, id]() -> std::optional<std::vector<metadata::ImageRecord>> {
+        int limit = std::clamp(std::atoi(req.query("limit", "100").c_str()), 1, 500);
+        int offset = std::max(0, std::atoi(req.query("offset", "0").c_str()));
+        struct Found {
+            std::vector<metadata::ImageRecord> rows;
+            std::int64_t total = 0;
+        };
+        auto found = co_await express::offload([meta, id, limit, offset]() -> std::optional<Found> {
             auto cur = meta->find(id);
             if (!cur) return std::nullopt;
-            auto same = meta->findByHash(cur->contentHash);
-            std::erase_if(same, [&](const metadata::ImageRecord &r) { return r.id == id; });
-            return same;
+            Found f;
+            f.rows = meta->findByHash(cur->contentHash, limit, offset, id);
+            f.total = offset == 0 && std::ssize(f.rows) < limit ? std::ssize(f.rows) : meta->countByHash(cur->contentHash, id);
+            return f;
         });
         if (!found) throw express::HttpError(404, "Image not found");
         express::Json list(::Json::arrayValue);
-        for (const auto &r : *found) list.append(imageJson(r, req));
-        res.json(express::obj("id", id, "count", static_cast<int64_t>(found->size()), "duplicates", list));
+        for (const auto &r : found->rows) list.append(imageJson(r, req));
+        res.json(express::obj("id", id, "count", static_cast<int64_t>(found->total), "limit", limit, "offset", offset, "duplicates", list));
     });
 
     // ---- folders

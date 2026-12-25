@@ -1,0 +1,61 @@
+{
+  "scenario": "range",
+  "about": "Video playback from the original: GET /img/<video> with Range: bytes=<1 MB piece> (206)",
+  "label": "range",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 200,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 30,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:15:06.900Z",
+  "smooth": {
+    "vus": 128,
+    "bestRps": 1672.6,
+    "atVus": 128,
+    "p95": 102.3
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 128,
+      "seconds": 30,
+      "requests": 50227,
+      "rps": 1672.6,
+      "okPerSec": 1672.6,
+      "errPct": 0,
+      "p50": 70.7,
+      "p90": 92,
+      "p95": 102.3,
+      "p99": 161.8,
+      "max": 407.3,
+      "mbPerSec": 1672.62,
+      "codes": {
+        "206": 50227
+      },
+      "errors": {},
+      "loaderCpu": 99.7,
+      "wallSeconds": 32.2,
+      "server": {
+        "cpuAvg": 81.9,
+        "cpuMax": 99.5,
+        "rssMaxMB": 163,
+        "rssEndMB": 154.9,
+        "threads": 31,
+        "fds": 157
+      },
+      "smooth": true
+    }
+  ]
+}

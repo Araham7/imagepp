@@ -31,6 +31,7 @@
 #include <drogon/utils/coroutine.h>
 
 #include <atomic>
+#include <coroutine>
 #include <chrono>
 #include <set>
 
@@ -749,6 +750,41 @@ express::Task<MediaPlan> planMedia(std::shared_ptr<Ctx> ctx, metadata::ImageReco
     co_return p;
 }
 
+// 0.27.0: co_await waitForJob(...): back on this loop when the job of `key` ends on this server, or
+// after `seconds` at the latest (then the caller asks again: a job on another server of a cluster
+// only shows in the shared queue). Before, a request looked every 0.4 s, so a finished transcode
+// was noticed ~0.2 s late on average (load test: answers at 1.2 / 1.6 / 2.0 s steps).
+struct JobWait {
+    std::shared_ptr<video::MediaJobs> jobs;
+    std::string key;
+    trantor::EventLoop *loop;
+    double seconds;
+    bool await_ready() const noexcept { return false; }
+    void await_suspend(std::coroutine_handle<> h) {
+        struct State {
+            std::atomic<bool> fired{false};
+            std::coroutine_handle<> h;
+            trantor::EventLoop *loop;
+            std::uint64_t id = 0;
+        };
+        auto st = std::make_shared<State>();
+        st->h = h;
+        st->loop = loop;
+        auto fire = [st] {
+            if (st->fired.exchange(true)) return;
+            st->loop->queueInLoop([h = st->h] { h.resume(); });
+        };
+        auto id = jobs->whenSettled(key, fire);
+        auto j = jobs;
+        auto k = key;
+        loop->runAfter(seconds, [st, fire, j, k, id] {
+            j->forget(k, id);
+            fire();
+        });
+    }
+    void await_resume() const noexcept {}
+};
+
 // ask for the job (and keep the overlay picture where the worker finds it)
 video::MediaJobs::Status requestJob(const std::shared_ptr<Ctx> &ctx, const MediaPlan &p) {
     if (!p.overlayPng.empty() && !ctx->cache->lookupAny(p.spec.overlayKey)) ctx->cache->store(p.spec.overlayKey, p.spec.imageId, p.overlayPng);
@@ -898,7 +934,8 @@ express::Task<> serveMedia(std::shared_ptr<Ctx> ctx, express::Req req, express::
         auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(ctx->mediaWait);
         trantor::EventLoop *loop = trantor::EventLoop::getEventLoopOfCurrentThread();
         while (st.state == video::MediaJobs::State::Pending && loop && std::chrono::steady_clock::now() < deadline) {
-            co_await drogon::sleepCoro(loop, 0.4);
+            double left = std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count();
+            co_await JobWait{ctx->media, plan.spec.key, loop, std::clamp(left, 0.05, 2.0)};
             st = co_await express::offload([ctx, plan] { return requestJob(ctx, plan); });
         }
         if (st.state == video::MediaJobs::State::Failed) throw express::HttpError(422, "This could not be made: " + st.error);

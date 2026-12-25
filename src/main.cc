@@ -18,13 +18,16 @@
 #include "routes/routes.hpp"
 #include "image/media.hpp"
 #include "config/config.hpp"
+#include "config/memory.hpp"
 #include "config/pools.hpp"
 
 int main() {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);  // line-buffered: startup lines show up in docker / systemd logs at once
     try {
         const auto &c = imagepp::config::load();
+        imagepp::memory::limitArenas(c.mallocArenas);  // 0.27.0: before the threads start
         imagepp::pools::init();  // 0.25.0: renders and uploads get their own threads (express::pool)
+        imagepp::memory::startTrimmer(c.memoryTrimSeconds);
 
         imagepp::Services services;
         if (c.metadataDriver == "postgres") imagepp::cluster::expectCluster();  // Stage 8b: wait for the leader lock

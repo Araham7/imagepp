@@ -1,0 +1,61 @@
+{
+  "scenario": "embed-token",
+  "about": "POST /api/v1/embed/token (Media Library widget session) with an app key",
+  "label": "embed-token",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 300,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 20,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:14:02.199Z",
+  "smooth": {
+    "vus": 32,
+    "bestRps": 632.8,
+    "atVus": 32,
+    "p95": 79.1
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 32,
+      "seconds": 20,
+      "requests": 12657,
+      "rps": 632.8,
+      "okPerSec": 632.8,
+      "errPct": 0,
+      "p50": 45.8,
+      "p90": 63.2,
+      "p95": 79.1,
+      "p99": 131.9,
+      "max": 359.3,
+      "mbPerSec": 0.13,
+      "codes": {
+        "200": 12657
+      },
+      "errors": {},
+      "loaderCpu": 19,
+      "wallSeconds": 22.1,
+      "server": {
+        "cpuAvg": 113.6,
+        "cpuMax": 115.2,
+        "rssMaxMB": 155.7,
+        "rssEndMB": 155.7,
+        "threads": 28,
+        "fds": 61
+      },
+      "smooth": true
+    }
+  ]
+}

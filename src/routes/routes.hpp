@@ -43,7 +43,8 @@ void addThumbnails(express::Json &images, const std::vector<metadata::ImageRecor
 std::string encodePath(const std::string &path);
 // Stage 10d (ai.routes.cc): GET /ai, POST /images/:id/analyze, POST /images/:id/remove-object; inside api()
 void aiRoutes(express::Router &r, const Services &services);
-void uploadRoutes(express::Router &r, const Services &services);  // resumable uploads (Stage 11)
+// resumable uploads (Stage 11); createLimit: the upload rate limit (0.27.0: a new session counts as an upload)
+void uploadRoutes(express::Router &r, const Services &services, express::Middleware createLimit);
 // 0.24.0 (tracks.routes.cc): subtitles / captions / chapters of a video or sound, inside api()
 void trackRoutes(express::Router &r, const Services &services);
 express::Json trackJson(const metadata::TrackRecord &t, const std::string &base);

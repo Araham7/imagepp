@@ -1,0 +1,61 @@
+{
+  "scenario": "upload-same-file",
+  "about": "POST /api/v1/upload of the SAME JPEG again and again (ON_DUPLICATE=allow): every upload looks up all earlier copies",
+  "label": "upload-same-file",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 1000,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 40,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:09:44.774Z",
+  "smooth": {
+    "vus": 32,
+    "bestRps": 215.7,
+    "atVus": 32,
+    "p95": 188.3
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 32,
+      "seconds": 40,
+      "requests": 8629,
+      "rps": 215.7,
+      "okPerSec": 215.7,
+      "errPct": 0,
+      "p50": 144.4,
+      "p90": 178.3,
+      "p95": 188.3,
+      "p99": 203.5,
+      "max": 240.1,
+      "mbPerSec": 0.18,
+      "codes": {
+        "201": 8629
+      },
+      "errors": {},
+      "loaderCpu": 8.7,
+      "wallSeconds": 42.2,
+      "server": {
+        "cpuAvg": 232,
+        "cpuMax": 247.2,
+        "rssMaxMB": 154.6,
+        "rssEndMB": 154.6,
+        "threads": 40,
+        "fds": 61
+      },
+      "smooth": true
+    }
+  ]
+}

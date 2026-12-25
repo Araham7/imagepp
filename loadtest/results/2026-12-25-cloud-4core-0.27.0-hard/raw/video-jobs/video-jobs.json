@@ -1,0 +1,61 @@
+{
+  "scenario": "video-jobs",
+  "about": "Video transcodes: each VU asks for a new w_<n>,f_mp4 of the 10 s 720p clip and waits until it is ready (202 -> 200); MEDIA_WORKERS decides how many run at once",
+  "label": "video-jobs",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 60000,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 60,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:20:52.977Z",
+  "smooth": {
+    "vus": 8,
+    "bestRps": 1.2,
+    "atVus": 8,
+    "p95": 6854.7
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 8,
+      "seconds": 60,
+      "requests": 72,
+      "rps": 1.2,
+      "okPerSec": 1.2,
+      "errPct": 0,
+      "p50": 6472.8,
+      "p90": 6753,
+      "p95": 6854.7,
+      "p99": 7053.4,
+      "max": 7053.4,
+      "mbPerSec": 0.78,
+      "codes": {
+        "200": 72
+      },
+      "errors": {},
+      "loaderCpu": 0.5,
+      "wallSeconds": 67.6,
+      "server": {
+        "cpuAvg": 86.4,
+        "cpuMax": 276.7,
+        "rssMaxMB": 428.6,
+        "rssEndMB": 424.5,
+        "threads": 28,
+        "fds": 44
+      },
+      "smooth": true
+    }
+  ]
+}

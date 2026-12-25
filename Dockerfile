@@ -26,7 +26,7 @@ RUN npm run build   # -> /src/admin
 FROM ${UBUNTU} AS build
 ARG DEBIAN_FRONTEND=noninteractive
 # pinned dependency versions (commits on main): change them to update
-ARG EXPRESSPP_REF=e870fe04f43ca883e0935bda52d2bdc3d71034b8
+ARG EXPRESSPP_REF=18657e56e7fa602ea04317ccc15c9c57fdd78d7d
 ARG VIPSPP_REF=aad7ab00eaf944bc6dfdec0d118b3a6841e0df1f
 # libvips with the threadpool fix (branch fix-threadpool-stop-race) and libheif v1.23.7
 ARG LIBVIPS_REPO=https://github.com/Araham7/libvips

@@ -1,0 +1,61 @@
+{
+  "scenario": "cache-hit",
+  "about": "GET /img/w_400,f_webp/<id> that is already in the transform cache (X-Cache: HIT)",
+  "label": "cache-hit",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 100,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 40,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:04:58.079Z",
+  "smooth": {
+    "vus": 512,
+    "bestRps": 6416,
+    "atVus": 512,
+    "p95": 85.8
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 512,
+      "seconds": 40.4,
+      "requests": 258988,
+      "rps": 6416,
+      "okPerSec": 6416,
+      "errPct": 0,
+      "p50": 66.7,
+      "p90": 77.6,
+      "p95": 85.8,
+      "p99": 452.9,
+      "max": 736.6,
+      "mbPerSec": 34.44,
+      "codes": {
+        "200": 258988
+      },
+      "errors": {},
+      "loaderCpu": 79,
+      "wallSeconds": 42.6,
+      "server": {
+        "cpuAvg": 151.3,
+        "cpuMax": 180,
+        "rssMaxMB": 103.2,
+        "rssEndMB": 103.2,
+        "threads": 31,
+        "fds": 542
+      },
+      "smooth": true
+    }
+  ]
+}
