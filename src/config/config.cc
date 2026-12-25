@@ -49,6 +49,8 @@ const Config &load(const std::string &envFile) {
     c.transformConcurrency = static_cast<int>(env::getInt("TRANSFORM_CONCURRENCY", 0));
     if (c.transformConcurrency == 0) c.transformConcurrency = static_cast<int>(std::max(2u, std::thread::hardware_concurrency()));
     c.transformQueueTimeoutMs = static_cast<int>(env::getInt("TRANSFORM_QUEUE_TIMEOUT", 2000));
+    c.uploadConcurrency = static_cast<int>(env::getInt("UPLOAD_CONCURRENCY", 0));
+    if (c.uploadConcurrency == 0) c.uploadConcurrency = static_cast<int>(std::max(2u, std::thread::hardware_concurrency() / 2));
     c.cacheEnabled = env::getBool("CACHE_ENABLED", true);
     c.cacheMaxSize = env::get("CACHE_MAX_SIZE", "2gb");
     c.cacheSweepInterval = static_cast<int>(env::getInt("CACHE_SWEEP_INTERVAL", 300));
@@ -285,6 +287,8 @@ const Config &load(const std::string &envFile) {
     if (c.maxTransformDimension < 16 || c.maxTransformDimension > 16383)
         throw std::runtime_error("MAX_TRANSFORM_DIMENSION must be 16..16383");
     if (c.transformConcurrency < 1) throw std::runtime_error("TRANSFORM_CONCURRENCY must be at least 1 (or 0 = CPU cores)");
+    if (c.uploadConcurrency < 1 || c.uploadConcurrency > 1024)
+        throw std::runtime_error("UPLOAD_CONCURRENCY must be 1..1024 (or 0 = half the CPU cores, at least 2)");
     if (c.transformQueueTimeoutMs < 0 || c.transformQueueTimeoutMs > 60000)
         throw std::runtime_error("TRANSFORM_QUEUE_TIMEOUT must be 0..60000 (milliseconds)");
     try {

@@ -37,6 +37,7 @@
 
 #include "ai/ai.hpp"
 #include "config/config.hpp"
+#include "config/pools.hpp"
 #include "image/image_info.hpp"
 #include "images/analysis.hpp"
 #include "middlewares/auth.middleware.hpp"
@@ -187,7 +188,7 @@ void aiRoutes(express::Router &r, const Services &services) {
         if (!S.analyzer) throw express::HttpError(501, "AI analysis is not set up on this server");
         auto tasks = tasksFrom(b);
         auto analyzer = S.analyzer;
-        auto out = co_await express::offload([analyzer, meta, id, tasks, apply] {
+        auto out = co_await express::offload(pools::render(), [analyzer, meta, id, tasks, apply] {
             auto rec = meta->find(id);
             if (!rec) throw express::HttpError(404, "Image not found");
             images::AnalysisResult result;
@@ -225,7 +226,7 @@ void aiRoutes(express::Router &r, const Services &services) {
             std::string bytes, mime;
             int version = 0;
         };
-        auto out = co_await express::offload([meta, store, id, steps, maxSide] {
+        auto out = co_await express::offload(pools::render(), [meta, store, id, steps, maxSide] {
             auto rec = meta->find(id);
             if (!rec) throw express::HttpError(404, "Image not found");
             if (rec->isMedia()) throw express::HttpError(415, "AI edits work on pictures, not on videos or sounds");
@@ -304,7 +305,7 @@ void aiRoutes(express::Router &r, const Services &services) {
                    std::string mime;
                    metadata::ImageRecord rec;
                };
-               auto done = co_await express::offload([meta, store, id, boxes, mask, save]() {
+               auto done = co_await express::offload(pools::render(), [meta, store, id, boxes, mask, save]() {
                    auto rec = meta->find(id);
                    if (!rec) throw express::HttpError(404, "Image not found");
                    if (rec->isMedia()) throw express::HttpError(415, "Object removal works on pictures, not on videos or sounds");

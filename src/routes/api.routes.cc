@@ -32,6 +32,7 @@
 #include <chrono>
 
 #include "config/config.hpp"
+#include "config/pools.hpp"
 #include "image/image_info.hpp"
 #include "image/media.hpp"
 #include "routes/ids.hpp"
@@ -387,7 +388,7 @@ express::Task<metadata::ImageRecord> replaceImage(const Services &S, express::Re
     auto mod = S.moderation;
     auto meta = S.metadata;
     auto analyzer = S.analyzer;
-    auto rec = co_await express::offload([svc, meta, id, v, mod, analyzer, expectVersion] {
+    auto rec = co_await express::offload(pools::upload(), [svc, meta, id, v, mod, analyzer, expectVersion] {
         if (expectVersion > 0) {
             auto now = meta->find(id);
             if (!now) throw express::HttpError(404, "Image not found");
@@ -656,7 +657,7 @@ express::Router api(const Services &services) {
         if (session) {
             rec.originalName = cleanName(session->name);
             std::string partPath = session->path;
-            std::string head = co_await express::offload([partPath] {
+            std::string head = co_await express::offload(pools::upload(), [partPath] {
                 std::ifstream in(partPath, std::ios::binary);
                 std::string h(64, '\0');
                 in.read(h.data(), 64);
@@ -667,7 +668,7 @@ express::Router api(const Services &services) {
             if (sniff) mediaPath = partPath;
             else {
                 if (session->length > limit) throw express::HttpError(413, "Image is larger than " + std::to_string(limit) + " bytes");
-                *bytes = co_await express::offload([partPath] { return video::readFile(partPath); });
+                *bytes = co_await express::offload(pools::upload(), [partPath] { return video::readFile(partPath); });
             }
         } else if (file) {
             *bytes = file->buffer;
@@ -676,7 +677,7 @@ express::Router api(const Services &services) {
             if (!cfg.remoteUpload) throw express::HttpError(400, "Upload from URL is turned off on this server");
             if (how == "unsigned") throw express::HttpError(400, "Unsigned uploads can't fetch URLs");
             net::FetchOptions fo{.maxBytes = limit, .allowPrivate = cfg.remoteUploadAllowPrivate};
-            auto got = co_await express::offload([url, fo] {
+            auto got = co_await express::offload(pools::upload(), [url, fo] {
                 try {
                     return net::fetchRemote(url, fo);
                 } catch (const net::FetchError &e) {
@@ -696,7 +697,7 @@ express::Router api(const Services &services) {
                 if (sniff) {  // a video / audio: ffmpeg works on files
                     mediaTmp = std::make_shared<video::TempFile>("upload");
                     auto tmpPath = mediaTmp->path();
-                    co_await express::offload([tmpPath, bytes] { video::writeFile(tmpPath, *bytes); });
+                    co_await express::offload(pools::upload(), [tmpPath, bytes] { video::writeFile(tmpPath, *bytes); });
                     mediaPath = tmpPath;
                     bytes->clear();
                     bytes->shrink_to_fit();
@@ -737,7 +738,7 @@ express::Router api(const Services &services) {
         std::vector<std::string> allowedFormats = preset ? preset->allowedFormats : std::vector<std::string>{};
         Outcome out;
         if (!mediaPath.empty()) {
-            out = co_await express::offload([store, meta, rec, mediaPath, mediaTmp, sniff, onDuplicate, pending, modMode, analyzer,
+            out = co_await express::offload(pools::upload(), [store, meta, rec, mediaPath, mediaTmp, sniff, onDuplicate, pending, modMode, analyzer,
                                              allowedFormats]() mutable {
                 video::Ingested in;
                 try {
@@ -807,7 +808,7 @@ express::Router api(const Services &services) {
                 co_await express::offload([sid] { dropUploadSession(sid); });
             }
         } else
-        out = co_await express::offload([store, meta, rec, bytes, info = *info, incoming, onDuplicate, lookup, maxDim, pending,
+        out = co_await express::offload(pools::upload(), [store, meta, rec, bytes, info = *info, incoming, onDuplicate, lookup, maxDim, pending,
                                               modMode, analyzer]() mutable {
             images::NewVersion v{std::move(*bytes), info, rec.originalName};
             probe(v);

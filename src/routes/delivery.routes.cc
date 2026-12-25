@@ -38,6 +38,7 @@
 #include "cdn/cdn.hpp"
 #include "cache/transform_cache.hpp"
 #include "config/config.hpp"
+#include "config/pools.hpp"
 #include "image/render.hpp"
 #include "image/transform.hpp"
 #include "images/layers.hpp"
@@ -257,7 +258,7 @@ express::Task<> serveInitials(std::shared_ptr<Ctx> ctx, express::Req req, expres
         co_return;
     }
     int maxDim = ctx->maxDim;
-    auto bytes = co_await express::offload([name, t, outFormat, maxDim] {
+    auto bytes = co_await express::offload(pools::render(), [name, t, outFormat, maxDim] {
         try {
             return image::renderInitials(name, t, *outFormat, maxDim);
         } catch (const image::RenderLimitError &e) {
@@ -482,7 +483,7 @@ express::Task<> serveTransformed(std::shared_ptr<Ctx> ctx, express::Req req, exp
 
         auto storageKey = rec->storageKey;
         auto mediaRec = *rec;
-        auto out = co_await express::offload([store, cache, storageKey, key, imageId, t, outFormat, maxDim, layerRecs, poster, mediaRec] {
+        auto out = co_await express::offload(pools::render(), [store, cache, storageKey, key, imageId, t, outFormat, maxDim, layerRecs, poster, mediaRec] {
             std::optional<std::string> original;
             if (poster) original = mediaPicture(*store, mediaRec, *poster);
             else original = store->get(storageKey);
@@ -728,7 +729,7 @@ express::Task<MediaPlan> planMedia(std::shared_ptr<Ctx> ctx, metadata::ImageReco
         int W = p.vt.isStreaming() ? probe.width / 2 * 2 : p.out.width, H = p.vt.isStreaming() ? probe.height / 2 * 2 : p.out.height;
         auto store = ctx->store;
         auto layers = lt.layers;
-        p.overlayPng = co_await express::offload([store, layerRecs, layers, W, H] {
+        p.overlayPng = co_await express::offload(pools::render(), [store, layerRecs, layers, W, H] {
             image::LayerImages images;
             try {
                 images = images::loadLayers(*store, layerRecs);

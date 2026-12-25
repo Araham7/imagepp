@@ -144,6 +144,11 @@ Behaviour:
   A result larger than `MAX_TRANSFORM_DIMENSION` on any side (e.g. `w_2500` on a very tall image) → **400**.
 - At most `TRANSFORM_CONCURRENCY` transforms run at once. A request waits up to
   `TRANSFORM_QUEUE_TIMEOUT` ms for a free slot, then gets **503** with `Retry-After: 1`.
+- Since 0.25.0 transforms run on their own `render` pool (`TRANSFORM_CONCURRENCY` threads) and uploads
+  on an `upload` pool (`UPLOAD_CONCURRENCY` threads), both Express++ 0.6.0 worker pools. Cache hits,
+  database reads and the API keep the default pool, so they stay fast while renders or video uploads
+  run. Express++'s `EXPRESS_POOL_RENDER_THREADS` / `EXPRESS_POOL_UPLOAD_THREADS` / `EXPRESS_POOL_THREADS`
+  win over these settings; `GET /api/v1/system` shows the pools (`pools`).
 
 ## Animated images
 
@@ -1218,7 +1223,7 @@ A Postman collection with every route is in [`docs/postman/`](docs/postman/).
 | `POST /api/v1/session`      | dashboard login `{"key"}` → cookie + `csrfToken` | 201 · 400 · 401 · 403 · 429 |
 | `GET /api/v1/session` 🍪     | the logged-in key, `csrfToken`, expiry         | 200 · 401                         |
 | `DELETE /api/v1/session` 🍪  | log out (clears the cookie)                    | 204 · 403                         |
-| `GET /api/v1/system` 🔑      | version, features, limits, moderation mode, `media.encoder` (no secrets) | 200 · 401              |
+| `GET /api/v1/system` 🔑      | version, features, limits, moderation mode, worker `pools`, `media.encoder` (no secrets) | 200 · 401              |
 | `GET /api/v1/stats` 🔑       | images, bytes, by format, pending, trash, versions, uploads per day (30) | 200 · 401 · 403 |
 | `GET /api/v1/stats/usage` 🔑 | per day + per key: API calls, uploads, deliveries, renders, bytes served (`?days=30`, admin) | 200 · 400 · 401 · 403 |
 | `GET /api/v1/events` 🔑      | live events (SSE; `?format=json&after&wait`)   | 200 · 400 · 401 · 403 · 503       |
@@ -1275,6 +1280,7 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `MAX_TRANSFORM_DIMENSION` | `2500`       | largest `w_` / `h_` and largest result side       |
 | `TRANSFORM_CONCURRENCY` | `0` (= cores)  | transforms running at once                        |
 | `TRANSFORM_QUEUE_TIMEOUT` | `2000`       | ms a request waits for a free slot before 503     |
+| `UPLOAD_CONCURRENCY` | `0` (= cores / 2, min 2) | threads for upload work (checks, video ingest, URL fetch) |
 | `CACHE_ENABLED`   | `true`               | keep transformation results                       |
 | `CACHE_MAX_SIZE`  | `2gb`                | cache size limit (least recently used go first)   |
 | `CACHE_SWEEP_INTERVAL` | `300`           | seconds between size checks                       |

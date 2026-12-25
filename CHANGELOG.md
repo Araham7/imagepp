@@ -6,6 +6,24 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-25 — Renders and uploads get their own threads
+
+### Changed
+- **Worker pools (needs Express++ 0.6.0):** image transforms, watermark overlays and AI edits now run
+  on a `render` pool, and upload work (checks, saving, video / audio ingest with ffprobe, resumable
+  pieces, upload from URL) on an `upload` pool. Cache hits, database reads, the API and the dashboard
+  keep the default pool to themselves, so they no longer wait in line behind slow work. Before, one
+  `max(2, cores)` pool did everything: the load test measured a cached thumbnail at 1,004 req/s alone
+  but 61 req/s while 16 renders ran, and an API read at 379 req/s alone but 2.7 req/s while 8 videos
+  were uploaded.
+- New setting `UPLOAD_CONCURRENCY` (default `0` = half the CPU cores, at least 2). The `render` pool
+  has `TRANSFORM_CONCURRENCY` threads, the same number as the transform slots. Express++'s
+  `EXPRESS_POOL_RENDER_THREADS`, `EXPRESS_POOL_UPLOAD_THREADS` and `EXPRESS_POOL_THREADS` (default
+  pool) win over them.
+- `GET /api/v1/system` lists the pools (`pools`: name, threads, queued, running, done); the startup
+  log prints their sizes.
+- No API, URL or file format change.
+
 ## [0.24.1] - 2026-12-25 — Memory leak on every image answer fixed
 
 ### Fixed

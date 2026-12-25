@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(imagepp VERSION 0.24.1 LANGUAGES CXX)
+project(imagepp VERSION 0.25.0 LANGUAGES CXX)
 include(${CMAKE_SOURCE_DIR}/.expresspp/deps.cmake OPTIONAL)  # packages from `expresspp install` (if you use the CLI)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug)
 endif()
 
-find_package(expresspp CONFIG REQUIRED)  # Express++ (+ dotenv, morgan, cors, helmet, multer, crypto ...)
+find_package(expresspp 0.6 CONFIG REQUIRED)  # Express++ 0.6 (named worker pools) (+ dotenv, morgan, cors, helmet, multer, crypto ...)
 find_package(vipspp 0.4.1 CONFIG REQUIRED)   # image transforms on libvips (github.com/Araham7/vipspp)
 find_package(bullmqpp 0.2.1 CONFIG REQUIRED) # video jobs in the background (github.com/Araham7/bullmqpp)
 # metadata database (apt: libsqlite3-dev). pkg-config, not find_package(SQLite3): Drogon ships its own

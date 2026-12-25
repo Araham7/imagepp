@@ -39,6 +39,8 @@ struct Config {
     int maxTransformDimension = 2500;  // largest w_ / h_ and largest result side
     int transformConcurrency = 0;      // transforms running at once; 0 = number of CPU cores
     int transformQueueTimeoutMs = 2000;  // how long a request waits for a free slot before 503
+    int uploadConcurrency = 0;         // UPLOAD_CONCURRENCY: threads for upload work (checks, video ingest, URL fetch);
+                                       // 0 = max(2, cores / 2). 0.25.0: its own pool, see config/pools.hpp
 
     // transform cache (Stage 3)
     bool cacheEnabled = true;

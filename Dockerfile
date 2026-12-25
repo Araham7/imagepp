@@ -21,7 +21,7 @@ RUN npm run build   # -> /src/admin
 FROM ${UBUNTU} AS build
 ARG DEBIAN_FRONTEND=noninteractive
 # pinned dependency versions (commits on main): change them to update
-ARG EXPRESSPP_REF=8d57ca6c669402a348b9ed7ba8759308e36186b6
+ARG EXPRESSPP_REF=e870fe04f43ca883e0935bda52d2bdc3d71034b8
 ARG VIPSPP_REF=c3f7522bdb9250f09b5929de45af783ce4d757f1
 ARG BULLMQPP_REF=bb288bff662a2d494a1498514ad06743409294ae
 
