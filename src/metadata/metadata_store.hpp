@@ -311,7 +311,10 @@ class MetadataStore {
     virtual std::vector<std::pair<std::string, std::int64_t>> tagCounts() const = 0;
     virtual bool setContext(const std::string &id, const std::string &json) = 0;
     virtual bool setPlaceholder(const std::string &id, const std::string &dataUri) = 0;
-    virtual std::vector<ImageRecord> findByHash(const std::string &hash) const = 0;  // live
+    // live images with these bytes, oldest first, without `except` (an id); limit 0 = all (0.27.0:
+    // uploads ask for 10 at most, GET /images/:id/duplicates pages)
+    virtual std::vector<ImageRecord> findByHash(const std::string &hash, int limit = 0, int offset = 0, const std::string &except = "") const = 0;
+    virtual std::int64_t countByHash(const std::string &hash, const std::string &except = "") const = 0;
     virtual void upsertPreset(const PresetRecord &p) = 0;
     virtual std::optional<PresetRecord> findPreset(const std::string &name) const = 0;
     virtual std::vector<PresetRecord> listPresets() const = 0;

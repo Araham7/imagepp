@@ -1,0 +1,61 @@
+{
+  "scenario": "api-write",
+  "about": "API writes: PATCH /api/v1/images/<id> (tags + context), one database write each",
+  "label": "api-write",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 300,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 30,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:12:03.371Z",
+  "smooth": {
+    "vus": 64,
+    "bestRps": 2708.5,
+    "atVus": 64,
+    "p95": 40.3
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 64,
+      "seconds": 30.1,
+      "requests": 81448,
+      "rps": 2708.5,
+      "okPerSec": 2708.5,
+      "errPct": 0,
+      "p50": 22,
+      "p90": 34.7,
+      "p95": 40.3,
+      "p99": 59.6,
+      "max": 118,
+      "mbPerSec": 1.7,
+      "codes": {
+        "200": 81448
+      },
+      "errors": {},
+      "loaderCpu": 36.3,
+      "wallSeconds": 32.1,
+      "server": {
+        "cpuAvg": 136,
+        "cpuMax": 140.9,
+        "rssMaxMB": 151.6,
+        "rssEndMB": 151.6,
+        "threads": 28,
+        "fds": 93
+      },
+      "smooth": true
+    }
+  ]
+}

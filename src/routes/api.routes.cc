@@ -52,6 +52,22 @@ namespace imagepp::routes {
 
 namespace {
 
+// 0.27.0: an upload of bytes that are already stored lists the oldest 10 copies in duplicateOf (and
+// all of them in "duplicateCount"). Before, it listed every copy: after 3,000 uploads of one default avatar
+// the answer was 57 KB and uploads fell from 140 /s to 28 /s (load test). GET /images/:id/duplicates
+// pages through all of them.
+constexpr int kDuplicateIds = 10;
+
+// the end of a resumable upload: a small form with an "upload" field and no file (multipart or urlencoded)
+bool isResumableFinish(const express::Req &req) {
+    const std::string len = req.header("content-length");  // look at the size before copying the body
+    if (len.empty() || len.size() > 4 || std::atoi(len.c_str()) > 8192) return false;
+    const std::string b = req.body();
+    if (b.empty()) return false;
+    if (b.find("name=\"file\"") != std::string::npos || b.find("filename=") != std::string::npos) return false;
+    return b.find("name=\"upload\"") != std::string::npos || b.rfind("upload=", 0) == 0 || b.find("&upload=") != std::string::npos;
+}
+
 std::int64_t nowSeconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
@@ -490,9 +506,16 @@ express::Router api(const Services &services) {
             if (req.method() != "OPTIONS") usage->apiCall(actorOf(req));
             next();
         });
-    uploadRoutes(r, services);  // resumable uploads (Stage 11): /api/v1/uploads
-    auto uploadLimit = express::rateLimit(
-        {.windowMs = fifteenMinutes, .limit = c.uploadRateLimit, .message = "Too many uploads, try again later"});
+    // UPLOAD_RATE_LIMIT counts both ways in: POST /upload and the start of a resumable upload (0.27.0:
+    // before, tus sessions were only under API_RATE_LIMIT, and each one makes files on disk). The end of
+    // a resumable upload (POST /upload with only upload=<id>) is not counted again: its session was. A
+    // request that only looks like one is refused by the handler (unknown session, or 'upload' with
+    // 'file' / 'url'), so nothing is stored without a count.
+    auto uploadLimit = express::rateLimit({.windowMs = fifteenMinutes,
+                                           .limit = c.uploadRateLimit,
+                                           .message = "Too many uploads, try again later",
+                                           .skip = [](const express::Req &req) { return isResumableFinish(req); }});
+    uploadRoutes(r, services, uploadLimit);  // resumable uploads (Stage 11): /api/v1/uploads
 
     // memory storage: the bytes go to our Storage, not to a temp folder
     auto upload = express::upload({.memory = true, .limits = {.fileSize = c.maxUploadSize, .files = 1, .fields = 30}});
@@ -729,7 +752,8 @@ express::Router api(const Services &services) {
         auto lookup = named ? named->lookupFn() : image::NamedLookup{};
         struct Outcome {
             metadata::ImageRecord rec;
-            std::vector<std::string> duplicates;
+            std::vector<std::string> duplicates;  // the oldest 10 at most (0.27.0)
+            std::int64_t duplicateCount = 0;      // all of them
             bool reused = false;
         };
         const std::string modMode = S.moderation ? S.moderation->mode(rec.folder, preset ? preset->moderation : "") : "";
@@ -750,7 +774,8 @@ express::Router api(const Services &services) {
                     throw express::HttpError(415, "This preset accepts only some formats; " + in.probe.format + " is not one of them");
                 Outcome o;
                 rec.contentHash = in.hash;
-                for (const auto &d : meta->findByHash(rec.contentHash)) o.duplicates.push_back(d.id);
+                for (const auto &d : meta->findByHash(rec.contentHash, kDuplicateIds)) o.duplicates.push_back(d.id);
+                if (!o.duplicates.empty()) o.duplicateCount = std::ssize(o.duplicates) < kDuplicateIds ? std::ssize(o.duplicates) : meta->countByHash(rec.contentHash);
                 if (!o.duplicates.empty() && onDuplicate == "reject")
                     throw express::HttpError(409, "The same file is already stored as '" + o.duplicates.front() + "'");
                 if (!o.duplicates.empty() && onDuplicate == "reuse") {
@@ -843,7 +868,8 @@ express::Router api(const Services &services) {
             }
             Outcome o;
             rec.contentHash = images::ImageService::contentHash(v.bytes);
-            for (const auto &d : meta->findByHash(rec.contentHash)) o.duplicates.push_back(d.id);
+            for (const auto &d : meta->findByHash(rec.contentHash, kDuplicateIds)) o.duplicates.push_back(d.id);
+            if (!o.duplicates.empty()) o.duplicateCount = std::ssize(o.duplicates) < kDuplicateIds ? std::ssize(o.duplicates) : meta->countByHash(rec.contentHash);
             if (!o.duplicates.empty() && onDuplicate == "reject")
                 throw express::HttpError(409, "The same image is already stored as '" + o.duplicates.front() + "'");
             if (!o.duplicates.empty() && onDuplicate == "reuse") {
@@ -902,6 +928,7 @@ express::Router api(const Services &services) {
             express::Json d(::Json::arrayValue);
             for (const auto &id : out.duplicates) d.append(id);
             j["duplicateOf"] = d;
+            j["duplicateCount"] = static_cast<::Json::Int64>(out.duplicateCount);
         }
         if (!eagerList.empty() && out.rec.isMedia()) {
             auto prepared = co_await prepareMedia(S, out.rec, eagerList, deliveryBase(req));  // like picture eager URLs

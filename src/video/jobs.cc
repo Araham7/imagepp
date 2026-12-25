@@ -226,23 +226,34 @@ MediaJobs::MediaJobs(std::shared_ptr<storage::Storage> storage, std::shared_ptr<
                 } catch (const std::exception &) {
                 }
             });
-            std::lock_guard<std::mutex> lk(m_);
-            known_[spec.key] = {State::Done, "", 100, std::chrono::steady_clock::now()};
-            auto it = running_.find(spec.key);
-            if (it != running_.end()) {
-                Entry e = it->second;
-                running_.erase(it);
-                e.state = "done";
-                e.progress = 100;
-                e.finishedAt = nowMs();
-                finished(std::move(e));
+            {
+                std::lock_guard<std::mutex> lk(m_);
+                known_[spec.key] = {State::Done, "", 100, std::chrono::steady_clock::now()};
+                auto it = running_.find(spec.key);
+                if (it != running_.end()) {
+                    Entry e = it->second;
+                    running_.erase(it);
+                    e.state = "done";
+                    e.progress = 100;
+                    e.finishedAt = nowMs();
+                    finished(std::move(e));
+                }
             }
+            wake(spec.key);  // the result is in the cache now
             return express::obj("key", spec.key);
         },
         bullmq::WorkerOptions{.connection = conn, .concurrency = workers, .autorun = true, .lockDurationMs = 3600 * 1000});
     worker_->on("failed", [this](const bullmq::Job &job) {
-        std::lock_guard<std::mutex> lk(m_);
         std::string key = job.data["key"].asString();
+        struct Wake {  // after m_ is let go, also on the early return
+            MediaJobs *self;
+            std::string key;
+            bool on = false;
+            ~Wake() {
+                if (on) self->wake(key);
+            }
+        } waker{this, key};
+        std::lock_guard<std::mutex> lk(m_);
         if (job.state != "failed") {
             // bullmqpp says "failed" after every failed attempt; this one will be tried again (attempts: 2,
             // 5 s later), so it is still pending: no 422, and the jobs page shows it waiting
@@ -257,6 +268,7 @@ MediaJobs::MediaJobs(std::shared_ptr<storage::Storage> storage, std::shared_ptr<
             return;
         }
         known_[key] = {State::Failed, job.failedReason, 0, std::chrono::steady_clock::now()};
+        waker.on = true;
         Entry e;
         auto it = running_.find(key);
         if (it != running_.end()) {
@@ -392,6 +404,54 @@ MediaJobs::Status MediaJobs::status(const std::string &key) {
     auto it = known_.find(key);
     if (it == known_.end()) return {State::Pending, "", 0};
     return {it->second.state, it->second.error, it->second.progress};
+}
+
+std::uint64_t MediaJobs::whenSettled(const std::string &key, std::function<void()> fn) {
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        auto it = known_.find(key);
+        bool settled = it != known_.end() && it->second.state != State::Pending;
+        if (!settled) {
+            auto id = nextWaiter_++;
+            waiters_[key].emplace_back(id, std::move(fn));
+            return id;
+        }
+    }
+    fn();
+    return 0;
+}
+
+void MediaJobs::forget(const std::string &key, std::uint64_t id) {
+    if (!id) return;
+    std::lock_guard<std::mutex> lk(m_);
+    auto it = waiters_.find(key);
+    if (it == waiters_.end()) return;
+    std::erase_if(it->second, [id](const auto &w) { return w.first == id; });
+    if (it->second.empty()) waiters_.erase(it);
+}
+
+std::size_t MediaJobs::waiting() const {
+    std::lock_guard<std::mutex> lk(m_);
+    std::size_t n = 0;
+    for (const auto &[k, v] : waiters_) n += v.size();
+    return n;
+}
+
+void MediaJobs::wake(const std::string &key) {
+    std::vector<std::pair<std::uint64_t, std::function<void()>>> list;
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        auto it = waiters_.find(key);
+        if (it == waiters_.end()) return;
+        list = std::move(it->second);
+        waiters_.erase(it);
+    }
+    for (auto &[id, fn] : list) {
+        try {
+            fn();
+        } catch (...) {
+        }
+    }
 }
 
 MediaJobs::Status MediaJobs::request(const JobSpec &spec) {

@@ -1,0 +1,62 @@
+{
+  "scenario": "cache-miss",
+  "about": "GET /img/w_<new>,h_<new>,c_fill,f_webp/<id>: a new transformation every time (libvips render, then stored)",
+  "label": "cache-miss",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 1000,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 40,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:07:16.580Z",
+  "smooth": {
+    "vus": 16,
+    "bestRps": 81,
+    "atVus": 16,
+    "p95": 930.6
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 16,
+      "seconds": 40,
+      "requests": 3242,
+      "rps": 81,
+      "okPerSec": 80.4,
+      "errPct": 0.77,
+      "p50": 60.3,
+      "p90": 560.7,
+      "p95": 930.6,
+      "p99": 1895.5,
+      "max": 2074,
+      "mbPerSec": 0.45,
+      "codes": {
+        "200": 3217,
+        "503": 25
+      },
+      "errors": {},
+      "loaderCpu": 4.5,
+      "wallSeconds": 42.3,
+      "server": {
+        "cpuAvg": 279.4,
+        "cpuMax": 287.4,
+        "rssMaxMB": 209.7,
+        "rssEndMB": 207,
+        "threads": 40,
+        "fds": 45
+      },
+      "smooth": true
+    }
+  ]
+}

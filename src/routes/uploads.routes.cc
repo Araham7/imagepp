@@ -15,6 +15,7 @@
 // random 32-character ids (whoever has one may add pieces), they expire after UPLOAD_SESSION_HOURS.
 #include <express/express.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -29,6 +30,7 @@
 #include <cerrno>
 
 #include "config/config.hpp"
+#include "config/pools.hpp"
 #include "middlewares/auth.middleware.hpp"
 #include "routes/routes.hpp"
 #include "routes/uploads.hpp"
@@ -94,7 +96,13 @@ std::map<std::string, std::string> parseMetadata(const std::string &h) {
     return m;
 }
 
-std::mutex gMutex;  // one writer per session at a time (and the sweep)
+// 0.27.0: no global lock any more. Before, one mutex (gMutex) was held while every 1 MB piece of every
+// upload was written and while each new session scanned the whole folder, so 8-64 parallel uploads
+// all ended at ~4 files/s with half the CPU idle (load test). One piece at a time per session is the
+// per-session file lock (lockUploadSession, since 0.22.0); the old sessions are swept at most once
+// a minute, by one thread, and nobody waits for it.
+std::mutex gSweepMutex;
+std::atomic<std::int64_t> gLastSweep{0};
 
 void sweep() {
     std::error_code ec;
@@ -115,6 +123,17 @@ void sweep() {
         } catch (...) {
         }
     }
+}
+
+// called on session creation: sweeps when the last sweep was a minute ago or more
+void maybeSweep() {
+    auto t = now();
+    auto last = gLastSweep.load();
+    if (t - last < 60) return;
+    std::unique_lock<std::mutex> lk(gSweepMutex, std::try_to_lock);
+    if (!lk.owns_lock()) return;  // another thread sweeps right now
+    if (!gLastSweep.compare_exchange_strong(last, t)) return;
+    sweep();
 }
 
 // fcntl lock on a whole file, held by this open file (OFD locks: also between threads of one
@@ -165,7 +184,6 @@ std::optional<UploadSession> loadUploadSession(const std::string &sid) {
 
 void dropUploadSession(const std::string &sid) {
     if (!validSid(sid)) return;
-    std::lock_guard<std::mutex> lk(gMutex);
     std::error_code ec;
     fs::remove(dir() + "/" + sid + ".json", ec);
     fs::remove(dir() + "/" + sid + ".part", ec);
@@ -200,7 +218,7 @@ std::shared_ptr<UploadSessionLock> lockUploadSession(const std::string &sid, int
     return lock;
 }
 
-void uploadRoutes(express::Router &r, const Services &services) {
+void uploadRoutes(express::Router &r, const Services &services, express::Middleware createLimit) {
     auto auth = services.auth;
     const auto &c = config::get();
     std::uint64_t maxSize = express::parseBytes(c.maxMediaSize);
@@ -214,7 +232,7 @@ void uploadRoutes(express::Router &r, const Services &services) {
         res.sendStatus(204);
     });
 
-    r.post("/uploads", [auth, maxSize, maxChunk](express::Req req, express::Res res) -> express::Task<> {
+    r.post("/uploads", createLimit, [auth, maxSize, maxChunk](express::Req req, express::Res res) -> express::Task<> {
         std::string len = req.header("upload-length");
         if (len.empty() && req.is("json")) {
             const auto &b = req.json();
@@ -267,10 +285,10 @@ void uploadRoutes(express::Router &r, const Services &services) {
         s.length = length;
         s.name = name.substr(0, 255);
         s.createdAt = now();
-        co_await express::offload([s] {
-            std::lock_guard<std::mutex> lk(gMutex);
-            fs::create_directories(dir());
-            sweep();
+        co_await express::offload(pools::upload(), [s] {
+            std::error_code ec;
+            fs::create_directories(dir(), ec);
+            maybeSweep();
             express::Json f(::Json::objectValue);
             for (const auto &[k, v] : s.fields) f[k] = v;
             auto j = express::obj("length", static_cast<::Json::UInt64>(s.length), "name", s.name, "actor", s.actor, "actorName",
@@ -314,12 +332,11 @@ void uploadRoutes(express::Router &r, const Services &services) {
         std::uint64_t offset = std::stoull(off);
         auto body = std::make_shared<std::string>(req.body());
         if (body->size() > maxChunk) throw express::HttpError(413, "A piece may be at most " + std::to_string(maxChunk) + " bytes");
-        auto newOffset = co_await express::offload([sid, offset, body]() -> std::uint64_t {
+        auto newOffset = co_await express::offload(pools::upload(), [sid, offset, body]() -> std::uint64_t {
             // 0.22.0: one piece at a time per session, also between servers sharing UPLOAD_SESSIONS_DIR
             // (before, two servers could both append at the same offset)
             auto held = lockUploadSession(sid);
             if (!held) throw express::HttpError(404, "Upload not found (finished, cancelled or expired)");
-            std::lock_guard<std::mutex> lk(gMutex);
             auto s = loadUploadSession(sid);
             if (!s) throw express::HttpError(404, "Upload not found (finished, cancelled or expired)");
             if (offset != s->offset)

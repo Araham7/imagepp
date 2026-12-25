@@ -1,0 +1,61 @@
+{
+  "scenario": "upload-video",
+  "about": "POST /api/v1/upload of the 10 s 720p MP4 (~2 MB): ffprobe checks it, metadata removed, poster made",
+  "label": "upload-video",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 3000,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 40,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:17:40.687Z",
+  "smooth": {
+    "vus": 16,
+    "bestRps": 7.5,
+    "atVus": 16,
+    "p95": 2429.1
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 16,
+      "seconds": 40,
+      "requests": 300,
+      "rps": 7.5,
+      "okPerSec": 7.5,
+      "errPct": 0,
+      "p50": 2131,
+      "p90": 2328.6,
+      "p95": 2429.1,
+      "p99": 2513.3,
+      "max": 2750,
+      "mbPerSec": 0.01,
+      "codes": {
+        "201": 300
+      },
+      "errors": {},
+      "loaderCpu": 2.6,
+      "wallSeconds": 43.8,
+      "server": {
+        "cpuAvg": 30.5,
+        "cpuMax": 64.9,
+        "rssMaxMB": 542.2,
+        "rssEndMB": 460.7,
+        "threads": 37,
+        "fds": 71
+      },
+      "smooth": true
+    }
+  ]
+}

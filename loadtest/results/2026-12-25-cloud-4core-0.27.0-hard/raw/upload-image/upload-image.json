@@ -1,0 +1,61 @@
+{
+  "scenario": "upload-image",
+  "about": "POST /api/v1/upload: a 1920x1280 JPEG (~0.4 MB), metadata stripped, stored, indexed",
+  "label": "upload-image",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 1000,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 40,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:08:30.630Z",
+  "smooth": {
+    "vus": 32,
+    "bestRps": 177.9,
+    "atVus": 32,
+    "p95": 198
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 32,
+      "seconds": 40,
+      "requests": 7117,
+      "rps": 177.9,
+      "okPerSec": 177.9,
+      "errPct": 0,
+      "p50": 178.7,
+      "p90": 193,
+      "p95": 198,
+      "p99": 212,
+      "max": 309.2,
+      "mbPerSec": 0.12,
+      "codes": {
+        "201": 7117
+      },
+      "errors": {},
+      "loaderCpu": 11.9,
+      "wallSeconds": 42.2,
+      "server": {
+        "cpuAvg": 251.4,
+        "cpuMax": 257,
+        "rssMaxMB": 180.3,
+        "rssEndMB": 180.1,
+        "threads": 41,
+        "fds": 93
+      },
+      "smooth": true
+    }
+  ]
+}

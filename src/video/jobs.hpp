@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "cache/transform_cache.hpp"
 #include "storage/storage.hpp"
@@ -57,6 +58,13 @@ class MediaJobs {
 
     Status request(const JobSpec &spec);  // blocking (storage / Redis): call inside offload
     Status status(const std::string &key);
+
+    // 0.27.0: fn runs once when the job of `key` ends on this server (done or failed), at once when it
+    // already has. A waiting request is woken by it instead of asking again every 0.4 s. Returns an id
+    // for forget() (call it when you stop waiting; a job that ran on another server never wakes anyone).
+    std::uint64_t whenSettled(const std::string &key, std::function<void()> fn);
+    void forget(const std::string &key, std::uint64_t id);
+    std::size_t waiting() const;  // waiters not woken yet (tests)
     JobCounts counts();
 
     // the dashboard's Video jobs page: what runs / waits now, and the last finished ones (this server)
@@ -84,7 +92,7 @@ class MediaJobs {
     std::string backend_;
     std::unique_ptr<bullmq::Queue> queue_;
     std::unique_ptr<bullmq::Worker> worker_;
-    std::mutex m_;
+    mutable std::mutex m_;
     struct Known {
         State state = State::Pending;
         std::string error;
@@ -95,6 +103,9 @@ class MediaJobs {
     std::map<std::string, Known> known_;  // what this server saw happen
     std::deque<Entry> history_;           // finished jobs, newest first (at most 100)
     std::map<std::string, Entry> running_;  // started on this server
+    std::map<std::string, std::vector<std::pair<std::uint64_t, std::function<void()>>>> waiters_;
+    std::uint64_t nextWaiter_ = 1;
+    void wake(const std::string &key);  // m_ NOT held
     void finished(Entry e);
     // a job's H.264 through withEncoder(): the encoders tried, kept with the job for the jobs page
     void encodeWith(const std::string &key, const std::function<void(Encoder)> &work);

@@ -480,7 +480,11 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path, int pgPool) : 
         exec("UPDATE images SET updated_at = created_at");
     }
     if (!hasColumn("images", "deleted_at")) exec("ALTER TABLE images ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0");
-    exec("CREATE INDEX IF NOT EXISTS images_deleted_at ON images(deleted_at)");
+    // 0.27.0: only the trash in this index. One over every row (images_deleted_at) made SQLite list a
+    // folder by reading every live image (they all have deleted_at = 0): 7,500 photos 3.7 ms, 19,000
+    // photos 10.7 ms and more per list (load test). Live rows: images_live / images_folder_live below.
+    exec("CREATE INDEX IF NOT EXISTS images_trash ON images(deleted_at) WHERE deleted_at <> 0");
+    exec("DROP INDEX IF EXISTS images_deleted_at");
     exec("CREATE TABLE IF NOT EXISTS image_versions ("
          "  image_id      TEXT NOT NULL REFERENCES images(id) ON DELETE CASCADE ON UPDATE CASCADE,"
          "  version       INTEGER NOT NULL,"
@@ -528,6 +532,10 @@ SqliteMetadataStore::SqliteMetadataStore(const std::string &path, int pgPool) : 
     if (!hasColumn("images", "loop_count")) exec("ALTER TABLE images ADD COLUMN loop_count INTEGER NOT NULL DEFAULT 0");
     exec("CREATE INDEX IF NOT EXISTS images_folder ON images(folder)");
     exec("CREATE INDEX IF NOT EXISTS images_hash ON images(content_hash)");
+    // 0.27.0: lists and their totals read these indexes only (no rows): a folder (also with its
+    // sub-folders: folder = x OR x/ <= folder < x0), and everything, newest first
+    exec("CREATE INDEX IF NOT EXISTS images_folder_live ON images(folder, deleted_at, created_at, id)");
+    exec("CREATE INDEX IF NOT EXISTS images_live ON images(created_at, id) WHERE deleted_at = 0");
     exec("CREATE TABLE IF NOT EXISTS image_tags ("
          "  image_id TEXT NOT NULL REFERENCES images(id) ON DELETE CASCADE ON UPDATE CASCADE,"
          "  tag      TEXT NOT NULL,"
@@ -1063,7 +1071,12 @@ Where searchWhere(const SearchQuery &q, bool pg) {
     if (q.folder) {
         if (q.recursive && !q.folder->empty()) {
             w.text(" AND (folder = ?", *q.folder);
-            w.text(" OR folder LIKE ? ESCAPE '\\')", likeEscape(*q.folder) + "/%");
+            if (pg)  // a locale collation does not sort "/" bytewise
+                w.text(" OR folder LIKE ? ESCAPE '\\')", likeEscape(*q.folder) + "/%");
+            else {  // SQLite (0.27.0): a range the index can read; "0" is the byte after "/"
+                w.text(" OR (folder >= ?", *q.folder + "/");
+                w.text(" AND folder < ?))", *q.folder + "0");
+            }
         } else if (!q.recursive) {
             w.text(" AND folder = ?", *q.folder);
         }
@@ -1122,9 +1135,13 @@ std::vector<ImageRecord> SqliteMetadataStore::search(const SearchQuery &q) const
     Lease lk(db_, m_);
     Where w = searchWhere(q, isPg(db_));
     std::string dir = q.ascending ? " ASC" : " DESC";
-    Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images" + w.sql + " ORDER BY " + sort + dir + ", id" + dir +
-                 " LIMIT ? OFFSET ?")
-                    .c_str());
+    std::string order = " ORDER BY " + sort + dir + ", id" + dir;
+    // SQLite (0.27.0): the page's ids first, from an index alone, then only those 20 rows (before, every
+    // matching row was read and sorted to keep 20)
+    std::string sql = isPg(db_) ? std::string("SELECT ") + COLUMNS + " FROM images" + w.sql + order + " LIMIT ? OFFSET ?"
+                                : std::string("SELECT ") + COLUMNS + " FROM images WHERE id IN (SELECT id FROM images" + w.sql + order +
+                                      " LIMIT ? OFFSET ?)" + order;
+    Stmt s(db_, sql.c_str());
     int i = w.bind(s);
     s.bind(i, std::int64_t{q.limit}).bind(i + 1, std::int64_t{q.offset});
     std::vector<ImageRecord> out;
@@ -1237,14 +1254,27 @@ bool SqliteMetadataStore::setPlaceholder(const std::string &id, const std::strin
     return changes(db_) > 0;
 }
 
-std::vector<ImageRecord> SqliteMetadataStore::findByHash(const std::string &hash) const {
+std::vector<ImageRecord> SqliteMetadataStore::findByHash(const std::string &hash, int limit, int offset, const std::string &except) const {
     if (hash.empty()) return {};
     Lease lk(db_, m_);
-    Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images WHERE content_hash = ? AND deleted_at = 0 ORDER BY created_at").c_str());
-    s.bind(1, hash);
+    bool page = limit > 0 || offset > 0;  // PostgreSQL takes no LIMIT -1: no LIMIT at all for "all"
+    Stmt s(db_, (std::string("SELECT ") + COLUMNS + " FROM images WHERE content_hash = ? AND deleted_at = 0 AND id <> ? ORDER BY created_at, id" +
+                 (page ? " LIMIT ? OFFSET ?" : ""))
+                    .c_str());
+    s.bind(1, hash).bind(2, except);
+    if (page) s.bind(3, std::int64_t{limit > 0 ? limit : 1000000000}).bind(4, std::int64_t{std::max(0, offset)});
     std::vector<ImageRecord> out;
     while (s.step()) out.push_back(readRow(s));
     return out;
+}
+
+std::int64_t SqliteMetadataStore::countByHash(const std::string &hash, const std::string &except) const {
+    if (hash.empty()) return 0;
+    Lease lk(db_, m_);
+    Stmt s(db_, "SELECT COUNT(*) FROM images WHERE content_hash = ? AND deleted_at = 0 AND id <> ?");
+    s.bind(1, hash).bind(2, except);
+    s.step();
+    return s.int64(0);
 }
 
 void SqliteMetadataStore::upsertPreset(const PresetRecord &p) {

@@ -1,0 +1,61 @@
+{
+  "scenario": "api-read",
+  "about": "API reads with the key: GET /api/v1/images/<id> and GET /api/v1/images?folder=loadtest&limit=20 (half each)",
+  "label": "api-read",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 200,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 40,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:10:59.206Z",
+  "smooth": {
+    "vus": 64,
+    "bestRps": 6196,
+    "atVus": 64,
+    "p95": 15.3
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 64,
+      "seconds": 40.3,
+      "requests": 249902,
+      "rps": 6196,
+      "okPerSec": 6196,
+      "errPct": 0,
+      "p50": 8.2,
+      "p90": 13,
+      "p95": 15.3,
+      "p99": 24.9,
+      "max": 483.9,
+      "mbPerSec": 39.92,
+      "codes": {
+        "200": 249902
+      },
+      "errors": {},
+      "loaderCpu": 72.5,
+      "wallSeconds": 42.5,
+      "server": {
+        "cpuAvg": 222.1,
+        "cpuMax": 269.3,
+        "rssMaxMB": 157.7,
+        "rssEndMB": 151.6,
+        "threads": 28,
+        "fds": 93
+      },
+      "smooth": true
+    }
+  ]
+}

@@ -10,10 +10,11 @@ Results of the first runs (a 4-core cloud computer, imagepp 0.24.1 and 0.25.0), 
 | File | What it is |
 |---|---|
 | `imagepp-load.mjs` | the load tool: Node.js 18+, no npm packages. `node loadtest/imagepp-load.mjs list` shows the scenarios |
+| `hard.sh` | 0.27.0: the ~20-minute hard test: every feature once at a heavy load on one server that runs the whole time, 60 s idle (memory), the rate limits |
 | `run-all.sh` | the whole test with one command: starts its own imagepp in a temp folder, runs every round, writes the report |
 | `make-fixtures.sh` | makes the test files (a 1920x1280 JPEG, a 10 s 720p MP4, a 16 MB MP4) with ffmpeg |
 | `report.mjs` | JSON results → `REPORT.md` (tables + Mermaid charts) |
-| `RESULTS.md` | the summary of the December 25 runs: numbers, 0.24.1 vs 0.25.0, bugs fixed and still open |
+| `RESULTS.md` | the summary of the December 25 runs: numbers, 0.24.1 vs 0.25.0, bugs fixed, and the 0.27.0 hard test |
 | `results/<run>/` | `REPORT.md`, `console.log` and `raw/<round>/<scenario>.json` of one run |
 
 ```mermaid

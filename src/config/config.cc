@@ -56,6 +56,8 @@ const Config &load(const std::string &envFile) {
     if (c.uploadConcurrency == 0) c.uploadConcurrency = static_cast<int>(std::max(2u, std::thread::hardware_concurrency()));
     // 0.26.0: libvips threads per image. VIPS_CONCURRENCY (libvips' own setting) is the fallback, as before.
     c.libvipsThreadsSetting = env::get("LIBVIPS_THREADS", env::get("VIPS_CONCURRENCY", "1"));
+    c.memoryTrimSeconds = static_cast<int>(env::getInt("MEMORY_TRIM_SECONDS", 10));
+    c.mallocArenas = static_cast<int>(env::getInt("MALLOC_ARENAS", 0));
     c.cacheEnabled = env::getBool("CACHE_ENABLED", true);
     c.cacheMaxSize = env::get("CACHE_MAX_SIZE", "2gb");
     c.cacheSweepInterval = static_cast<int>(env::getInt("CACHE_SWEEP_INTERVAL", 300));
@@ -227,6 +229,8 @@ const Config &load(const std::string &envFile) {
             throw std::runtime_error(std::string(name) + " must be a size of at least 64kb, like 500mb");
         }
     }
+    if (c.memoryTrimSeconds < 0 || c.memoryTrimSeconds > 3600) throw std::runtime_error("MEMORY_TRIM_SECONDS must be 0..3600");
+    if (c.mallocArenas < 0 || c.mallocArenas > 1024) throw std::runtime_error("MALLOC_ARENAS must be 0..1024");
     if (c.uploadSessionHours < 1 || c.uploadSessionHours > 24 * 30) throw std::runtime_error("UPLOAD_SESSION_HOURS must be 1..720");
     if (c.maxVideoDimension < 16 || c.maxVideoDimension > 16384) throw std::runtime_error("MAX_VIDEO_DIMENSION must be 16..16384");
     if (c.maxMediaDuration < 1 || c.maxMediaDuration > 24 * 3600) throw std::runtime_error("MAX_MEDIA_DURATION must be 1..86400 (seconds)");

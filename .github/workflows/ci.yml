@@ -73,6 +73,9 @@ jobs:
       - name: Memory stays flat under many /img answers (the 0.24.0 leak)
         run: tests/memory_api.sh build/imagepp
 
+      - name: The load-test fixes of 0.27.0 (tus lock + rate limit, duplicateOf, TCP_NODELAY, big folder lists, video job wake-up, memory trim)
+        run: tests/fixes_api.sh build/imagepp
+
       - name: Editing uploaded images (signed replace, ifVersion)
         run: tests/replace_api.sh build/imagepp
 
@@ -88,7 +91,7 @@ jobs:
         run: |
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "CREATE USER imagepp PASSWORD 'imagepp' SUPERUSER;"
-          for t in dashboard media replace cdn mappings cluster; do
+          for t in dashboard media replace cdn mappings cluster fixes; do
             sudo -u postgres createdb -O imagepp "t_$t"
             METADATA_DRIVER=postgres DATABASE_URL="postgres://imagepp:imagepp@127.0.0.1:5432/t_$t" tests/${t}_api.sh build/imagepp
           done

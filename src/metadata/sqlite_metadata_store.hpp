@@ -50,7 +50,8 @@ class SqliteMetadataStore : public MetadataStore {
     std::vector<std::pair<std::string, std::int64_t>> tagCounts() const override;
     bool setContext(const std::string &id, const std::string &json) override;
     bool setPlaceholder(const std::string &id, const std::string &dataUri) override;
-    std::vector<ImageRecord> findByHash(const std::string &hash) const override;
+    std::vector<ImageRecord> findByHash(const std::string &hash, int limit = 0, int offset = 0, const std::string &except = "") const override;
+    std::int64_t countByHash(const std::string &hash, const std::string &except = "") const override;
     void upsertPreset(const PresetRecord &p) override;
     std::optional<PresetRecord> findPreset(const std::string &name) const override;
     std::vector<PresetRecord> listPresets() const override;

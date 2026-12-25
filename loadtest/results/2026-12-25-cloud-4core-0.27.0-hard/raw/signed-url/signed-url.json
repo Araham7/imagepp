@@ -1,0 +1,61 @@
+{
+  "scenario": "signed-url",
+  "about": "Private images: POST /api/v1/sign/url (app key) and GET the signed /img/s--…--/w_300/<id> (half each)",
+  "label": "signed-url",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 200,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 30,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:13:08.116Z",
+  "smooth": {
+    "vus": 128,
+    "bestRps": 7013.1,
+    "atVus": 128,
+    "p95": 27.2
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 128,
+      "seconds": 30.5,
+      "requests": 214111,
+      "rps": 7013.1,
+      "okPerSec": 7013.1,
+      "errPct": 0,
+      "p50": 14.1,
+      "p90": 24.7,
+      "p95": 27.2,
+      "p99": 36.5,
+      "max": 824.9,
+      "mbPerSec": 20.58,
+      "codes": {
+        "200": 214111
+      },
+      "errors": {},
+      "loaderCpu": 91.7,
+      "wallSeconds": 32.6,
+      "server": {
+        "cpuAvg": 154.8,
+        "cpuMax": 195,
+        "rssMaxMB": 158.5,
+        "rssEndMB": 151.9,
+        "threads": 31,
+        "fds": 157
+      },
+      "smooth": true
+    }
+  ]
+}

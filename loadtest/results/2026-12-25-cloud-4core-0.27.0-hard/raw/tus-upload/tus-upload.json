@@ -1,0 +1,61 @@
+{
+  "scenario": "tus-upload",
+  "about": "Resumable (tus) upload of a 16 MB file in 1 MB pieces: POST /api/v1/uploads, 16 x PATCH, then POST /api/v1/upload {upload}; one operation = one whole file",
+  "label": "tus-upload",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 10000,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 60,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:19:19.233Z",
+  "smooth": {
+    "vus": 32,
+    "bestRps": 5,
+    "atVus": 32,
+    "p95": 8001
+  },
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 32,
+      "seconds": 60,
+      "requests": 302,
+      "rps": 5,
+      "okPerSec": 5,
+      "errPct": 0,
+      "p50": 6821,
+      "p90": 7896,
+      "p95": 8001,
+      "p99": 8475,
+      "max": 9027,
+      "mbPerSec": 77.9,
+      "codes": {
+        "201": 302
+      },
+      "errors": {},
+      "loaderCpu": 8.4,
+      "wallSeconds": 68.2,
+      "server": {
+        "cpuAvg": 45.9,
+        "cpuMax": 124.8,
+        "rssMaxMB": 577.5,
+        "rssEndMB": 295.1,
+        "threads": 37,
+        "fds": 103
+      },
+      "smooth": true
+    }
+  ]
+}

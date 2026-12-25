@@ -1,0 +1,56 @@
+{
+  "scenario": "original",
+  "about": "GET /img/<id>: the original 1920x1280 JPEG (~0.4 MB) from disk",
+  "label": "original",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 100,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 30,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:06:02.273Z",
+  "smooth": null,
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 256,
+      "seconds": 30.1,
+      "requests": 90729,
+      "rps": 3018.3,
+      "okPerSec": 3018.3,
+      "errPct": 0,
+      "p50": 79,
+      "p90": 97.7,
+      "p95": 103.4,
+      "p99": 182.5,
+      "max": 527.3,
+      "mbPerSec": 1155.44,
+      "codes": {
+        "200": 90729
+      },
+      "errors": {},
+      "loaderCpu": 99.7,
+      "wallSeconds": 32.2,
+      "server": {
+        "cpuAvg": 71.5,
+        "cpuMax": 86.6,
+        "rssMaxMB": 77.3,
+        "rssEndMB": 77.3,
+        "threads": 28,
+        "fds": 285
+      },
+      "smooth": false
+    }
+  ]
+}

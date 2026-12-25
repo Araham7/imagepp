@@ -1,0 +1,49 @@
+server pid 24276
+[13:04:12] cache-hit: cache-hit 512 VUs 40s
+     512 VUs      6416 op/s  p50 66.7  p95 85.8  p99 452.9 ms  err 0% cpu 151.3% rss 103.2 MB tool 79%  {"200":258988}
+[13:05:27] original: original 256 VUs 30s
+     256 VUs    3018.3 op/s  p50 79  p95 103.4  p99 182.5 ms  err 0% cpu 71.5% rss 77.3 MB tool 99.7%  {"200":90729}  <- over SLO
+[13:06:32] cache-miss: cache-miss 16 VUs 40s
+      16 VUs        81 op/s  p50 60.3  p95 930.6  p99 1895.5 ms  err 0.77% cpu 279.4% rss 209.7 MB tool 4.5%  {"200":3217,"503":25}
+[13:07:46] upload-image: upload-image 32 VUs 40s
+      32 VUs     177.9 op/s  p50 178.7  p95 198  p99 212 ms  err 0% cpu 251.4% rss 180.3 MB tool 11.9%  {"201":7117}
+[13:09:00] upload-same-file: upload-same-file 32 VUs 40s
+      32 VUs     215.7 op/s  p50 144.4  p95 188.3  p99 203.5 ms  err 0% cpu 232% rss 154.6 MB tool 8.7%  {"201":8629}
+[13:10:14] api-read: api-read 64 VUs 40s
+      64 VUs      6196 op/s  p50 8.2  p95 15.3  p99 24.9 ms  err 0% cpu 222.1% rss 157.7 MB tool 72.5%  {"200":249902}
+[13:11:29] api-write: api-write 64 VUs 30s
+      64 VUs    2708.5 op/s  p50 22  p95 40.3  p99 59.6 ms  err 0% cpu 136% rss 151.6 MB tool 36.3%  {"200":81448}
+[13:12:33] signed-url: signed-url 128 VUs 30s
+     128 VUs    7013.1 op/s  p50 14.1  p95 27.2  p99 36.5 ms  err 0% cpu 154.8% rss 158.5 MB tool 91.7%  {"200":214111}
+[13:13:38] embed-token: embed-token 32 VUs 20s
+      32 VUs     632.8 op/s  p50 45.8  p95 79.1  p99 131.9 ms  err 0% cpu 113.6% rss 155.7 MB tool 19%  {"200":12657}
+[13:14:32] range: range 128 VUs 30s
+     128 VUs    1672.6 op/s  p50 70.7  p95 102.3  p99 161.8 ms  err 0% cpu 81.9% rss 163 MB tool 99.7%  {"206":50227}
+[13:15:36] hls-viewers: hls-viewers 2000 VUs 40s
+    2000 VUs     499.9 op/s  p50 1.6  p95 14.7  p99 59.1 ms  err 0% cpu 18.5% rss 157.9 MB tool 29.5%  {"200":19995}
+[13:16:54] upload-video: upload-video 16 VUs 40s
+      16 VUs       7.5 op/s  p50 2131  p95 2429.1  p99 2513.3 ms  err 0% cpu 30.5% rss 542.2 MB tool 2.6%  {"201":300}
+[13:18:08] tus-upload: tus-upload 32 VUs 60s
+      32 VUs         5 op/s  p50 6821  p95 8001  p99 8475 ms  err 0% cpu 45.9% rss 577.5 MB tool 8.4%  {"201":302}
+[13:19:43] video-jobs: video-jobs 8 VUs 60s
+       8 VUs       1.2 op/s  p50 6472.8  p95 6854.7  p99 7053.4 ms  err 0% cpu 86.4% rss 428.6 MB tool 0.5%  {"200":72}
+[13:21:17] interference: cache-hit 64 VUs 40s
+      64 VUs    6194.7 op/s  p50 8  p95 17.2  p99 25.1 ms  err 0% cpu 271.3% rss 246.9 MB tool 64.7%  {"200":249818}
+[13:22:36] mixed-3000: mixed-users 3000 VUs 120s
+    3000 VUs    2769.5 op/s  p50 5.4  p95 100.6  p99 2023.7 ms  err 3.2% cpu 293.4% rss 356.7 MB tool 46.1%  {"200":314932,"201":6779,"503":10625}  <- over SLO
+[13:25:10] mixed-6000: mixed-users 6000 VUs 60s
+    6000 VUs    4377.7 op/s  p50 73.9  p95 2033.5  p99 4865.1 ms  err 4.06% cpu 291.5% rss 1493.4 MB tool 74.4%  {"200":247931,"201":4419,"503":10670}  <- over SLO
+[13:26:44] idle 60 s (memory after the overload)
+idle RSS 230376 kB
+server 500 lines: 0
+[13:27:47] rate-limits
+
+== rate-limits
+   uploads: first 429 at #61 {"201":60,"429":10}; tus creates after that: {"429":20}
+[
+  {
+    "scenario": "rate-limits"
+  }
+]
+tus create after the upload limit: 429
+[13:27:48] done

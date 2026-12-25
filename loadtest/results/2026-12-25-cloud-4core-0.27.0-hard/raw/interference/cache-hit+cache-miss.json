@@ -1,0 +1,70 @@
+{
+  "scenario": "cache-hit",
+  "about": "GET /img/w_400,f_webp/<id> that is already in the transform cache (X-Cache: HIT)",
+  "label": "interference",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 100,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 40,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:22:04.284Z",
+  "smooth": {
+    "vus": 64,
+    "bestRps": 6194.7,
+    "atVus": 64,
+    "p95": 17.2
+  },
+  "broke": null,
+  "background": {
+    "scenario": "cache-miss",
+    "vus": 16,
+    "requests": 2345,
+    "errPct": 0.04,
+    "codes": {
+      "200": 2344,
+      "503": 1
+    }
+  },
+  "steps": [
+    {
+      "vus": 64,
+      "seconds": 40.3,
+      "requests": 249818,
+      "rps": 6194.7,
+      "okPerSec": 6194.7,
+      "errPct": 0,
+      "p50": 8,
+      "p90": 14.6,
+      "p95": 17.2,
+      "p99": 25.1,
+      "max": 447.3,
+      "mbPerSec": 33.25,
+      "codes": {
+        "200": 249818
+      },
+      "errors": {},
+      "loaderCpu": 64.7,
+      "wallSeconds": 42.5,
+      "server": {
+        "cpuAvg": 271.3,
+        "cpuMax": 296,
+        "rssMaxMB": 246.9,
+        "rssEndMB": 246.5,
+        "threads": 40,
+        "fds": 111
+      },
+      "smooth": true
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "scenario": "mixed-users",
+  "about": "Real users (think 0.5-1.5 s): 80 % cached thumbnails, 8 % originals, 5 % new transforms, 4 % API reads, 2 % image uploads, 1 % HLS segments",
+  "label": "mixed-6000",
+  "bases": [
+    "http://127.0.0.1:4700"
+  ],
+  "slo": 500,
+  "stopP95": 999999,
+  "stopErrors": 100,
+  "secondsPerStep": 60,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "ramGB": 15.7,
+    "os": "Linux 6.18.44-fc-v5705 x64",
+    "node": "v22.24.0",
+    "serverCores": null,
+    "loaderCores": null
+  },
+  "at": "2026-12-25T13:26:20.772Z",
+  "smooth": null,
+  "broke": null,
+  "background": null,
+  "steps": [
+    {
+      "vus": 6000,
+      "seconds": 60.1,
+      "requests": 263020,
+      "rps": 4377.7,
+      "okPerSec": 4200.1,
+      "errPct": 4.06,
+      "p50": 73.9,
+      "p90": 390.5,
+      "p95": 2033.5,
+      "p99": 4865.1,
+      "max": 10813.8,
+      "mbPerSec": 185.55,
+      "codes": {
+        "200": 247931,
+        "201": 4419,
+        "503": 10670
+      },
+      "errors": {},
+      "loaderCpu": 74.4,
+      "wallSeconds": 68.3,
+      "server": {
+        "cpuAvg": 291.5,
+        "cpuMax": 298.3,
+        "rssMaxMB": 1493.4,
+        "rssEndMB": 1147.3,
+        "threads": 51,
+        "fds": 5686
+      },
+      "smooth": false
+    }
+  ]
+}
