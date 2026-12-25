@@ -18,11 +18,13 @@
 #include "routes/routes.hpp"
 #include "image/media.hpp"
 #include "config/config.hpp"
+#include "config/pools.hpp"
 
 int main() {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);  // line-buffered: startup lines show up in docker / systemd logs at once
     try {
         const auto &c = imagepp::config::load();
+        imagepp::pools::init();  // 0.25.0: renders and uploads get their own threads (express::pool)
 
         imagepp::Services services;
         if (c.metadataDriver == "postgres") imagepp::cluster::expectCluster();  // Stage 8b: wait for the leader lock
@@ -106,6 +108,8 @@ int main() {
         std::printf("🎨 Transforms: vipspp %s on libvips %s (AVIF %s), up to %d at once\n", VIPSPP_VERSION,
                     vipspp::libvipsVersion().c_str(), vipspp::supports(vipspp::Format::Avif) ? "yes" : "no",
                     c.transformConcurrency);
+        std::printf("🧵 Worker pools: render %u, upload %u, quick work (cache, database, API) %u threads\n",
+                    imagepp::pools::render().threads(), imagepp::pools::upload().threads(), express::pool().threads());
         services.named = std::make_shared<imagepp::images::NamedTransforms>(services.metadata, c.maxTransformDimension);
         services.eager = std::make_shared<imagepp::images::EagerRenderer>(services.storage, services.cache,
                                                                           services.named->lookupFn(), c.maxTransformDimension);

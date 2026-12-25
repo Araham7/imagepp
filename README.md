@@ -144,6 +144,11 @@ Behaviour:
   A result larger than `MAX_TRANSFORM_DIMENSION` on any side (e.g. `w_2500` on a very tall image) → **400**.
 - At most `TRANSFORM_CONCURRENCY` transforms run at once. A request waits up to
   `TRANSFORM_QUEUE_TIMEOUT` ms for a free slot, then gets **503** with `Retry-After: 1`.
+- Since 0.25.0 transforms run on their own `render` pool (`TRANSFORM_CONCURRENCY` threads) and uploads
+  on an `upload` pool (`UPLOAD_CONCURRENCY` threads), both Express++ 0.6.0 worker pools. Cache hits,
+  database reads and the API keep the default pool, so they stay fast while renders or video uploads
+  run. Express++'s `EXPRESS_POOL_RENDER_THREADS` / `EXPRESS_POOL_UPLOAD_THREADS` / `EXPRESS_POOL_THREADS`
+  win over these settings; `GET /api/v1/system` shows the pools (`pools`).
 
 ## Animated images
 
@@ -1275,6 +1280,7 @@ Ids are 16 random base64url characters (96 bits): they cannot be guessed or coun
 | `MAX_TRANSFORM_DIMENSION` | `2500`       | largest `w_` / `h_` and largest result side       |
 | `TRANSFORM_CONCURRENCY` | `0` (= cores)  | transforms running at once                        |
 | `TRANSFORM_QUEUE_TIMEOUT` | `2000`       | ms a request waits for a free slot before 503     |
+| `UPLOAD_CONCURRENCY` | `0` (= cores / 2, min 2) | threads for upload work (checks, video ingest, URL fetch) |
 | `CACHE_ENABLED`   | `true`               | keep transformation results                       |
 | `CACHE_MAX_SIZE`  | `2gb`                | cache size limit (least recently used go first)   |
 | `CACHE_SWEEP_INTERVAL` | `300`           | seconds between size checks                       |

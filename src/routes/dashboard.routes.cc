@@ -328,6 +328,10 @@ void dashboardRoutes(express::Router &r, const Services &services) {
         express::Json origins(::Json::arrayValue);
         for (const auto &o : c.embedOrigins) origins.append(o);
         express::Json embedJson = express::obj("enabled", !c.embedOrigins.empty(), "origins", origins);
+        express::Json poolsJson(::Json::arrayValue);  // 0.25.0: worker pools (render, upload, default) right now
+        for (const auto &p : express::poolStats())
+            poolsJson.append(express::obj("name", p.name, "threads", p.threads, "queued", static_cast<uint64_t>(p.queued),
+                                          "running", static_cast<uint64_t>(p.running), "done", static_cast<uint64_t>(p.done)));
         res.json(express::obj(
             "name", "imagepp", "version", IMAGEPP_VERSION, "libvips", vipspp::libvipsVersion(), "publicUrl", c.publicUrl,
             "features",
@@ -340,7 +344,7 @@ void dashboardRoutes(express::Router &r, const Services &services) {
                          "maxDimension", c.maxDimension, "maxTransformDimension", c.maxTransformDimension, "maxFrames",
                          c.maxFrames, "maxPdfPages", c.maxPdfPages, "maxVersions", c.maxVersions, "trashRetentionDays",
                          c.trashRetentionDays),
-            "ai", aiJson, "media", mediaJson, "embed", embedJson, "moderation", express::obj("mode", c.moderation, "folders", folders), "delivery",
+            "ai", aiJson, "media", mediaJson, "embed", embedJson, "pools", poolsJson, "moderation", express::obj("mode", c.moderation, "folders", folders), "delivery",
             express::obj("signedDelivery", c.signedDelivery, "maxAge", c.deliveryMaxAge), "session",
             express::obj("idleMinutes", c.sessionIdleMinutes, "maxHours", c.sessionMaxHours)));
     });

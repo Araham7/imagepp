@@ -66,6 +66,7 @@ test "$(code -X DELETE -H "$H" "$B/api/v1/cache")" = 200 && ok "a key needs no C
 # ---------------------------------------------------------------- /system, uploads, /stats
 curl -fs -b "$JAR" "$B/api/v1/system" | J "d['name']=='imagepp' and 'limits' in d and d['moderation']['mode']=='manual'" | grep -q True && ok "/system" || fail "/system"
 ! curl -fs -b "$JAR" "$B/api/v1/system" | grep -qi "$KEY" && ok "/system shows no secrets" || fail "/system shows no secrets"
+curl -fs -b "$JAR" "$B/api/v1/system" | J "sorted(p['name'] for p in d['pools'])==['default','render','upload'] and all(p['threads']>=1 and 'queued' in p and 'done' in p for p in d['pools']) and d['pools'][0]['name']=='default'" | grep -q True && ok "/system: worker pools (default, render, upload)" || fail "/system: worker pools"
 
 ID1=$(curl -fs -b "$JAR" -H "X-CSRF-Token: $CSRF" -F file=@"$FIX/photo.png" -F tags=old,keep -F folder=pets "$B/api/v1/upload" | J "d['id']")
 ID2=$(curl -fs -H "$H" -F file=@"$FIX/photo.jpg" -F tags=old -F folder=pets -F access=private "$B/api/v1/upload" | J "d['id']")
