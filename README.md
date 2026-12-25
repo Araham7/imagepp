@@ -1360,7 +1360,7 @@ your own server):
 | `MAX_TRANSFORM_DIMENSION` | `2500`       | largest `w_` / `h_` and largest result side       |
 | `TRANSFORM_CONCURRENCY` | `0` (= cores)  | transforms running at once                        |
 | `TRANSFORM_QUEUE_TIMEOUT` | `2000`       | ms a request waits for a free slot before 503     |
-| `UPLOAD_CONCURRENCY` | `0` (= cores / 2, min 2) | threads for upload work (checks, video ingest, URL fetch) |
+| `UPLOAD_CONCURRENCY` | `0` (= cores, min 2) | threads for upload work (checks, video ingest, URL fetch) |
 | `LIBVIPS_THREADS` | `1` (Docker: `auto`) | libvips threads per image; above 1 needs the [fixed libvips](#multi-threaded-libvips) |
 | `CACHE_ENABLED`   | `true`               | keep transformation results                       |
 | `CACHE_MAX_SIZE`  | `2gb`                | cache size limit (least recently used go first)   |
