@@ -6,6 +6,21 @@ All notable changes to imagepp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-25 — Memory leak on every image answer fixed
+
+### Fixed
+- **Memory leak (found by the new load test):** every `/img` answer with status 200 stayed in memory
+  for good, about 5 KB each (the response, its headers, the request). The hook that counts deliveries
+  for `/api/v1/stats/usage` captured the response it was attached to, and the response owns its hooks:
+  a cycle that was never freed. At 100 images per second that is about 40 GB a day, so a busy server
+  ran out of memory within hours or days. The hook now lets go of the response when it runs. Measured
+  with the same 60 s of cached thumbnails (445 000 answers): 0.24.0 grew to 2.3 GB, 0.24.1 stays at 81 MB.
+  Express++ 0.5.2 also frees `onFinish` hooks once they ran, so the same mistake cannot leak there
+  again; imagepp 0.24.1 does not need it (the Docker image uses it).
+
+### Added
+- `tests/memory_api.sh`: 40 000 `/img` answers, memory may grow by at most 40 MB (0.24.0: ~190 MB); in CI.
+
 ## [0.24.0] - 2026-12-25 — Waveform data, subtitles and chapters
 
 ### Added
