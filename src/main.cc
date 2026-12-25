@@ -45,7 +45,8 @@ int main() {
                                          .maxPdfPages = c.maxPdfPages,
                                          .pdfDensity = c.pdfDensity,
                                          .maxPdfPixels = static_cast<std::uint64_t>(c.maxPdfPixels),
-                                         .timeoutMs = c.renderTimeoutMs});
+                                         .timeoutMs = c.renderTimeoutMs,
+                                         .libvipsThreads = c.libvipsThreads});
         std::printf("🎞️  Animated GIF / WebP: up to %d frames; PDF: %s\n", c.maxFrames,
                     c.allowPdf ? "ON (ALLOW_PDF=true)" : "off");
         services.cache = std::make_shared<imagepp::cache::TransformCache>(
@@ -105,9 +106,16 @@ int main() {
             std::printf("🗃️  Cache: on, up to %s (checked every %d s)\n", c.cacheMaxSize.c_str(), c.cacheSweepInterval);
         else
             std::printf("🗃️  Cache: OFF (CACHE_ENABLED=false): every transform is made again\n");
-        std::printf("🎨 Transforms: vipspp %s on libvips %s (AVIF %s), up to %d at once\n", VIPSPP_VERSION,
-                    vipspp::libvipsVersion().c_str(), vipspp::supports(vipspp::Format::Avif) ? "yes" : "no",
-                    c.transformConcurrency);
+        std::printf("🎨 Transforms: vipspp %s on libvips %s (AVIF %s, threadpool fix %s), up to %d at once, %d libvips thread%s each\n",
+                    VIPSPP_VERSION, vipspp::libvipsVersion().c_str(), vipspp::supports(vipspp::Format::Avif) ? "yes" : "no",
+                    vipspp::libvipsThreadpoolFixed() ? "yes" : "no", c.transformConcurrency, vipspp::concurrency(),
+                    vipspp::concurrency() == 1 ? "" : "s");
+        if (vipspp::concurrency() > 1 && !vipspp::libvipsThreadpoolFixed())
+            std::printf("⚠️  LIBVIPS_THREADS=%d on a libvips without the threadpool fix: a corrupt upload can crash the server "
+                        "(libvips/libvips#5430). Use the fixed libvips (README: Multi-threaded libvips) or LIBVIPS_THREADS=1.\n",
+                        vipspp::concurrency());
+        else if (c.libvipsThreadsSetting == "auto" && !vipspp::libvipsThreadpoolFixed())
+            std::printf("ℹ️  LIBVIPS_THREADS=auto: 1 thread, this libvips has no threadpool fix (README: Multi-threaded libvips)\n");
         std::printf("🧵 Worker pools: render %u, upload %u, quick work (cache, database, API) %u threads\n",
                     imagepp::pools::render().threads(), imagepp::pools::upload().threads(), express::pool().threads());
         services.named = std::make_shared<imagepp::images::NamedTransforms>(services.metadata, c.maxTransformDimension);

@@ -1,5 +1,6 @@
 #include "image/media.hpp"
 
+#include <algorithm>
 #include <mutex>
 
 namespace imagepp::image {
@@ -12,7 +13,7 @@ std::mutex gMu;
 void setMediaOptions(const MediaOptions &o) {
     std::lock_guard<std::mutex> lk(gMu);
     gOptions = o;
-    vipspp::configure({.allowPdf = o.allowPdf});
+    vipspp::configure({.concurrency = std::max(1, o.libvipsThreads), .allowPdf = o.allowPdf});
 }
 
 const MediaOptions &mediaOptions() { return gOptions; }

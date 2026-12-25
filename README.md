@@ -149,6 +149,9 @@ Behaviour:
   database reads and the API keep the default pool, so they stay fast while renders or video uploads
   run. Express++'s `EXPRESS_POOL_RENDER_THREADS` / `EXPRESS_POOL_UPLOAD_THREADS` / `EXPRESS_POOL_THREADS`
   win over these settings; `GET /api/v1/system` shows the pools (`pools`).
+- Since 0.26.0 one transform can also use several libvips threads (`LIBVIPS_THREADS`), but only on the
+  fixed libvips from **https://github.com/Araham7/libvips/tree/fix-threadpool-stop-race**, which the
+  Docker image has: [Multi-threaded libvips](#multi-threaded-libvips).
 
 ## Animated images
 
@@ -1256,6 +1259,61 @@ repeat request with `If-None-Match` gets **304**.
 
 Ids are 16 random base64url characters (96 bits): they cannot be guessed or counted.
 
+## Multi-threaded libvips
+
+> **More than one libvips thread per image needs the fixed libvips from
+> https://github.com/Araham7/libvips/tree/fix-threadpool-stop-race.** The Docker image
+> (`ghcr.io/araham7/imagepp`) is built with it and uses one libvips thread per CPU core. If you build
+> imagepp yourself on the libvips from `apt` or a libvips release, keep `LIBVIPS_THREADS=1` (the default).
+
+Why: every libvips release up to at least 8.19 has a race in its threadpool. With two or more threads
+per image, a corrupt upload can make libvips abort the whole server
+(`vips_worker_allocate: assertion failed: (!pool->stop)`; on newer release builds the assert is gone but
+the race is not). The fix is reported upstream as
+[libvips/libvips#5430](https://github.com/libvips/libvips/issues/5430), pull request
+[#5431](https://github.com/libvips/libvips/pull/5431). Until a libvips release has it, the fork is the
+way to get it; after that the fork is not needed and this section will name the version.
+
+```mermaid
+flowchart LR
+    A[imagepp starts] --> B{vipspp built on the fixed libvips?<br/>Araham7/libvips fix-threadpool-stop-race}
+    B -- "yes (Docker image)" --> C["LIBVIPS_THREADS=auto: one thread per core<br/>or a number"]
+    B -- "no (apt / release libvips)" --> D["LIBVIPS_THREADS=1 (default)<br/>auto also means 1"]
+    D -. "a number above 1" .-> E["startup warning: a corrupt upload can crash the server"]
+```
+
+| `LIBVIPS_THREADS` | |
+|---|---|
+| `1` (default) | one libvips thread per image: safe with any libvips |
+| `auto` | one per CPU core on the fixed libvips, 1 on any other (the Docker image's setting) |
+| `2` … `64` | that many; on an unfixed libvips the server prints a warning at startup |
+
+The startup log says which libvips it is (`threadpool fix yes`, `4 libvips threads each`), and
+`GET /api/v1/system` has `libvipsThreads` and `libvipsThreadpoolFix`. `VIPS_CONCURRENCY` still works
+when `LIBVIPS_THREADS` is not set.
+
+**Build imagepp on the fixed libvips** (without Docker): build it with vipspp's
+`scripts/build-fixed-libvips.sh` before vipspp (vipspp README, "Multi-threaded libvips", lists the
+packages), then vipspp and imagepp as in CONTRIBUTING.md. The script also builds libheif 1.23.7:
+libvips 8.18.6+ refuses HEIC / AVIF input from an older libheif (Ubuntu 24.04 has 1.17.6).
+
+**What it gains** (4-core cloud computer, imagepp on 3 cores, December 25, `loadtest/run-all.sh`):
+
+| | 1 thread | 2 threads | auto (4) |
+|---|---|---|---|
+| new transformation, 1 user at a time | 23 /s, p50 42 ms | 36 /s, p50 29 ms | 33 /s, p50 31 ms |
+| new transformations, full load | ~80 /s | ~75 /s | ~80 /s |
+| image uploads, full load | ~125 /s | ~120 /s | ~120 /s |
+| memory at 16 users rendering | 242 MB | 241 MB | 310 MB |
+| one 6000x4000 JPEG to a 1600x1200 WebP (vipspp alone) | 415 ms | 335 ms | 316 ms |
+
+So a single request, above all a big image, is faster; when every core is already busy with other
+requests, the total stays the same. Uploads do not change (their limit is the `upload` pool). The race
+itself: vipspp's multi-threaded test (8 threads per image, 2,400 loads of a fuzzer's corrupt GIF per run)
+aborted in 2 of 20 runs on unfixed libvips master and in 0 of 20 on the fork (both debug builds). And
+imagepp itself with 8 libvips threads, sent the same GIF as uploads 8 at a time: on unfixed libvips it
+crashed after about 15,500 uploads; on the fork it was still up after 20,000.
+
 ## Load testing
 
 `loadtest/` has a load test for every part of imagepp (delivery, the cache, renders, uploads, the API,
@@ -1303,6 +1361,7 @@ your own server):
 | `TRANSFORM_CONCURRENCY` | `0` (= cores)  | transforms running at once                        |
 | `TRANSFORM_QUEUE_TIMEOUT` | `2000`       | ms a request waits for a free slot before 503     |
 | `UPLOAD_CONCURRENCY` | `0` (= cores / 2, min 2) | threads for upload work (checks, video ingest, URL fetch) |
+| `LIBVIPS_THREADS` | `1` (Docker: `auto`) | libvips threads per image; above 1 needs the [fixed libvips](#multi-threaded-libvips) |
 | `CACHE_ENABLED`   | `true`               | keep transformation results                       |
 | `CACHE_MAX_SIZE`  | `2gb`                | cache size limit (least recently used go first)   |
 | `CACHE_SWEEP_INTERVAL` | `300`           | seconds between size checks                       |
