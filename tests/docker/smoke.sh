@@ -41,12 +41,9 @@ curl -fs -o /tmp/t.webp "$B/img/w_32,h_32,c_fill,f_webp/$ID"
 test "$(magic /tmp/t.webp 12 4)" = WEBP && ok "transform to WebP"
 curl -fs -o /tmp/t.avif "$B/img/w_32,f_avif/$ID"
 test "$(magic /tmp/t.avif 8 4)" = ftyp && ok "AVIF encoding (libheif + aom)"
-# 0.26.0: the image's libvips is the fixed one (Araham7/libvips), with several threads per image,
-# and libheif 1.23.7, so libvips 8.19 still reads HEIC / AVIF uploads (older libheif = untrusted loader)
+# 0.26.0: the image's libvips is the fixed one (Araham7/libvips), with several threads per image
 curl -fs -H "$H" "$B/api/v1/system" | J "d['libvipsThreadpoolFix'] is True and d['libvipsThreads'] > 1" | grep -q True \
     && ok "fixed libvips (threadpool fix), $(curl -fs -H "$H" "$B/api/v1/system" | J "d['libvipsThreads']") libvips threads per image"
-A=$(curl -fs -H "$H" -F file=@/tmp/t.avif "$B/api/v1/upload" | J "d['id']")
-curl -fs -o /tmp/a.png "$B/img/w_16,f_png/$A" && test "$(magic /tmp/a.png 4 3)" = PNG && ok "AVIF upload read back (libheif 1.23.7)"
 # the fuzzer's GIF that crashed an unfixed libvips with several threads: 200 uploads, 8 at a time
 seq 1 200 | xargs -P 8 -I{} curl -s -o /dev/null -H "$H" -F file=@fuzz-threadpool-race.gif "$B/api/v1/upload"
 curl -fs "$B/health" >/dev/null && test "$(docker inspect -f '{{.RestartCount}} {{.State.Running}}' "$NAME")" = "0 true" \

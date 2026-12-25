@@ -9,8 +9,8 @@
 #
 # libvips (0.26.0): built from https://github.com/Araham7/libvips/tree/fix-threadpool-stop-race, which
 # fixes the libvips threadpool race (libvips/libvips#5430, PR #5431), so this image runs several libvips
-# threads per image (LIBVIPS_THREADS). libheif 1.23.7 is built too: libvips 8.18.6+ refuses HEIC / AVIF
-# input as untrusted with an older libheif (Ubuntu 24.04 has 1.17.6). See README "Multi-threaded libvips".
+# threads per image (LIBVIPS_THREADS). vipspp's script also builds libheif 1.23.7 (AVIF output here; for
+# HEIC / AVIF input libvips 8.18.6+ needs libheif 1.23.2+). See README "Multi-threaded libvips".
 
 ARG UBUNTU=ubuntu:24.04
 
@@ -58,7 +58,8 @@ RUN fetch-commit https://github.com/Araham7/expresspp "$EXPRESSPP_REF" /src/expr
 RUN fetch-commit https://github.com/Araham7/vipspp "$VIPSPP_REF" /src/vipspp \
  && LIBVIPS_REPO="$LIBVIPS_REPO" LIBVIPS_REF="$LIBVIPS_REF" LIBHEIF_REF="$LIBHEIF_REF" LIBVIPS_WORK=/src/libvips-work \
       sh /src/vipspp/scripts/build-fixed-libvips.sh /usr/local \
- && rm -rf /src/libvips-work
+ && rm -rf /src/libvips-work \
+ && mkdir -p /opt/libvips-runtime && cp -a /usr/local/lib/libvips*.so* /usr/local/lib/libheif.so* /opt/libvips-runtime/
 
 RUN cmake -S /src/vipspp -B /src/vipspp/build -DCMAKE_BUILD_TYPE=Release \
       -DVIPSPP_BUILD_TESTS=OFF -DVIPSPP_BUILD_EXAMPLES=OFF \
@@ -116,7 +117,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=build /src/imagepp/build/imagepp /usr/local/bin/imagepp
 # the fixed libvips + libheif 1.23.7 (shared libraries only)
-COPY --from=build /usr/local/lib/libvips.so* /usr/local/lib/libvips-cpp.so* /usr/local/lib/libheif.so* /usr/local/lib/
+COPY --from=build /opt/libvips-runtime/ /usr/local/lib/
 RUN ldconfig
 COPY deploy/backup.sh /usr/local/bin/imagepp-backup
 COPY LICENSE THIRD-PARTY-NOTICES.md /usr/share/doc/imagepp/
