@@ -54,6 +54,14 @@ int main() {
     const std::string face = fixture("face.jpg");    // 500x300, a drawn face around x=380, y=150
     const std::string photo = fixture("photo.jpg");  // 64x48
 
+    // ---- fl_accurate (0.29.0): linear light + sharp-YUV WebP, same box as the fast path
+    {
+        auto fast = R(face, "w_120,h_80,c_fill,q_80", vipspp::Format::Webp);
+        auto acc = R(face, "w_120,h_80,c_fill,q_80,fl_accurate", vipspp::Format::Webp);
+        test::check(V(acc).width() == 120 && V(acc).height() == 80 && acc != fast, "fl_accurate: exact box, other pixels than the fast path");
+        test::check(T("w_100,fl_accurate.animated").canonical() == "w_100,fl_accurate.animated", "fl_accurate canonical");
+    }
+
     // ---- faces
     auto &det = FaceDetector::instance();
     std::printf("face detection: %s\n", det.available() ? det.cascadePath().c_str() : "not available (attention fallback)");

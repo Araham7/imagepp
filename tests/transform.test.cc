@@ -62,6 +62,9 @@ int main() {
         auto both = parseTransform("fl_no_watermark.animated", 2500);
         test::check(both.animated && both.noWatermark && both.canonical() == "fl_animated.no_watermark", "two flags in one fl_");
         test::check(parseTransform("fl_animated.no_watermark", 2500).canonical() == both.canonical(), "flag order doesn't matter");
+        auto three = parseTransform("fl_no_watermark.accurate.animated", 2500);
+        test::check(three.accurate && three.canonical() == "fl_accurate.animated.no_watermark", "fl_accurate with the other flags: " + three.canonical());
+        test::check(bad("fl_accurate.accurate"), "a flag twice -> 400");
         test::check(bad("pg_0"), "pg_0 -> 400");
         test::check(bad("pg_10001"), "pg_ too big -> 400");
         test::check(bad("pg_-1"), "pg_ negative -> 400");

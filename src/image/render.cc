@@ -258,7 +258,8 @@ void finish(vipspp::Image &img, const Transform &t, vipspp::Format format, int m
     if (img.width() > maxDim || img.height() > maxDim)
         throw RenderLimitError("Result would be " + std::to_string(img.width()) + "x" + std::to_string(img.height()) +
                                "; the limit is " + std::to_string(maxDim) + " per side");
-    img.toFormat(format, t.quality);
+    if (t.accurate && format == vipspp::Format::Webp) img.webp({.quality = t.quality ? t.quality : 80, .smartSubsample = true});
+    else img.toFormat(format, t.quality);
 }
 
 }  // namespace
@@ -332,6 +333,7 @@ std::string render(std::string_view original, const Transform &t, vipspp::Format
 
     int W = in.width, H = in.height;  // as displayed (one frame)
     vipspp::ResizeOptions o;
+    o.linear = t.accurate;
     if (target) o.focus = vipspp::Focus{target->cx(), target->cy()};
     else if (wantFaces) o.position = vipspp::Position::Attention;  // no detector / no face: smart crop
     else if (auto p = positionOf(t.gravity)) o.position = *p;
@@ -376,7 +378,7 @@ std::string render(std::string_view original, const Transform &t, vipspp::Format
             int left = std::clamp(int(std::lround(target->cx() * W - rw / 2.0)), 0, W - rw);
             int top = std::clamp(int(std::lround(target->cy() * H - rh / 2.0)), 0, H - rh);
             img.crop(left, top, rw, rh);
-            img.resize(w, h, vipspp::ResizeOptions{.fit = vipspp::Fit::Cover});
+            img.resize(w, h, vipspp::ResizeOptions{.fit = vipspp::Fit::Cover, .linear = t.accurate});
         } else {
             switch (t.crop) {
                 case Crop::Fill:
@@ -397,7 +399,7 @@ std::string render(std::string_view original, const Transform &t, vipspp::Format
                 // the same picture, enlarged to cover the box and blurred, behind it
                 vipspp::Image back = img;
                 back.resize(w, h, vipspp::ResizeOptions{.fit = vipspp::Fit::Cover}).blur(blurSigma(t.blurredStrength));
-                img.resize(w, h, vipspp::ResizeOptions{.fit = vipspp::Fit::Inside});
+                img.resize(w, h, vipspp::ResizeOptions{.fit = vipspp::Fit::Inside, .linear = t.accurate});
                 back.overlay(img, vipspp::OverlayOptions{});
                 img = back;
             } else {

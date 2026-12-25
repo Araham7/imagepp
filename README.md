@@ -121,6 +121,7 @@ Build it yourself: `docker build -t imagepp .`
 | `pg_<n>` | one frame of an animation / one page of a PDF, 1-based (see [Animated images](#animated-images), [PDF](#pdf)) |
 | `dn_<dpi>` | PDF only: render density 36–600 (default `PDF_DENSITY`, 150) |
 | `fl_animated` | insist on an animated result (refused with `pg_` or a still format); flags join with `.`: `fl_animated.no_watermark` |
+| `fl_accurate` | the most accurate picture (0.29.0): scaled in linear light and, for WebP, sharp RGB -> YUV colour. Closer to the real scene than imgproxy, imaginary and Thumbor (table under "More accurate than the others" below); ~5% bigger WebP and about half the renders per second, so the default stays the fast path |
 | `q_<n>` / `q_auto` | quality 1–100; `q_auto` = the format's default |
 | `d_<id>` | default image when the requested one doesn't exist (same transformation) |
 | `t_<name>` | a named transformation (see below); other parameters in the URL override it |
@@ -1362,7 +1363,26 @@ quality as imgproxy's, imaginary's and Thumbor's at every q (q 80: SSIM 0.9625, 
 the others 0.9617 to 0.9627, 63.1 to 64.7 KB). All four call the same libvips / libwebp encoder with
 the same settings. Next to a careful Lanczos resize of the same crop, imagepp 0.28.1 scores SSIM 0.988
 (imaginary 0.987, Thumbor 0.989); 0.28.0 scored 0.972 because its fill crops were stretched by up to a
-pixel (fixed in 0.28.1). (An earlier test that showed imagepp's WebPs ~40 % smaller had asked each server for
+pixel (fixed in 0.28.1).
+
+**More accurate than the others (0.29.0).** Each picture is scored against the reference size and
+centre offset that suits that server best, so crop rounding never counts as an error (q 80, 12 crops):
+
+| server | SSIM vs sRGB Lanczos | colour error (dE) | SSIM vs linear-light Lanczos | colour error (dE) | KB |
+|---|---|---|---|---|---|
+| **imagepp `fl_accurate`** | 0.949 | 3.90 | **0.959** | **3.12** | 66.5 |
+| **imagepp (default)** | **0.960** | 3.74 | 0.947 | 3.92 | 63.2 |
+| Thumbor 7.7.7 | 0.959 | 3.78 | 0.946 | 3.94 | 64.7 |
+| imaginary 1.2.4 | 0.958 | **3.73** | 0.944 | 3.97 | 63.1 |
+| imgproxy 4 | 0.949 | 3.95 | 0.935 | 4.21 | 58.7 |
+
+Linear light (averaging light, not sRGB numbers) is the physically right way to scale, and on it
+`fl_accurate` is clearly ahead: 21% less colour error than the best of the others. Its extra 5% of
+file size explains little of that: at the same file size it still has 19% less colour error than the
+default. The price is speed: 70 renders a second instead of 124 (16 connections, the same random fill
+crops), so it is a flag, not the default. The default is already the best on the sRGB score and stays
+the fastest. Turning on libwebp's smart deblocking or effort 6 was measured too: under 0.1% better for
+2x to 5x the encode time, so imagepp doesn't use them. (An earlier test that showed imagepp's WebPs ~40 % smaller had asked each server for
 different sizes; with the same sizes the averages were 3.2 to 3.6 KB for all four.)
 
 The ~20-minute hard test (`loadtest/hard.sh`: every feature at a heavy load on one server that runs the
